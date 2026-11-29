@@ -14,7 +14,8 @@ function configPath(): string {
     if (store) return join(pkgs, store, "LocalCache", "Roaming", "Claude", "claude_desktop_config.json");
     return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "Claude", "claude_desktop_config.json");
   }
-  if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json");
+  if (process.platform === "darwin")
+    return join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json");
   return join(homedir(), ".config", "Claude", "claude_desktop_config.json");
 }
 
@@ -30,7 +31,10 @@ if (existsSync(file)) {
     process.exit(1);
   }
 }
-config.mcpServers = { ...config.mcpServers, housecalc: { command: process.execPath, args: [join(import.meta.dirname, "server.ts")] } };
+config.mcpServers = {
+  ...config.mcpServers,
+  housecalc: { command: process.execPath, args: [join(import.meta.dirname, "server.ts")] },
+};
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
 console.log(`housecalc added to ${file}\nRestart Claude Desktop (quit it from the tray icon, then reopen).`);
