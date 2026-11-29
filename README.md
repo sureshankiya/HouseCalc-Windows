@@ -131,10 +131,13 @@ bun run mcp:install
 ```
 
 then quit Claude Desktop from the tray icon and reopen it. `mcp:install` writes the `housecalc`
-entry into `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\`, or the Microsoft Store
-app's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`) with the absolute paths of
-`bun.exe` and this folder, keeping your other servers. Re-run it if you move this folder. Manual
-equivalent:
+entry into `claude_desktop_config.json` with the absolute paths of `bun.exe` and this folder,
+keeping your other servers. Windows builds keep that file in different folders
+(`%LOCALAPPDATA%\Claude-Data\claude_*\`, `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`
+or `%APPDATA%\Claude\`); it uses the one holding `developer_settings.json`, or all of them if none
+does. Re-run it if you move this folder or reinstall Bun. To find the live folder by hand:
+`dir /s /b "%LOCALAPPDATA%\developer_settings.json"`. Check it loaded: the log
+`%LOCALAPPDATA%\Claude\logs\mcp.log`. Manual equivalent:
 
 ```json
 { "mcpServers": { "housecalc": { "command": "C:\\Users\\<you>\\.bun\\bin\\bun.exe", "args": ["C:\\path\\to\\HouseCalc-Windows\\mcp\\server.ts"] } } }
