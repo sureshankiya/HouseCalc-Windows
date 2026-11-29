@@ -18,6 +18,7 @@
     "lock": "node scripts/lock.mjs",
     "mcp": "bun mcp/server.ts",
     "mcp:smoke": "bun mcp/smoke.ts",
+    "mcp:install": "bun mcp/install-desktop.ts",
     "build:static": "vite build -c vite.static.config.ts && node scripts/pack-static.mjs",
     "desktop": "bun run build:static && electron .",
     "dist:desktop": "bun run build:static && electron-builder --win --publish never"

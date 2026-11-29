@@ -123,11 +123,25 @@ repository (approve the `housecalc` server once when asked; needs `bun install`)
 | `fill_from_markdown` / `export_markdown` | the same Markdown input sheet as Fill from .md / Export .md |
 | `run_design` | design the whole package: package checks, load-path problems, member statuses |
 
-Claude Desktop: add to `claude_desktop_config.json` (use the absolute path of this folder):
+Claude Desktop app (ordinary chats): in this folder run
+
+```bash
+bun install
+bun run mcp:install
+```
+
+then quit Claude Desktop from the tray icon and reopen it. `mcp:install` writes the `housecalc`
+entry into `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\`, or the Microsoft Store
+app's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`) with the absolute paths of
+`bun.exe` and this folder, keeping your other servers. Re-run it if you move this folder. Manual
+equivalent:
 
 ```json
-{ "mcpServers": { "housecalc": { "command": "bun", "args": ["/path/to/CAL/mcp/server.ts"] } } }
+{ "mcpServers": { "housecalc": { "command": "C:\\Users\\<you>\\.bun\\bin\\bun.exe", "args": ["C:\\path\\to\\HouseCalc-Windows\\mcp\\server.ts"] } } }
 ```
+
+claude.ai in a browser and the mobile app accept only remote (HTTPS) connectors; this server is
+local (stdio), so it works in Claude Code and Claude Desktop only.
 
 Self-check: `bun run mcp:smoke`. The PDF / DOCX report still renders in the app (it is laid out by
 the browser); the connector edits, designs and saves the project that the app prints.
