@@ -226,6 +226,11 @@ function SheetSwitch({
         case "sillAnchor":
         case "lintel":
         case "crawlSpace":
+        case "stairStringer":
+        case "combinedFooting":
+        case "steelConnection":
+        case "steelBrace":
+        case "steelFrame":
           return <CalcSheet {...common} r={r} />;
         default:
           return (

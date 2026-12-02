@@ -78,6 +78,20 @@ export function spansText(r: AnyResult): string {
       return `${fmtFtIn(r.input.opening)} opening`;
     case "crawlSpace":
       return `${fmt(r.input.area, 0)} ft²`;
+    case "hipValley":
+      return `${fmtFtIn(r.geom.planLength)} plan${r.input.overhang ? ` + ${fmtFtIn(r.geom.planOverhang)} OH` : ""}`;
+    case "stairStringer":
+      return `${fmtFtIn(r.input.span)} horiz.`;
+    case "combinedFooting":
+      return r.input.mode === "gradeBeam"
+        ? `${fmtFtIn(r.input.L)} long`
+        : `${fmtFtIn(r.input.L)} × ${fmtFtIn(r.input.B)}`;
+    case "steelConnection":
+      return "—";
+    case "steelBrace":
+      return fmtFtIn(r.input.L);
+    case "steelFrame":
+      return `${fmtFtIn(r.input.L)} × ${fmtFtIn(r.input.H)} high`;
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
@@ -469,12 +483,12 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
   const ft = footers(m);
   const liveUses = new Set<string>();
   for (const x of p.members) {
-    if ("live" in x && x.live?.use) liveUses.add(x.live.use);
+    if ("live" in x && typeof x.live === "object" && x.live.use) liveUses.add(x.live.use);
     if (x.kind === "beam") for (const a of x.area) if (a.live?.use) liveUses.add(a.live.use);
   }
   const usedAssemblies = new Set<string>();
   for (const x of p.members) {
-    if ("dead" in x && x.dead?.assemblyId) usedAssemblies.add(x.dead.assemblyId);
+    if ("dead" in x && typeof x.dead === "object" && x.dead.assemblyId) usedAssemblies.add(x.dead.assemblyId);
     if (x.kind === "beam" || x.kind === "wall") {
       for (const a of x.area) if (a.dead?.assemblyId) usedAssemblies.add(a.dead.assemblyId);
       for (const w of x.walls) if (w.dead.assemblyId) usedAssemblies.add(w.dead.assemblyId);

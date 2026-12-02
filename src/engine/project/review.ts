@@ -187,6 +187,48 @@ export function targetFields(m: MemberSpec): TargetField[] {
       ];
     case "crawlSpace":
       return [...common, { field: "area", label: "Crawl space area (ft²)", numeric: true }];
+    case "hipValley":
+      return [
+        ...common,
+        { field: "run", label: "Common-rafter run (ft)", numeric: true },
+        { field: "rise", label: "Roof pitch (in 12)", numeric: true },
+        { field: "overhang", label: "Overhang (ft)", numeric: true },
+      ];
+    case "stairStringer":
+      return [
+        ...common,
+        { field: "span", label: "Horizontal span (ft)", numeric: true },
+        { field: "size", label: "Nominal size", numeric: false },
+        { field: "riser", label: "Riser (in)", numeric: true },
+        { field: "tread", label: "Tread (in)", numeric: true },
+      ];
+    case "combinedFooting":
+      return [
+        ...common,
+        { field: "L", label: "Length (ft)", numeric: true },
+        {
+          field: m.mode === "gradeBeam" ? "bw" : "B",
+          label: m.mode === "gradeBeam" ? "Width (in)" : "Width (ft)",
+          numeric: true,
+        },
+        { field: "h", label: "Depth (in)", numeric: true },
+      ];
+    case "steelConnection":
+      return [...common, { field: "beam", label: "Beam section", numeric: false }];
+    case "steelBrace":
+      return [
+        ...common,
+        { field: "shape", label: "Section", numeric: false },
+        { field: "L", label: "Length (ft)", numeric: true },
+      ];
+    case "steelFrame":
+      return [
+        ...common,
+        { field: "H", label: "Frame height (ft)", numeric: true },
+        { field: "L", label: "Frame span (ft)", numeric: true },
+        { field: "column", label: "Column section", numeric: false },
+        { field: "beam", label: "Beam section", numeric: false },
+      ];
     case "connector":
     case "diaphragm":
     case "uplift":

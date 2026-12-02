@@ -495,10 +495,21 @@ export const schemaKind = (k: NewMemberKind | string) =>
     floorDiaphragm: "diaphragm",
     cmuWall: "masonryWall",
     concreteWall: "masonryWall",
+    hipRafter: "hipValley",
+    valleyRafter: "hipValley",
+    gradeBeam: "combinedFooting",
   })[k] ?? k;
 
 const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/force transfer|ftao/i, "ftaoWall"],
+  [/moment frame|steel portal|rigid frame/i, "steelFrame"],
+  [/shear tab|single.?plate|moment connection|bearing plate|steel connection/i, "steelConnection"],
+  [/steel brace|x-?brac|steel strut|hanger rod|tension rod|threaded rod/i, "steelBrace"],
+  [/hip rafter|hip beam/i, "hipRafter"],
+  [/valley rafter|valley beam/i, "valleyRafter"],
+  [/stringer/i, "stairStringer"],
+  [/grade beam/i, "gradeBeam"],
+  [/combined footing|strap footing/i, "combinedFooting"],
   [/portal frame|strong-?wall|prefabricated (shear )?panel|shear panel/i, "shearPanel"],
   [/shear\s*wall/i, "shearWall"],
   [/roof diaphragm/i, "roofDiaphragm"],
@@ -548,6 +559,14 @@ export function kindFromText(text: string, keys: NewMemberKind[]): NewMemberKind
 
 const MARK_KINDS: Array<[string, NewMemberKind]> = [
   ["STR", "steelTruss"],
+  ["SCN", "steelConnection"],
+  ["SBR", "steelBrace"],
+  ["MF", "steelFrame"],
+  ["HR", "hipRafter"],
+  ["VR", "valleyRafter"],
+  ["SS", "stairStringer"],
+  ["CF", "combinedFooting"],
+  ["GB", "gradeBeam"],
   ["SSW", "shearPanel"],
   ["HSS", "steelColumn"],
   ["FJ", "joist"],

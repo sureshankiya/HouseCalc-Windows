@@ -69,6 +69,12 @@ const KIND_ORDER: Record<string, number> = {
   sillAnchor: 9.7,
   lintel: 9.9,
   crawlSpace: 11,
+  hipValley: 1.6,
+  stairStringer: 4.7,
+  steelFrame: 7.2,
+  steelBrace: 7.3,
+  steelConnection: 7.6,
+  combinedFooting: 10.2,
 };
 
 function orderKey(m: MemberSpec): number {

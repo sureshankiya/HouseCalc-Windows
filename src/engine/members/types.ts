@@ -35,7 +35,13 @@ export type MemberKind =
   | "cfsWall"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "hipValley"
+  | "stairStringer"
+  | "combinedFooting"
+  | "steelConnection"
+  | "steelBrace"
+  | "steelFrame";
 
 export interface MemberReaction {
   support: number;

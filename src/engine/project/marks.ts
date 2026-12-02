@@ -41,7 +41,15 @@ export type MarkKey =
   | "shearPanel"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "hipRafter"
+  | "valleyRafter"
+  | "stairStringer"
+  | "combinedFooting"
+  | "gradeBeam"
+  | "steelConnection"
+  | "steelBrace"
+  | "steelFrame";
 
 export const DEFAULT_MARKS: Record<MarkKey, string> = {
   joist: "FJ-{n}",
@@ -79,22 +87,40 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   sillAnchor: "SA-{n}",
   lintel: "LN-{n}",
   crawlSpace: "CR-{n}",
+  hipRafter: "HR-{n}",
+  valleyRafter: "VR-{n}",
+  stairStringer: "SS-{n}",
+  combinedFooting: "CF-{n}",
+  gradeBeam: "GB-{n}",
+  steelConnection: "SCN-{n}",
+  steelBrace: "SBR-{n}",
+  steelFrame: "MF-{n}",
 };
 
-export const markKeyOf = (m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string }): MarkKey =>
-  m.kind === "beam"
-    ? ((m.role ?? "beam") as MarkKey)
-    : m.kind === "footing"
-      ? m.type === "pad"
-        ? "pad"
-        : "footing"
-      : m.kind === "diaphragm"
-        ? m.level === "floor"
-          ? "floorDiaphragm"
-          : "roofDiaphragm"
-        : m.kind === "woodTruss"
-          ? "truss"
-          : (m.kind as MarkKey);
+export const markKeyOf = (
+  m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string; mode?: string },
+): MarkKey =>
+  m.kind === "hipValley"
+    ? m.type === "valley"
+      ? "valleyRafter"
+      : "hipRafter"
+    : m.kind === "combinedFooting"
+      ? m.mode === "gradeBeam"
+        ? "gradeBeam"
+        : "combinedFooting"
+      : m.kind === "beam"
+        ? ((m.role ?? "beam") as MarkKey)
+        : m.kind === "footing"
+          ? m.type === "pad"
+            ? "pad"
+            : "footing"
+          : m.kind === "diaphragm"
+            ? m.level === "floor"
+              ? "floorDiaphragm"
+              : "roofDiaphragm"
+            : m.kind === "woodTruss"
+              ? "truss"
+              : (m.kind as MarkKey);
 
 export function formatMark(template: string, level: number, seq: number): string {
   return template

@@ -29,6 +29,12 @@ import type {
   SillAnchorSpec,
   LintelSpec,
   CrawlSpaceSpec,
+  HipValleySpec,
+  StairStringerSpec,
+  CombinedFootingSpec,
+  SteelConnectionSpec,
+  SteelBraceSpec,
+  SteelFrameSpec,
   CfsWallSpec,
   HoldownFootingSpec,
   TieInSpec,
@@ -73,7 +79,15 @@ export type NewMemberKind =
   | "cfsWall"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "hipRafter"
+  | "valleyRafter"
+  | "stairStringer"
+  | "combinedFooting"
+  | "gradeBeam"
+  | "steelConnection"
+  | "steelBrace"
+  | "steelFrame";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -112,6 +126,14 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
+  hipRafter: "Hip rafter (HR)",
+  valleyRafter: "Valley rafter (VR)",
+  stairStringer: "Stair stringer (SS)",
+  combinedFooting: "Combined footing — two or more columns (CF)",
+  gradeBeam: "Grade beam on piers (GB)",
+  steelConnection: "Steel connection — shear tab / moment / bearing plate (SCN)",
+  steelBrace: "Steel brace / strut / hanger rod (SBR)",
+  steelFrame: "Steel moment (portal) frame (MF)",
 };
 
 let counter = 0;
@@ -723,6 +745,124 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         girderDepth: 9.25,
         treated: false,
       } satisfies CrawlSpaceSpec;
+    case "hipRafter":
+    case "valleyRafter":
+      return {
+        kind: "hipValley",
+        ...base,
+        type: kind === "hipRafter" ? "hip" : "valley",
+        material: { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
+        rise: 6,
+        run: 12,
+        overhang: 1.5,
+        dead: { assemblyId: roofDead },
+        roofLive: true,
+        snow: true,
+        deflection: { preset: "roof-nonplaster" },
+        bearing: [3, 3],
+        luTop: 0,
+        luBottom: 0,
+      } satisfies HipValleySpec;
+    case "stairStringer":
+      return {
+        kind: "stairStringer",
+        ...base,
+        species: "DF-L",
+        grade: "No.2",
+        size: "2x12",
+        cut: true,
+        riser: 7.5,
+        tread: 10,
+        span: 6,
+        width: 3,
+        count: 3,
+        dead: 10,
+        deflection: { preset: "floor" },
+        bearing: [3, 3],
+        minThroat: 3.5,
+      } satisfies StairStringerSpec;
+    case "combinedFooting":
+    case "gradeBeam":
+      return {
+        kind: "combinedFooting",
+        ...base,
+        mode: kind === "gradeBeam" ? "gradeBeam" : "footing",
+        L: kind === "gradeBeam" ? 16 : 12,
+        B: 4,
+        bw: 12,
+        h: kind === "gradeBeam" ? 24 : 18,
+        supports: kind === "gradeBeam" ? [0, 16] : [],
+        columns:
+          kind === "gradeBeam"
+            ? []
+            : [
+                { x: 1, c: 6 },
+                { x: 11, c: 6 },
+              ],
+        bottom: { size: "#5", count: kind === "gradeBeam" ? 3 : 5 },
+        top: { size: "#5", count: kind === "gradeBeam" ? 3 : 5 },
+        transverse: kind === "gradeBeam" ? undefined : { size: "#5", spacing: 12 },
+        stirrups: kind === "gradeBeam" ? { size: "#3", legs: 2, spacing: 10 } : undefined,
+        cover: 3,
+        soilOver: 0,
+        extra:
+          kind === "gradeBeam"
+            ? [{ kind: "line", type: "D", label: "Wall above", w: 500 }]
+            : [
+                { kind: "point", type: "D", label: "Column 1", P: 8000, x: 1 },
+                { kind: "point", type: "D", label: "Column 2", P: 8000, x: 11 },
+              ],
+      } satisfies CombinedFootingSpec;
+    case "steelConnection":
+      return {
+        kind: "steelConnection",
+        ...base,
+        type: "shearTab",
+        method: "LRFD",
+        beam: "W12x26",
+        beamGrade: "A992",
+        extra: [{ kind: "point", type: "D", label: "Beam reaction", P: 5000 }],
+        moments: [],
+        bolts: { d: 0.75, grade: "A325-N", n: 3, s: 3, Lev: 1.5, Leh: 1.5 },
+        plate: { t: 0.375, grade: "A36-PL", a: 3 },
+        weld: { w: 0.25, FEXX: 70 },
+      } satisfies SteelConnectionSpec;
+    case "steelBrace":
+      return {
+        kind: "steelBrace",
+        ...base,
+        method: "LRFD",
+        shape: "HSS4x4x1/4",
+        grade: "A500C",
+        L: 10,
+        Kx: 1,
+        Ky: 1,
+        forces: [{ type: "W", P: -5000, label: "Collector force" }],
+        U: 1,
+        holes: 0,
+      } satisfies SteelBraceSpec;
+    case "steelFrame":
+      return {
+        kind: "steelFrame",
+        ...base,
+        method: "LRFD",
+        H: 9,
+        L: 16,
+        base: "fixed",
+        column: "W8x31",
+        columnGrade: "A992",
+        beam: "W12x26",
+        beamGrade: "A992",
+        colLb: 9,
+        beamLb: 16,
+        extra: [{ kind: "line", type: "D", label: "Wall and roof above", w: 300 }],
+        lateral: [{ type: "W", H: 3000, label: "Wind on the frame line" }],
+        selfWeight: true,
+        deflection: { preset: "floor" },
+        windDrift: { factor: 0.6, limit: 400 },
+        Cd: 3,
+        Ie: 1,
+      } satisfies SteelFrameSpec;
   }
 }
 
@@ -759,7 +899,15 @@ export function supportCount(m: MemberSpec): number {
     case "sillAnchor":
     case "lintel":
     case "crawlSpace":
+    case "steelConnection":
+    case "steelBrace":
       return 0;
+    case "hipValley":
+    case "stairStringer":
+    case "steelFrame":
+      return 2;
+    case "combinedFooting":
+      return m.mode === "gradeBeam" ? m.supports.length : 0;
     case "cfsWall":
       return 1;
     case "steelColumn":
@@ -797,6 +945,14 @@ export function supportLabels(m: MemberSpec): string[] {
     case "masonryWall":
     case "cfsWall":
       return ["Base (line)"];
+    case "hipValley":
+      return ["Plate", m.type === "hip" ? "Ridge end" : "Upper end"];
+    case "stairStringer":
+      return ["Bottom (landing / slab)", "Top (header / rim)"];
+    case "steelFrame":
+      return ["Left base", "Right base"];
+    case "combinedFooting":
+      return m.supports.map((_, i) => `Pier ${String.fromCharCode(65 + i)}`);
     default:
       return Array.from({ length: supportCount(m) }, (_, i) => String.fromCharCode(65 + i));
   }

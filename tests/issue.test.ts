@@ -99,7 +99,27 @@ const crawl = () => {
   return p;
 };
 
+/** Example house with every analysis / design module added in engine 1.0.1-wip.32. */
+const added = () => {
+  const p = exampleProject();
+  const s = p.structures[0];
+  const lv = s.levels[0];
+  for (const k of [
+    "hipRafter",
+    "valleyRafter",
+    "stairStringer",
+    "combinedFooting",
+    "gradeBeam",
+    "steelConnection",
+    "steelBrace",
+    "steelFrame",
+  ] as const)
+    p.members.push(newMemberSpec(p, k, s.id, lv.id));
+  return p;
+};
+
 const PROJECTS = {
+  added,
   crawl,
   exampleProject,
   sanMiguelProject,

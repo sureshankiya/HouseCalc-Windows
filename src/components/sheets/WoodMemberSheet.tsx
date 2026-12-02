@@ -11,6 +11,7 @@ import type React from "react";
 import { fmt, fmtInFraction } from "@/engine/core/fmt";
 import type { WoodBeamResult } from "@/engine/design/wood";
 import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult } from "@/engine/members";
+import type { HipValleyResult } from "@/engine/members/hipValley";
 import {
   B,
   DataTable,
@@ -39,7 +40,7 @@ import {
   govDeflection,
 } from "./blocks";
 
-export type WoodMemberResult = JoistResult | RafterResult | CeilingJoistResult | BeamResult;
+export type WoodMemberResult = JoistResult | RafterResult | CeilingJoistResult | BeamResult | HipValleyResult;
 
 const psi = (v: number, d = 1) => `${fmt(v, d)} lb/in²`;
 
@@ -59,6 +60,7 @@ function sheetTitle(r: WoodMemberResult, nds: string) {
 
 function supportNames(r: WoodMemberResult, n: number): string[] {
   if (r.kind === "rafter") return ["Plate", "Ridge"];
+  if (r.kind === "hipValley") return r.reactions.map((x) => x.name);
   return Array.from({ length: n }, (_, i) => String.fromCharCode(65 + i));
 }
 
@@ -1114,20 +1116,26 @@ function DeflOne({ x, nm, simple }: { x: WoodBeamResult["deflection"][number]; n
   );
 }
 
-function RafterBearing({ r }: { r: RafterResult }) {
+function RafterBearing({ r }: { r: RafterResult | HipValleyResult }) {
   const checks = r.checks.filter((c) => c.name.startsWith("Bearing at") || c.name.startsWith("Bending on net section"));
+  const shown = r.kind === "rafter" ? r.reactions.slice(0, 1) : r.reactions;
   return (
     <>
-      <SectionHead title="Rafter bearing and birdsmouth — NDS 3.10.2, 3.1.2" />
-      <TR
-        desc="Vertical reaction at plate (governing)"
-        expr={
-          <>
-            R<sub>v</sub>
-            {eq(`${f0(r.reactions[0].maxDown)} lb`)} ({r.reactions[0].maxDownCombo})
-          </>
-        }
+      <SectionHead
+        title={r.kind === "rafter" ? "Rafter bearing and birdsmouth — NDS 3.10.2, 3.1.2" : "Bearing — NDS 3.10.2"}
       />
+      {shown.map((x) => (
+        <TR
+          key={x.name}
+          desc={`Vertical reaction at ${x.name.toLowerCase()} (governing)`}
+          expr={
+            <>
+              R<sub>v</sub>
+              {eq(`${f0(x.maxDown)} lb`)} ({x.maxDownCombo})
+            </>
+          }
+        />
+      ))}
       {checks.map((c) => (
         <TR
           key={c.name}
@@ -1242,7 +1250,7 @@ export function WoodMemberSheet({
       <BendingRows d={d} />
       {d.bendingNeg ? <BendingRows d={d} neg /> : null}
       <ShearRows d={d} />
-      {r.kind === "rafter" ? <RafterBearing r={r} /> : <BearingRows d={d} names={names} />}
+      {r.kind === "rafter" || r.kind === "hipValley" ? <RafterBearing r={r} /> : <BearingRows d={d} names={names} />}
       <StabilityRows r={r} />
       <DeflectionRows r={r} m={m} />
       <ChecksSummary checks={r.checks} />

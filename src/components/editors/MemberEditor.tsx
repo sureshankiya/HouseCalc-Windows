@@ -42,6 +42,12 @@ import {
   type LintelSpec,
   type CrawlSpaceSpec,
   type CfsWallSpec,
+  type HipValleySpec,
+  type StairStringerSpec,
+  type CombinedFootingSpec,
+  type SteelConnectionSpec,
+  type SteelBraceSpec,
+  type SteelFrameSpec,
 } from "@/engine/project";
 import { C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
@@ -1061,6 +1067,24 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
     case "crawlSpace":
       body = <CrawlSpaceEditor p={p} m={m} upd={upd as Upd<CrawlSpaceSpec>} />;
       break;
+    case "hipValley":
+      body = <HipValleyEditor p={p} m={m} upd={upd as Upd<HipValleySpec>} />;
+      break;
+    case "stairStringer":
+      body = <StairStringerEditor p={p} m={m} upd={upd as Upd<StairStringerSpec>} />;
+      break;
+    case "combinedFooting":
+      body = <CombinedFootingEditor p={p} m={m} upd={upd as Upd<CombinedFootingSpec>} />;
+      break;
+    case "steelConnection":
+      body = <SteelConnectionEditor p={p} m={m} upd={upd as Upd<SteelConnectionSpec>} />;
+      break;
+    case "steelBrace":
+      body = <SteelBraceEditor p={p} m={m} upd={upd as Upd<SteelBraceSpec>} />;
+      break;
+    case "steelFrame":
+      body = <SteelFrameEditor p={p} m={m} upd={upd as Upd<SteelFrameSpec>} />;
+      break;
   }
   return (
     <>
@@ -1075,7 +1099,7 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
   );
 }
 
-function MaterialEditor({ m, upd }: { m: BeamSpec; upd: Upd<BeamSpec> }) {
+function MaterialEditor({ m, upd }: { m: Pick<BeamSpec, "material">; upd: Upd<Pick<BeamSpec, "material">> }) {
   const mat = m.material;
   return (
     <>
@@ -5465,5 +5489,722 @@ function CrawlSpaceEditor({ p, m, upd }: { p: Project; m: CrawlSpaceSpec; upd: U
         />
       </Grid>
     </Section>
+  );
+}
+
+/* ------------------------ hip / valley, stair, combined footing, steel ------------------------ */
+
+/** Rows of typed values (force or moment by load type) with a label. */
+function TypedRows<K extends string>({
+  rows,
+  field,
+  unit,
+  types = LOAD_TYPES,
+  onChange,
+}: {
+  rows: Array<{ type: LoadType; label: string } & Record<K, number>>;
+  field: K;
+  unit: string;
+  types?: readonly LoadType[];
+  onChange: (rows: Array<{ type: LoadType; label: string } & Record<K, number>>) => void;
+}) {
+  const set = (i: number, patch: object) => onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="space-y-2">
+      {rows.map((r, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <div className="w-20">
+            <Select
+              value={r.type}
+              options={types.map((t) => ({ value: t, label: t }))}
+              onChange={(v) => set(i, { type: v })}
+            />
+          </div>
+          <div className="w-32">
+            <Field label={`${field} (${unit})`}>
+              <NumberInput value={r[field]} onChange={(v) => set(i, { [field]: v ?? 0 })} />
+            </Field>
+          </div>
+          <div className="flex-1">
+            <TextInput value={r.label} onChange={(v) => set(i, { label: v })} placeholder="Label" />
+          </div>
+          <SmallButton tone="danger" title="Remove" onClick={() => onChange(rows.filter((_, k) => k !== i))}>
+            ✕
+          </SmallButton>
+        </div>
+      ))}
+      <AddButton
+        onClick={() =>
+          onChange([
+            ...rows,
+            { type: types[0], label: "", [field]: 0 } as { type: LoadType; label: string } & Record<K, number>,
+          ])
+        }
+      >
+        + Add
+      </AddButton>
+    </div>
+  );
+}
+
+function HipValleyEditor({ p, m, upd }: { p: Project; m: HipValleySpec; upd: Upd<HipValleySpec> }) {
+  return (
+    <>
+      <Section title="Hip / valley rafter">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Field label="Type">
+          <Select
+            value={m.type}
+            options={[
+              { value: "hip", label: "Hip — load rises to the ridge" },
+              { value: "valley", label: "Valley — load largest at the plate" },
+            ]}
+            onChange={(v) => upd({ type: v })}
+          />
+        </Field>
+        <MaterialEditor m={m} upd={upd} />
+      </Section>
+      <Section title="Roof geometry (equal pitch, 45° in plan)">
+        <Grid cols={4}>
+          <Num label="Pitch (rise in 12)" value={m.rise} fallback={6} min={1} onChange={(v) => upd({ rise: v })} />
+          <Num label="Common-rafter run (ft)" value={m.run} fallback={12} min={1} onChange={(v) => upd({ run: v })} />
+          <Num
+            label="Common overhang (ft)"
+            value={m.overhang}
+            fallback={0}
+            min={0}
+            onChange={(v) => upd({ overhang: v })}
+          />
+          <Field label="Tributary plan area (ft², blank = R²/2)">
+            <NumberInput value={m.tribArea} allowEmpty min={0} onChange={(v) => upd({ tribArea: v || undefined })} />
+          </Field>
+        </Grid>
+        <Grid cols={4}>
+          <Num
+            label="Bearing at plate (in)"
+            value={m.bearing[0]}
+            fallback={3}
+            min={0.5}
+            onChange={(v) => upd({ bearing: [v, m.bearing[1]] })}
+          />
+          <Num
+            label="Bearing at upper end (in)"
+            value={m.bearing[1]}
+            fallback={3}
+            min={0.5}
+            onChange={(v) => upd({ bearing: [m.bearing[0], v] })}
+          />
+          <Num
+            label="Top edge unbraced (ft)"
+            value={m.luTop}
+            fallback={0}
+            min={0}
+            onChange={(v) => upd({ luTop: v })}
+          />
+          <Field label="Jack plumb-cut depth (in)">
+            <NumberInput value={m.jackCut} allowEmpty min={0} onChange={(v) => upd({ jackCut: v || undefined })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Loading">
+        <DeadField p={p} value={m.dead} kinds={["roof"]} roof onChange={(v) => upd({ dead: v })} />
+        <Grid cols={3}>
+          <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load" />
+          <Check checked={m.snow} onChange={(v) => upd({ snow: v })} label="Snow" />
+          <Field label="C&C wind normal to roof (psf, − = uplift)">
+            <NumberInput value={m.windPressure} allowEmpty onChange={(v) => upd({ windPressure: v })} />
+          </Field>
+        </Grid>
+        <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as typeof m.deflection })} />
+        <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />
+      </Section>
+    </>
+  );
+}
+
+function StairStringerEditor({ p, m, upd }: { p: Project; m: StairStringerSpec; upd: Upd<StairStringerSpec> }) {
+  return (
+    <>
+      <Section title="Stair stringer">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <SawnFields
+          species={m.species}
+          grade={m.grade}
+          size={m.size}
+          sizes={["2x10", "2x12", "2x14", "3x12", "4x12"]}
+          onChange={(x) => upd(x)}
+        />
+        <Check
+          checked={m.cut}
+          onChange={(v) => upd({ cut: v })}
+          label="Cut (notched) stringer — design to the throat"
+        />
+      </Section>
+      <Section title="Geometry">
+        <Grid cols={4}>
+          <Num label="Riser (in)" value={m.riser} fallback={7.5} min={4} onChange={(v) => upd({ riser: v })} />
+          <Num label="Tread (in)" value={m.tread} fallback={10} min={8} onChange={(v) => upd({ tread: v })} />
+          <Num label="Horizontal span (ft)" value={m.span} fallback={8} min={1} onChange={(v) => upd({ span: v })} />
+          <Num
+            label="Min. throat (in)"
+            value={m.minThroat}
+            fallback={3.5}
+            min={0}
+            onChange={(v) => upd({ minThroat: v })}
+          />
+        </Grid>
+        <Grid cols={4}>
+          <Num label="Stair width (ft)" value={m.width} fallback={3} min={1} onChange={(v) => upd({ width: v })} />
+          <Num
+            label="Number of stringers"
+            value={m.count}
+            fallback={3}
+            min={2}
+            onChange={(v) => upd({ count: Math.round(v) })}
+          />
+          <Num
+            label="Bearing, bottom (in)"
+            value={m.bearing[0]}
+            fallback={3}
+            min={0.5}
+            onChange={(v) => upd({ bearing: [v, m.bearing[1]] })}
+          />
+          <Num
+            label="Bearing, top (in)"
+            value={m.bearing[1]}
+            fallback={3}
+            min={0.5}
+            onChange={(v) => upd({ bearing: [m.bearing[0], v] })}
+          />
+        </Grid>
+      </Section>
+      <Section title="Loading">
+        <Grid cols={3}>
+          <Num
+            label="Treads + finish dead (psf plan)"
+            value={m.dead}
+            fallback={10}
+            min={0}
+            onChange={(v) => upd({ dead: v })}
+          />
+          <Field label="Live load override (psf, blank = code)">
+            <NumberInput value={m.live} allowEmpty min={0} onChange={(v) => upd({ live: v })} />
+          </Field>
+          <Check
+            checked={!!m.wetService}
+            onChange={(v) => upd({ wetService: v || undefined })}
+            label="Wet service (exterior)"
+          />
+        </Grid>
+        <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as typeof m.deflection })} />
+      </Section>
+    </>
+  );
+}
+
+function CombinedFootingEditor({ p, m, upd }: { p: Project; m: CombinedFootingSpec; upd: Upd<CombinedFootingSpec> }) {
+  const gb = m.mode === "gradeBeam";
+  const bars = (
+    label: string,
+    v: { size: string; count: number },
+    set: (x: { size: string; count: number }) => void,
+  ) => (
+    <>
+      <Field label={`${label} bars`}>
+        <Select value={v.size} options={BAR_OPTIONS} onChange={(x) => set({ ...v, size: x })} />
+      </Field>
+      <Num
+        label={`${label} count`}
+        value={v.count}
+        fallback={3}
+        min={1}
+        onChange={(x) => set({ ...v, count: Math.round(x) })}
+      />
+    </>
+  );
+  return (
+    <>
+      <Section title={gb ? "Grade beam on piers" : "Combined footing"}>
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Field label="Support">
+          <Select
+            value={m.mode}
+            options={[
+              { value: "footing", label: "Combined footing on soil (rigid)" },
+              { value: "gradeBeam", label: "Grade beam spanning between piers" },
+            ]}
+            onChange={(v) =>
+              upd({ mode: v, supports: v === "gradeBeam" && m.supports.length < 2 ? [0, m.L] : m.supports })
+            }
+          />
+        </Field>
+        <Grid cols={4}>
+          <Num label="Length L (ft)" value={m.L} fallback={12} min={1} onChange={(v) => upd({ L: v })} />
+          {gb ? (
+            <Num label="Width b_w (in)" value={m.bw} fallback={12} min={6} onChange={(v) => upd({ bw: v })} />
+          ) : (
+            <Num label="Width B (ft)" value={m.B} fallback={4} min={1} onChange={(v) => upd({ B: v })} />
+          )}
+          <Num label="Depth h (in)" value={m.h} fallback={18} min={8} onChange={(v) => upd({ h: v })} />
+          <Num label="Cover (in)" value={m.cover} fallback={3} min={1.5} onChange={(v) => upd({ cover: v })} />
+        </Grid>
+        <Grid cols={4}>
+          {bars("Bottom", m.bottom, (x) => upd({ bottom: x }))}
+          {bars("Top", m.top, (x) => upd({ top: x }))}
+        </Grid>
+        {gb ? (
+          <>
+            <Field label="Pier positions from the left end (ft, comma separated)">
+              <TextInput
+                value={m.supports.join(", ")}
+                onChange={(v) =>
+                  upd({
+                    supports: v
+                      .split(",")
+                      .map((x) => Number(x.trim()))
+                      .filter((x) => Number.isFinite(x) && x >= 0),
+                  })
+                }
+              />
+            </Field>
+            <Grid cols={4}>
+              <Check
+                checked={!!m.stirrups}
+                onChange={(v) => upd({ stirrups: v ? { size: "#3", legs: 2, spacing: 10 } : undefined })}
+                label="Stirrups"
+              />
+              {m.stirrups ? (
+                <>
+                  <Field label="Stirrup bar">
+                    <Select
+                      value={m.stirrups.size}
+                      options={BAR_OPTIONS}
+                      onChange={(x) => upd({ stirrups: { ...m.stirrups!, size: x } })}
+                    />
+                  </Field>
+                  <Num
+                    label="Legs"
+                    value={m.stirrups.legs}
+                    fallback={2}
+                    min={1}
+                    onChange={(x) => upd({ stirrups: { ...m.stirrups!, legs: Math.round(x) } })}
+                  />
+                  <Num
+                    label="Spacing (in)"
+                    value={m.stirrups.spacing}
+                    fallback={10}
+                    min={2}
+                    onChange={(x) => upd({ stirrups: { ...m.stirrups!, spacing: x } })}
+                  />
+                </>
+              ) : null}
+            </Grid>
+          </>
+        ) : (
+          <>
+            <Grid cols={4}>
+              <Field label="Transverse bars">
+                <Select
+                  value={m.transverse?.size ?? "#5"}
+                  options={BAR_OPTIONS}
+                  onChange={(x) => upd({ transverse: { size: x, spacing: m.transverse?.spacing ?? 12 } })}
+                />
+              </Field>
+              <Num
+                label="Transverse spacing (in)"
+                value={m.transverse?.spacing}
+                fallback={12}
+                min={3}
+                onChange={(x) => upd({ transverse: { size: m.transverse?.size ?? "#5", spacing: x } })}
+              />
+              <Num
+                label="Soil over footing (in)"
+                value={m.soilOver}
+                fallback={0}
+                min={0}
+                onChange={(v) => upd({ soilOver: v })}
+              />
+              <Field label="Allowable bearing override (psf)">
+                <NumberInput
+                  value={m.qaOverride}
+                  allowEmpty
+                  min={0}
+                  onChange={(v) => upd({ qaOverride: v || undefined })}
+                />
+              </Field>
+            </Grid>
+            <Field label="Columns / posts: position (ft) and bearing size (in), e.g. 1@6, 11@6">
+              <TextInput
+                value={m.columns.map((c) => `${c.x}@${c.c}`).join(", ")}
+                onChange={(v) =>
+                  upd({
+                    columns: v
+                      .split(",")
+                      .map((t) => t.split("@").map((x) => Number(x.trim())))
+                      .filter(([x, c]) => Number.isFinite(x) && x >= 0 && c > 0)
+                      .map(([x, c]) => ({ x, c })),
+                  })
+                }
+              />
+            </Field>
+          </>
+        )}
+        <p className="text-xs">
+          f&apos;c = {p.criteria.concrete.fc} psi, f_y = {p.criteria.concrete.fy} psi, q_a = {p.criteria.soil.bearing}{" "}
+          psf (project criteria). Point loads need their position x from the left end.
+        </p>
+      </Section>
+      <Collapsible title={`Loads (${m.extra.length})`} open>
+        <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+      </Collapsible>
+    </>
+  );
+}
+
+const W_NAMES = W_SHAPES.map((x) => x.name);
+
+function SteelConnectionEditor({ p, m, upd }: { p: Project; m: SteelConnectionSpec; upd: Upd<SteelConnectionSpec> }) {
+  const b = m.bolts;
+  return (
+    <>
+      <Section title="Steel connection">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Field label="Connection">
+          <Select
+            value={m.type}
+            options={[
+              { value: "shearTab", label: "Single-plate shear tab (beam to column / girder)" },
+              { value: "moment", label: "Welded moment connection to a W column (+ web shear tab)" },
+              { value: "bearingPlate", label: "Beam bearing plate on concrete" },
+            ]}
+            onChange={(v) =>
+              upd({
+                type: v,
+                column: v === "moment" ? (m.column ?? "W8x31") : m.column,
+                columnGrade: v === "moment" ? (m.columnGrade ?? "A992") : m.columnGrade,
+                bearing: v === "bearingPlate" ? (m.bearing ?? { N: 6, B: 8, t: 0.5, A2A1: 1 }) : m.bearing,
+              })
+            }
+          />
+        </Field>
+        <SteelSectionFields
+          shape={m.beam}
+          grade={m.beamGrade}
+          method={m.method}
+          shapes={[...W_NAMES, ...C_SHAPES.map((x) => x.name)]}
+          onChange={(x) =>
+            upd({ beam: x.shape ?? m.beam, beamGrade: x.grade ?? m.beamGrade, method: x.method ?? m.method })
+          }
+        />
+        {m.type === "moment" ? (
+          <Grid cols={3}>
+            <Field label="Column (W)">
+              <Select value={m.column ?? "W8x31"} options={W_NAMES} onChange={(v) => upd({ column: v })} />
+            </Field>
+            <Field label="Column grade">
+              <Select
+                value={m.columnGrade ?? "A992"}
+                options={STEEL_GRADES.filter((g) => g.families !== "plate" && g.families.includes("W")).map((g) => ({
+                  value: g.id,
+                  label: g.label,
+                }))}
+                onChange={(v) => upd({ columnGrade: v })}
+              />
+            </Field>
+            <Check
+              checked={!!m.atColumnTop}
+              onChange={(v) => upd({ atColumnTop: v || undefined })}
+              label="Beam at the column top"
+            />
+          </Grid>
+        ) : null}
+      </Section>
+      {m.type === "bearingPlate" ? (
+        <Section title="Bearing plate">
+          <Grid cols={4}>
+            <Num
+              label="N along beam (in)"
+              value={m.bearing?.N}
+              fallback={6}
+              min={1}
+              onChange={(v) => upd({ bearing: { ...m.bearing!, N: v } })}
+            />
+            <Num
+              label="B across (in)"
+              value={m.bearing?.B}
+              fallback={8}
+              min={1}
+              onChange={(v) => upd({ bearing: { ...m.bearing!, B: v } })}
+            />
+            <Num
+              label="t (in)"
+              value={m.bearing?.t}
+              fallback={0.5}
+              min={0.25}
+              onChange={(v) => upd({ bearing: { ...m.bearing!, t: v } })}
+            />
+            <Num
+              label="A2/A1"
+              value={m.bearing?.A2A1}
+              fallback={1}
+              min={1}
+              onChange={(v) => upd({ bearing: { ...m.bearing!, A2A1: v } })}
+            />
+          </Grid>
+        </Section>
+      ) : (
+        <Section title="Bolts, plate and weld">
+          <Grid cols={4}>
+            <Field label="Bolt dia. (in)">
+              <Select
+                value={String(b.d)}
+                options={["0.625", "0.75", "0.875", "1"]}
+                onChange={(v) => upd({ bolts: { ...b, d: Number(v) } })}
+              />
+            </Field>
+            <Field label="Bolt grade">
+              <Select
+                value={b.grade}
+                options={(["A307", "A325-N", "A325-X", "A490-N", "A490-X"] as const).map((g) => ({
+                  value: g,
+                  label: g,
+                }))}
+                onChange={(v) => upd({ bolts: { ...b, grade: v } })}
+              />
+            </Field>
+            <Num
+              label="Number of bolts"
+              value={b.n}
+              fallback={3}
+              min={1}
+              onChange={(v) => upd({ bolts: { ...b, n: Math.round(v) } })}
+            />
+            <Num
+              label="Pitch s (in)"
+              value={b.s}
+              fallback={3}
+              min={1}
+              onChange={(v) => upd({ bolts: { ...b, s: v } })}
+            />
+          </Grid>
+          <Grid cols={4}>
+            <Num
+              label="L_ev (in)"
+              value={b.Lev}
+              fallback={1.5}
+              min={0.5}
+              onChange={(v) => upd({ bolts: { ...b, Lev: v } })}
+            />
+            <Num
+              label="L_eh (in)"
+              value={b.Leh}
+              fallback={1.5}
+              min={0.5}
+              onChange={(v) => upd({ bolts: { ...b, Leh: v } })}
+            />
+            <Num
+              label="Plate t (in)"
+              value={m.plate.t}
+              fallback={0.375}
+              min={0.1875}
+              onChange={(v) => upd({ plate: { ...m.plate, t: v } })}
+            />
+            <Num
+              label="a: weld to bolt line (in)"
+              value={m.plate.a}
+              fallback={3}
+              min={0}
+              onChange={(v) => upd({ plate: { ...m.plate, a: v } })}
+            />
+          </Grid>
+          <Grid cols={2}>
+            <Num
+              label="Fillet weld w (in)"
+              value={m.weld.w}
+              fallback={0.25}
+              min={0.125}
+              onChange={(v) => upd({ weld: { ...m.weld, w: v } })}
+            />
+            <Num
+              label="F_EXX (ksi)"
+              value={m.weld.FEXX}
+              fallback={70}
+              min={60}
+              onChange={(v) => upd({ weld: { ...m.weld, FEXX: v } })}
+            />
+          </Grid>
+        </Section>
+      )}
+      <Collapsible title={`Shear — beam reactions (${m.extra.length})`} open>
+        <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+      </Collapsible>
+      {m.type === "moment" ? (
+        <Collapsible title={`Joint moments by load type (${m.moments.length})`} open>
+          <TypedRows rows={m.moments} field="M" unit="lb-ft" onChange={(r) => upd({ moments: r })} />
+        </Collapsible>
+      ) : null}
+    </>
+  );
+}
+
+function SteelBraceEditor({ p, m, upd }: { p: Project; m: SteelBraceSpec; upd: Upd<SteelBraceSpec> }) {
+  const rod = m.shape === "ROD";
+  return (
+    <>
+      <Section title="Steel brace / strut / hanger">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Check
+          checked={rod}
+          onChange={(v) =>
+            upd(v ? { shape: "ROD", rod: m.rod ?? { d: 0.75, Fu: 58 } } : { shape: "HSS4x4x1/4", grade: "A500C" })
+          }
+          label="Threaded rod (tension only)"
+        />
+        {rod ? (
+          <Grid cols={3}>
+            <Num
+              label="Rod dia. (in)"
+              value={m.rod?.d}
+              fallback={0.75}
+              min={0.25}
+              onChange={(v) => upd({ rod: { Fu: m.rod?.Fu ?? 58, d: v } })}
+            />
+            <Num
+              label="F_u (ksi)"
+              value={m.rod?.Fu}
+              fallback={58}
+              min={36}
+              onChange={(v) => upd({ rod: { d: m.rod?.d ?? 0.75, Fu: v } })}
+            />
+            <Field label="Method">
+              <Select value={m.method} options={METHODS} onChange={(v) => upd({ method: v })} />
+            </Field>
+          </Grid>
+        ) : (
+          <SteelSectionFields
+            shape={m.shape}
+            grade={m.grade}
+            method={m.method}
+            shapes={STEEL_COLUMN_SHAPES}
+            onChange={(x) => upd(x)}
+          />
+        )}
+        {rod ? (
+          <Num label="Length L (ft)" value={m.L} fallback={10} min={0.5} onChange={(v) => upd({ L: v })} />
+        ) : (
+          <Grid cols={3}>
+            <Num label="Length L (ft)" value={m.L} fallback={10} min={0.5} onChange={(v) => upd({ L: v })} />
+            <Num label="K_x" value={m.Kx} fallback={1} min={0.5} onChange={(v) => upd({ Kx: v })} />
+            <Num label="K_y" value={m.Ky} fallback={1} min={0.5} onChange={(v) => upd({ Ky: v })} />
+          </Grid>
+        )}
+        {!rod ? (
+          <Grid cols={2}>
+            <Num
+              label="Shear lag U (Table D3.1)"
+              value={m.U}
+              fallback={1}
+              min={0.1}
+              onChange={(v) => upd({ U: Math.min(v, 1) })}
+            />
+            <Num
+              label="Holes / slots deducted (in²)"
+              value={m.holes}
+              fallback={0}
+              min={0}
+              onChange={(v) => upd({ holes: v })}
+            />
+          </Grid>
+        ) : null}
+      </Section>
+      <Section title="Axial forces by load type (+ tension, − compression)">
+        <TypedRows rows={m.forces} field="P" unit="lb" onChange={(r) => upd({ forces: r })} />
+      </Section>
+    </>
+  );
+}
+
+function SteelFrameEditor({ p, m, upd }: { p: Project; m: SteelFrameSpec; upd: Upd<SteelFrameSpec> }) {
+  return (
+    <>
+      <Section title="Steel moment (portal) frame">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Num label="Height to beam CL (ft)" value={m.H} fallback={9} min={1} onChange={(v) => upd({ H: v })} />
+          <Num label="Span, column CL (ft)" value={m.L} fallback={16} min={1} onChange={(v) => upd({ L: v })} />
+          <Field label="Bases">
+            <Select
+              value={m.base}
+              options={[
+                { value: "fixed", label: "Fixed" },
+                { value: "pinned", label: "Pinned" },
+              ]}
+              onChange={(v) => upd({ base: v })}
+            />
+          </Field>
+          <Field label="Method">
+            <Select value={m.method} options={METHODS} onChange={(v) => upd({ method: v })} />
+          </Field>
+        </Grid>
+        <Grid cols={4}>
+          <Field label="Columns">
+            <Select value={m.column} options={STEEL_COLUMN_SHAPES} onChange={(v) => upd({ column: v })} />
+          </Field>
+          <Field label="Column grade">
+            <Select
+              value={m.columnGrade}
+              options={STEEL_GRADES.filter((g) => g.families !== "plate").map((g) => ({ value: g.id, label: g.label }))}
+              onChange={(v) => upd({ columnGrade: v })}
+            />
+          </Field>
+          <Field label="Beam">
+            <Select value={m.beam} options={W_NAMES} onChange={(v) => upd({ beam: v })} />
+          </Field>
+          <Field label="Beam grade">
+            <Select
+              value={m.beamGrade}
+              options={STEEL_GRADES.filter((g) => g.families !== "plate").map((g) => ({ value: g.id, label: g.label }))}
+              onChange={(v) => upd({ beamGrade: v })}
+            />
+          </Field>
+        </Grid>
+        <Grid cols={4}>
+          <Num
+            label="Column L_b out of plane (ft)"
+            value={m.colLb}
+            fallback={9}
+            min={0.5}
+            onChange={(v) => upd({ colLb: v })}
+          />
+          <Num label="Beam L_b (ft)" value={m.beamLb} fallback={16} min={0} onChange={(v) => upd({ beamLb: v })} />
+          <Check checked={m.selfWeight} onChange={(v) => upd({ selfWeight: v })} label="Self weight" />
+        </Grid>
+        <Grid cols={4}>
+          <Num
+            label="Wind drift: fraction of W"
+            value={m.windDrift.factor}
+            fallback={0.6}
+            min={0.1}
+            onChange={(v) => upd({ windDrift: { ...m.windDrift, factor: v } })}
+          />
+          <Num
+            label="Wind drift limit h /"
+            value={m.windDrift.limit}
+            fallback={400}
+            min={50}
+            onChange={(v) => upd({ windDrift: { ...m.windDrift, limit: v } })}
+          />
+          <Num label="C_d" value={m.Cd} fallback={3} min={1} onChange={(v) => upd({ Cd: v })} />
+          <Num label="I_e" value={m.Ie} fallback={1} min={1} onChange={(v) => upd({ Ie: v })} />
+        </Grid>
+        <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as typeof m.deflection })} />
+      </Section>
+      <Collapsible title={`Gravity on the beam (${m.extra.length})`} open>
+        <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+      </Collapsible>
+      <Section title="Lateral load at the beam level (strength level, lb)">
+        <TypedRows rows={m.lateral} field="H" unit="lb" types={["W", "E"]} onChange={(r) => upd({ lateral: r })} />
+      </Section>
+    </>
   );
 }

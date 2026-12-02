@@ -897,6 +897,137 @@ export const crawlSpaceSpecSchema = z.object({
   treated: z.boolean().default(false),
 });
 
+/** HR / VR — hip and valley rafters (equal-pitch roof, 45° in plan) */
+export const hipValleySpecSchema = z.object({
+  kind: z.literal("hipValley"),
+  ...common,
+  type: z.enum(["hip", "valley"]),
+  material: woodMaterialSchema,
+  rise: pos,
+  run: pos,
+  overhang: nonneg,
+  tribArea: pos.optional(),
+  dead: deadRefSchema,
+  roofLive: z.boolean(),
+  snow: z.boolean(),
+  windPressure: num.optional(),
+  deflection: deflectionSchema,
+  Kcr: pos.optional(),
+  bearing: z.tuple([pos, pos]),
+  luTop: nonneg,
+  luBottom: nonneg,
+  jackCut: pos.optional(),
+});
+
+/** SS — stair stringers */
+export const stairStringerSpecSchema = z.object({
+  kind: z.literal("stairStringer"),
+  ...common,
+  species: speciesSchema,
+  grade: gradeSchema,
+  size: z.string(),
+  cut: z.boolean(),
+  riser: pos,
+  tread: pos,
+  span: pos,
+  width: pos,
+  count: z.number().int().min(2),
+  dead: nonneg,
+  live: nonneg.optional(),
+  deflection: deflectionSchema,
+  bearing: z.tuple([pos, pos]),
+  minThroat: nonneg,
+  wetService: z.boolean().optional(),
+});
+
+const barSetSchema = z.object({ size: z.string(), count: z.number().int().min(1) });
+
+/** CF / GB — combined footing on soil or grade beam on piers */
+export const combinedFootingSpecSchema = z.object({
+  kind: z.literal("combinedFooting"),
+  ...common,
+  mode: z.enum(["footing", "gradeBeam"]),
+  L: pos,
+  B: pos,
+  bw: pos,
+  h: pos,
+  supports: z.array(nonneg).default([]),
+  columns: z.array(z.object({ x: nonneg, c: pos })).default([]),
+  bottom: barSetSchema,
+  top: barSetSchema,
+  transverse: z.object({ size: z.string(), spacing: pos }).optional(),
+  stirrups: z.object({ size: z.string(), legs: z.number().int().min(1), spacing: pos }).optional(),
+  cover: pos,
+  soilOver: nonneg.default(0),
+  qaOverride: pos.optional(),
+  extra: z.array(extraLoadSchema).default([]),
+});
+
+/** SCN — steel connections */
+export const steelConnectionSpecSchema = z.object({
+  kind: z.literal("steelConnection"),
+  ...common,
+  type: z.enum(["shearTab", "moment", "bearingPlate"]),
+  method: z.enum(["LRFD", "ASD"]),
+  beam: z.string(),
+  beamGrade: z.string(),
+  column: z.string().optional(),
+  columnGrade: z.string().optional(),
+  atColumnTop: z.boolean().optional(),
+  extra: z.array(extraLoadSchema).default([]),
+  moments: z.array(z.object({ type: loadTypeSchema, M: num, label: z.string() })).default([]),
+  bolts: z.object({
+    d: pos,
+    grade: z.enum(["A307", "A325-N", "A325-X", "A490-N", "A490-X"]),
+    n: z.number().int().min(1),
+    s: pos,
+    Lev: pos,
+    Leh: pos,
+  }),
+  plate: z.object({ t: pos, grade: z.string(), a: nonneg }),
+  weld: z.object({ w: pos, FEXX: pos }),
+  bearing: z.object({ N: pos, B: pos, t: pos, A2A1: pos }).optional(),
+});
+
+/** SBR — steel brace / strut / hanger / rod */
+export const steelBraceSpecSchema = z.object({
+  kind: z.literal("steelBrace"),
+  ...common,
+  method: z.enum(["LRFD", "ASD"]),
+  shape: z.string(),
+  grade: z.string(),
+  rod: z.object({ d: pos, Fu: pos }).optional(),
+  L: pos,
+  Kx: pos,
+  Ky: pos,
+  forces: z.array(z.object({ type: loadTypeSchema, P: num, label: z.string() })).default([]),
+  U: pos.max(1),
+  holes: nonneg,
+});
+
+/** MF — single-bay steel moment (portal) frame */
+export const steelFrameSpecSchema = z.object({
+  kind: z.literal("steelFrame"),
+  ...common,
+  method: z.enum(["LRFD", "ASD"]),
+  H: pos,
+  L: pos,
+  base: z.enum(["fixed", "pinned"]),
+  column: z.string(),
+  columnGrade: z.string(),
+  beam: z.string(),
+  beamGrade: z.string(),
+  colLb: pos,
+  beamLb: nonneg,
+  extra: z.array(extraLoadSchema).default([]),
+  lateral: z.array(z.object({ type: loadTypeSchema, H: num, label: z.string() })).default([]),
+  selfWeight: z.boolean(),
+  deflection: deflectionSchema,
+  windDrift: z.object({ factor: pos, limit: pos }),
+  Cd: pos,
+  Ie: pos,
+});
+
 export const cfsWallSpecSchema = z.object({
   kind: z.literal("cfsWall"),
   ...common,
@@ -1040,6 +1171,12 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
+  hipValleySpecSchema,
+  stairStringerSpecSchema,
+  combinedFootingSpecSchema,
+  steelConnectionSpecSchema,
+  steelBraceSpecSchema,
+  steelFrameSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1323,6 +1460,12 @@ export type GuardPostSpec = z.infer<typeof guardPostSpecSchema>;
 export type SillAnchorSpec = z.infer<typeof sillAnchorSpecSchema>;
 export type LintelSpec = z.infer<typeof lintelSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
+export type HipValleySpec = z.infer<typeof hipValleySpecSchema>;
+export type StairStringerSpec = z.infer<typeof stairStringerSpecSchema>;
+export type CombinedFootingSpec = z.infer<typeof combinedFootingSpecSchema>;
+export type SteelConnectionSpec = z.infer<typeof steelConnectionSpecSchema>;
+export type SteelBraceSpec = z.infer<typeof steelBraceSpecSchema>;
+export type SteelFrameSpec = z.infer<typeof steelFrameSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
 export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;

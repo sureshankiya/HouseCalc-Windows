@@ -53,6 +53,12 @@ import { designGuardPost, type GuardPostResult } from "../members/guardPost";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
+import { designHipValley, type HipValleyResult } from "../members/hipValley";
+import { designStairStringer, type StairStringerResult } from "../members/stairStringer";
+import { designCombinedFooting, type CombinedFootingResult } from "../members/combinedFooting";
+import { designSteelConnection, type SteelConnectionResult } from "../members/steelConnection";
+import { designSteelBrace, type SteelBraceResult } from "../members/steelBrace";
+import { designSteelFrame, type SteelFrameResult } from "../members/steelFrame";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import {
   designBasePlateMember,
@@ -96,7 +102,13 @@ export type AnyResult =
   | ShearPanelResult
   | SillAnchorResult
   | LintelResult
-  | CrawlSpaceResult;
+  | CrawlSpaceResult
+  | HipValleyResult
+  | StairStringerResult
+  | CombinedFootingResult
+  | SteelConnectionResult
+  | SteelBraceResult
+  | SteelFrameResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -508,6 +520,31 @@ function designOne(
       });
     case "crawlSpace":
       return designCrawlSpace(ctx, m);
+    case "hipValley":
+      return designHipValley(ctx, m);
+    case "stairStringer":
+      return designStairStringer(ctx, m);
+    case "combinedFooting":
+      return designCombinedFooting(ctx, {
+        ...m,
+        extra: [...m.extra, ...linked],
+        fc: p.criteria.concrete.fc,
+        fy: p.criteria.concrete.fy,
+        qa: m.qaOverride ?? p.criteria.soil.bearing,
+        qaSource: m.qaOverride ? "entered on the footing" : p.criteria.soil.source,
+        soilDensity: p.criteria.soil.density,
+      });
+    case "steelConnection":
+      return designSteelConnection(ctx, {
+        ...m,
+        extra: [...m.extra, ...linked],
+        fc: p.criteria.concrete.fc,
+        seismicSDC: p.criteria.seismic.SDC,
+      });
+    case "steelBrace":
+      return designSteelBrace(ctx, m);
+    case "steelFrame":
+      return designSteelFrame(ctx, { ...m, extra: [...m.extra, ...linked] });
   }
 }
 

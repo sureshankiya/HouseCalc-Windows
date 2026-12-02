@@ -8,6 +8,11 @@ import type { CalcLine } from "@/engine/members/sillAnchor";
 import type { CrawlSpaceResult } from "@/engine/members/crawlSpace";
 import type { LintelResult } from "@/engine/members/lintel";
 import type { SillAnchorResult } from "@/engine/members/sillAnchor";
+import type { StairStringerResult } from "@/engine/members/stairStringer";
+import type { CombinedFootingResult } from "@/engine/members/combinedFooting";
+import type { SteelConnectionResult } from "@/engine/members/steelConnection";
+import type { SteelBraceResult } from "@/engine/members/steelBrace";
+import type { SteelFrameResult } from "@/engine/members/steelFrame";
 import { SectionHead, TR } from "../report/primitives";
 import { AssumptionRows, ChecksSummary, FinalSummary, LimitationNotes, LoadLines, MemberResult } from "./blocks";
 import { DesignBasis, rich, type SheetMeta } from "./common";
@@ -36,7 +41,15 @@ export function CalcSheet({
   connections,
 }: {
   m: SheetMeta;
-  r: SillAnchorResult | LintelResult | CrawlSpaceResult;
+  r:
+    | SillAnchorResult
+    | LintelResult
+    | CrawlSpaceResult
+    | StairStringerResult
+    | CombinedFootingResult
+    | SteelConnectionResult
+    | SteelBraceResult
+    | SteelFrameResult;
   index: number;
   total: number;
   received: string[];

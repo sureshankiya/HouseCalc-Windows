@@ -538,7 +538,27 @@ export function compression(s: SteelShape, Fy: number, E: number, Lcx: number, L
         value: Ae,
         unit: "in²",
       });
-    } else throw new Error(`${s.name}: slender W elements in compression are outside HouseCalc`);
+    } else if (s.family === "W") {
+      // E7.1: web — stiffened (Table E7.1 case a: c₁ = 0.18, c₂ = 1.31); flanges — unstiffened (case c: 0.22, 1.49)
+      Ae = s.A;
+      for (const c of classes) {
+        const lr = c.lambdaR;
+        if (c.cls !== "slender" || c.ratio <= lr * Math.sqrt(Fy / Fcr)) continue;
+        const web = c.element === "Web";
+        const [c1, c2] = web ? [0.18, 1.31] : [0.22, 1.49];
+        const t = web ? s.tw : s.tf;
+        const b = c.ratio * t;
+        const Fel = ((c2 * lr) / c.ratio) ** 2 * Fy;
+        const be = b * (1 - c1 * Math.sqrt(Fel / Fcr)) * Math.sqrt(Fel / Fcr);
+        Ae -= (web ? 1 : 4) * (b - be) * t;
+      }
+      steps.push({
+        label: "Effective area (slender elements)",
+        expr: `b_e = b(1 − c₁√(F_el/F_cr))√(F_el/F_cr); web c₁ = 0.18, c₂ = 1.31; flange c₁ = 0.22, c₂ = 1.49 (E7-3, Table E7.1)`,
+        value: Ae,
+        unit: "in²",
+      });
+    } else throw new Error(`${s.name}: slender elements in compression are outside HouseCalc`);
   }
   const Pn = Fcr * Ae;
   steps.push({
