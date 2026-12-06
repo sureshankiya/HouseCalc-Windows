@@ -14,7 +14,7 @@
 
 import { DATA_VERSION } from "../version";
 
-export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "OR2022" | "WA2021" | "FL2023";
+export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "OR2022" | "WA2021" | "FL2023" | "NYC2022";
 
 export interface CodeCycle {
   id: CycleId;
@@ -158,6 +158,20 @@ CODE_CYCLES.FL2023 = basedOn(CODE_CYCLES["2022"], {
   existingCode: "2023 FBC-EB (Florida Building Code, Existing Building, 8th Edition)",
   asce7: "ASCE 7-22",
   snowIncludesIs: false,
+});
+
+// NYC 2022 BC (2015 IBC base) Ch. 35 lists ASCE 7-16, AISC 360-16, NDS-2018 and TMS 402-16, the same as this base.
+// shortcut: Ch. 35 also lists ACI 318-14 and SDPWS-2015; the engine calculates to ACI 318-19 / SDPWS-2021 and prints
+// those, and NYC BC 1609 / 1613 changes to ASCE 7-16 wind and seismic are not modelled, check them by hand.
+// NYC adopts no IRC: the IRC is cited only for the prescriptive sections the notes reference.
+CODE_CYCLES.NYC2022 = basedOn(CODE_CYCLES["2022"], {
+  id: "NYC2022",
+  label: "2022 NYC Building Code (2015 IBC base)",
+  building: "2022 NYC BC",
+  residential: "2021 IRC (reference only)",
+  buildingName: "New York City Building Code",
+  residentialName: "International Residential Code, not adopted in NYC; cited for prescriptive provisions only",
+  existingCode: "2022 NYC Existing Building Code",
 });
 
 export const CYCLE_IDS = Object.keys(CODE_CYCLES) as [CycleId, ...CycleId[]];

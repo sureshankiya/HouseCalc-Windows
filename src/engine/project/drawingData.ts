@@ -154,11 +154,13 @@ export function convertDrawingData(text: string): DrawingDataResult {
           ? ["WA2021", "Code cycle: Washington 2021 IBC / IRC (as printed)"]
           : /FLORIDA BUILDING CODE|\bFBC\b/i.test(text)
             ? ["FL2023", "Code cycle: Florida Building Code 8th Ed. (as printed)"]
-            : /2024\s*I[BR]C/i.test(text)
-              ? ["IBC2024", "Code cycle: 2024 IBC / IRC"]
-              : /2021\s*I[BR]C/i.test(text)
-                ? ["IBC2021", "Code cycle: 2021 IBC / IRC (as printed)"]
-                : undefined;
+            : /NYC\s*(BC|BUILDING CODE)|NEW YORK CITY BUILDING CODE/i.test(text)
+              ? ["NYC2022", "Code cycle: 2022 NYC Building Code (as printed)"]
+              : /2024\s*I[BR]C/i.test(text)
+                ? ["IBC2024", "Code cycle: 2024 IBC / IRC"]
+                : /2021\s*I[BR]C/i.test(text)
+                  ? ["IBC2021", "Code cycle: 2021 IBC / IRC (as printed)"]
+                  : undefined;
   if (cycleFound) set("cycleId", q(cycleFound[0]), cycleFound[1]);
   const bcShort = getCycle(cycleFound?.[0]).building.split(" / ")[0];
 
