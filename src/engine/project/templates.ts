@@ -28,6 +28,7 @@ import type {
   GuardPostSpec,
   SillAnchorSpec,
   LintelSpec,
+  BeamBearingSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
   HoldownFootingSpec,
@@ -73,7 +74,8 @@ export type NewMemberKind =
   | "cfsWall"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "beamBearing";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -112,6 +114,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
+  beamBearing: "Steel beam bearing plate on concrete / CMU wall (BB)",
 };
 
 let counter = 0;
@@ -723,6 +726,36 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         girderDepth: 9.25,
         treated: false,
       } satisfies CrawlSpaceSpec;
+    case "beamBearing":
+      return {
+        kind: "beamBearing",
+        ...base,
+        method: "LRFD",
+        sourceId: p.members.find((m) => m.kind === "steelBeam")?.id,
+        support: 0,
+        beam: "W8x18",
+        beamGrade: "A992",
+        R: zeroLoads(),
+        H: zeroLoads(),
+        plate: { N: 6, B: 8, tp: 0.5, grade: "A36-PL" },
+        wall: { material: "concrete", t: 8, fm: 2000 },
+        weld: { w: 0.1875, FEXX: 70 },
+        anchors: {
+          d: 0.625,
+          steel: 0,
+          nx: 1,
+          ny: 2,
+          sx: 0,
+          sy: 5,
+          hef: 6,
+          type: "headed",
+          Abrg: 0.7,
+          eh: 3,
+          ha: 48,
+          cracked: true,
+          condition: "B",
+        },
+      } satisfies BeamBearingSpec;
   }
 }
 
@@ -760,6 +793,8 @@ export function supportCount(m: MemberSpec): number {
     case "lintel":
     case "crawlSpace":
       return 0;
+    case "beamBearing":
+      return 1;
     case "cfsWall":
       return 1;
     case "steelColumn":
@@ -792,6 +827,8 @@ export function supportLabels(m: MemberSpec): string[] {
       return ["Base", "Base shear"];
     case "basePlate":
       return ["Foundation"];
+    case "beamBearing":
+      return ["Wall"];
     case "ledger":
       return ["Wall (line)"];
     case "masonryWall":

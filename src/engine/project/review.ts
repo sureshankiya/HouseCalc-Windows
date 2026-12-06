@@ -187,6 +187,13 @@ export function targetFields(m: MemberSpec): TargetField[] {
       ];
     case "crawlSpace":
       return [...common, { field: "area", label: "Crawl space area (ft²)", numeric: true }];
+    case "beamBearing":
+      return [
+        ...common,
+        { field: "plate.N", label: "Plate N (in)", numeric: true },
+        { field: "plate.B", label: "Plate B (in)", numeric: true },
+        { field: "plate.tp", label: "Plate thickness (in)", numeric: true },
+      ];
     case "connector":
     case "diaphragm":
     case "uplift":

@@ -41,7 +41,8 @@ export type MarkKey =
   | "shearPanel"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "beamBearing";
 
 export const DEFAULT_MARKS: Record<MarkKey, string> = {
   joist: "FJ-{n}",
@@ -79,6 +80,7 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   sillAnchor: "SA-{n}",
   lintel: "LN-{n}",
   crawlSpace: "CR-{n}",
+  beamBearing: "BB-{n}",
 };
 
 export const markKeyOf = (m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string }): MarkKey =>

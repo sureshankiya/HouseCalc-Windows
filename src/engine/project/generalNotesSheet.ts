@@ -148,8 +148,17 @@ export function generalNotesSheet(
   const gen = generateNotes(p, d);
   const final = (p.info.issue ?? "final") === "final";
   const issued = (l: string) => (final ? issuedNoteLine(l) : l);
-  const concrete = has("footing", "holdownFooting", "masonryWall", "tieIn", "basePlate", "retainingWall", "shearWall");
-  const steel = has("steelBeam", "steelColumn", "basePlate", "steelTruss", "guardPost");
+  const concrete = has(
+    "footing",
+    "holdownFooting",
+    "masonryWall",
+    "tieIn",
+    "basePlate",
+    "retainingWall",
+    "shearWall",
+    "beamBearing",
+  );
+  const steel = has("steelBeam", "steelColumn", "basePlate", "steelTruss", "guardPost", "beamBearing");
   const cmu = rs.some(
     (r) =>
       (r.kind === "masonryWall" && r.input.material === "cmu") ||

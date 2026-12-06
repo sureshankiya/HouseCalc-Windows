@@ -7,6 +7,7 @@ import { Fragment } from "react";
 import type { CalcLine } from "@/engine/members/sillAnchor";
 import type { CrawlSpaceResult } from "@/engine/members/crawlSpace";
 import type { LintelResult } from "@/engine/members/lintel";
+import type { BeamBearingResult } from "@/engine/members/beamBearing";
 import type { SillAnchorResult } from "@/engine/members/sillAnchor";
 import { SectionHead, TR } from "../report/primitives";
 import { AssumptionRows, ChecksSummary, FinalSummary, LimitationNotes, LoadLines, MemberResult } from "./blocks";
@@ -36,7 +37,7 @@ export function CalcSheet({
   connections,
 }: {
   m: SheetMeta;
-  r: SillAnchorResult | LintelResult | CrawlSpaceResult;
+  r: SillAnchorResult | LintelResult | CrawlSpaceResult | BeamBearingResult;
   index: number;
   total: number;
   received: string[];

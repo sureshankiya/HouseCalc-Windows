@@ -1,5 +1,6 @@
 /** Package-level sheets: cover, contents & summary, criteria, loads, schedules, notes, assumption log. */
 
+import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import type React from "react";
 import { CD_TABLE_NOTE, asdCombinations, loadDurationFactor } from "@/engine/core/combos";
 import { softwareText } from "@/engine/version";
@@ -76,6 +77,8 @@ export function spansText(r: AnyResult): string {
       return `bolts @ ${fmt(r.input.bolt.spacing, 0)} in.`;
     case "lintel":
       return `${fmtFtIn(r.input.opening)} opening`;
+    case "beamBearing":
+      return `${r.input.wall.material === "cmu" ? "CMU" : "concrete"} wall`;
     case "crawlSpace":
       return `${fmt(r.input.area, 0)} ft²`;
   }
@@ -278,6 +281,16 @@ function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, stri
       return [
         ["Structural steel", `Base plate: ${steelGrade(r.input.plate.grade).label}, F_y = ${fmt(r.FyPlate, 0)} ksi`],
         ["Anchor rods", r.rodSteel.label],
+      ];
+    case "beamBearing":
+      return [
+        ["Structural steel", `Bearing plate: ${steelGrade(r.input.plate.grade).label}`],
+        ...(r.input.wall.material === "cmu"
+          ? [["Masonry", `Concrete masonry units, ASTM C90; f'm = ${r.input.wall.fm} psi`] as [string, string]]
+          : [concrete()]),
+        ...(r.input.anchors
+          ? [["Anchor rods", (ANCHOR_STEELS[r.input.anchors.steel] ?? ANCHOR_STEELS[0]).label] as [string, string]]
+          : []),
       ];
     case "steelTruss":
       return Object.values(r.mats).map((x): [string, string] => [

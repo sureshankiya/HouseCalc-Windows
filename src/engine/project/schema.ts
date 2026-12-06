@@ -883,6 +883,46 @@ export const lintelSpecSchema = z.object({
   extra: z.array(extraLoadSchema).default([]),
 });
 
+/** BB — steel beam bearing plate on a concrete or CMU wall */
+export const beamBearingSpecSchema = z.object({
+  kind: z.literal("beamBearing"),
+  ...common,
+  method: steelMethodSchema,
+  /** steel beam bearing here (its support reaction is the plate load) */
+  sourceId: z.string().optional(),
+  support: z.number().int().min(0).default(0),
+  beam: z.string(),
+  beamGrade: z.string().default("A992"),
+  /** additional unfactored reaction (lb, + down) and horizontal force along the beam (lb) by type */
+  R: loadVectorSchema,
+  H: loadVectorSchema,
+  plate: z.object({ N: pos, B: pos, tp: pos, grade: z.string() }),
+  wall: z.object({
+    material: z.enum(["concrete", "cmu"]),
+    t: pos,
+    fm: pos.default(2000),
+    endDist: nonneg.optional(),
+  }),
+  weld: z.object({ w: pos, FEXX: pos }),
+  anchors: z
+    .object({
+      d: pos,
+      steel: z.number().int().min(0),
+      nx: z.number().int().min(1).max(3),
+      ny: z.number().int().min(1).max(3),
+      sx: nonneg,
+      sy: nonneg,
+      hef: pos,
+      type: z.enum(["headed", "hooked"]),
+      Abrg: pos,
+      eh: pos,
+      ha: pos,
+      cracked: z.boolean(),
+      condition: z.enum(["A", "B"]),
+    })
+    .optional(),
+});
+
 /** CR — crawl space ventilation, access and clearances (IRC R408 / R317) */
 export const crawlSpaceSpecSchema = z.object({
   kind: z.literal("crawlSpace"),
@@ -1040,6 +1080,7 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
+  beamBearingSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1322,6 +1363,7 @@ export type RetainingWallSpec = z.infer<typeof retainingWallSpecSchema>;
 export type GuardPostSpec = z.infer<typeof guardPostSpecSchema>;
 export type SillAnchorSpec = z.infer<typeof sillAnchorSpecSchema>;
 export type LintelSpec = z.infer<typeof lintelSpecSchema>;
+export type BeamBearingSpec = z.infer<typeof beamBearingSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
