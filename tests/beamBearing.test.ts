@@ -95,3 +95,25 @@ describe("beam bearing plate (AISC 360 J8 / J10, Manual Part 14)", () => {
     expect(bb.result!.loadLines.some((l) => /from SB-/.test(l.label))).toBe(true);
   });
 });
+
+describe("criteria sheet materials", () => {
+  it("lintel, sill anchorage and crawl space are not listed as wood members", async () => {
+    const { materialsOf } = await import("@/components/sheets/PackageSheets");
+    const p = newProject();
+    const s = p.structures[0];
+    const lv = s.levels[0];
+    for (const k of ["lintel", "sillAnchor", "crawlSpace", "beamBearing"] as const)
+      p.members.push(newMemberSpec(p, k, s.id, lv.id));
+    const d = designProject(p);
+    const mats = (k: string) => {
+      const o = [...d.outcomes.values()].find((x) => x.spec.kind === k)!;
+      expect(o.error).toBeUndefined();
+      return materialsOf(o.result!, p.criteria.concrete);
+    };
+    expect(mats("lintel").map(([c]) => c)).toEqual(["Concrete"]);
+    expect(mats("sillAnchor").map(([c]) => c)).toEqual(["Wood", "Concrete"]);
+    expect(mats("crawlSpace")).toEqual([]);
+    expect(mats("beamBearing").map(([c]) => c)).toEqual(["Structural steel", "Concrete", "Anchor rods"]);
+    expect(mats("lintel")[0][1]).not.toMatch(/wood/i);
+  });
+});

@@ -241,7 +241,7 @@ export function SummarySheet({
 }
 
 /** Material entries (category, description) for the criteria sheet. */
-function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, string][] {
+export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, string][] {
   const concrete = (rebar = true): [string, string] => [
     "Concrete",
     `f'c = ${c.fc} psi${rebar ? `; reinforcing ASTM A615 Grade ${c.fy / 1000}` : ""}`,
@@ -306,6 +306,12 @@ function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, stri
       return [["Connectors", "Nails / connectors per the shear transfer and uplift schedules"]];
     case "truss":
       return [["Wood", "Prefabricated wood trusses (by manufacturer)"]];
+    case "lintel":
+      return [concrete()];
+    case "sillAnchor":
+      return [["Wood", `Sill plate: ${r.input.sill.species}`], concrete(false)];
+    case "crawlSpace":
+      return [];
     default:
       return [["Wood", "Wood members per the member sheets"]];
   }
