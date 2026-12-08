@@ -161,6 +161,8 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
     x,
     factor: 1,
   });
+  /** where each member sits in the 3D model: placed once the sizes are final (floor depth sets the upper elevations) */
+  const roles = new Map<string, Role>();
   /** adds a member from the standard template, with the wizard's values over it */
   const add = <K extends MemberSpec["kind"]>(
     kind: NewMemberKind,
@@ -189,6 +191,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       tieSpacing: 24,
       windPressure: -20,
     });
+    roles.set(r, { t: "rafter" });
     const cj = add<"ceilingJoist">("ceilingJoist", "RF", "Ceiling joists / rafter ties, lapped over the center wall", {
       spans: [half, half],
       bearing: [5.5, 3.5, 5.5],
@@ -196,6 +199,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       tensionFrom: r,
       heel: { nail: "16d-common", count: 8, rafterThickness: 1.5 },
     });
+    roles.set(cj, { t: "ceiling" });
     roofOnEave = (side) => [
       [r, 0, "Rafters"],
       [cj, side ? 2 : 0, "Ceiling joists"],
@@ -213,6 +217,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       overhang: o.overhang,
       bearingLen: 5.5,
     });
+    roles.set(t, { t: "truss" });
     roofOnEave = (side) => [[t, side, "Roof trusses"]];
   }
   const top = stories[stories.length - 1].id;
@@ -257,6 +262,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
           },
           deflection: { preset: two && s === 0 ? "floor" : "roof-nonplaster" },
         });
+      if (header) roles.set(header, { t: "header", s, k, x1, x2 });
       const wall = add<"wall">(
         "wall",
         lv,
@@ -290,6 +296,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
           openings: opening ? [{ label: "Typical opening", x1, x2, kings: 1 }] : [],
         },
       );
+      roles.set(wall, { t: "wall", s, k });
       wallIds.push(wall);
     });
 
@@ -324,6 +331,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
             ? { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 }
             : { type: "cast-in", d: 0.625, spacing: 48, embed: 7, edge: 1.75 },
       });
+      roles.set(shear[ln], { t: "shear", s, ln, b });
       if (s > 0)
         add<"transfer">("transfer", lv, `${name} shear wall sole plate to the floor framing`, {
           interface: "sole-plate",
@@ -348,6 +356,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
               bearing: [1.5, 3.5, 1.5],
               size: half > 14 ? "2x12" : "2x10",
             });
+      roles.set(fj, { t: "floor" });
       add<"diaphragm">("floorDiaphragm", lv, "Second-floor diaphragm, X-direction load", {
         storyId: stories[s - 1].id,
         dir: "X",
@@ -366,7 +375,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       (["Front", "Interior", "Rear"] as const).forEach((name, k) => {
         if (!wallIds[k]) return;
         const packs = k !== 1 && o.opening > 0 ? 2 : 0;
-        add<"footing">("footing", "L1", `${name} continuous footing`, {
+        const ft = add<"footing">("footing", "L1", `${name} continuous footing`, {
           stories: o.stories,
           links: [
             line(wallIds[k], 0, "Bearing wall"),
@@ -375,12 +384,72 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
             ),
           ],
         });
+        roles.set(ft, { t: "footing", k });
       });
     }
   }
 
   // roof load path on top first, foundation last: the order the sheets print in
-  return sized(p);
+  return placed(sized(p), o, roles);
+}
+
+type Role =
+  | { t: "rafter" | "ceiling" | "truss" | "floor" }
+  | { t: "wall"; s: number; k: number }
+  | { t: "header"; s: number; k: number; x1: number; x2: number }
+  | { t: "shear"; s: number; ln: "LN1" | "LN2" | "LNA" | "LNB"; b: number }
+  | { t: "footing"; k: number };
+
+const IN = 1 / 12;
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+/** actual depth of a sawn size or an I-joist depth, in */
+const depthIn = (size: string) => {
+  const sawn = size.match(/^(\d+)x(\d+)$/);
+  if (sawn) return Number(sawn[2]) - (Number(sawn[1]) >= 5 || Number(sawn[2]) <= 6 ? 0.5 : 0.75);
+  return parseFloat(size.replace("-1/2", ".5").replace("-7/8", ".875"));
+};
+
+/**
+ * plan locations for the 3D model, from the final sizes: X along the ridge (length), Y across;
+ * wall centrelines on the front (Y = 0), center (Y = width / 2) and rear (Y = width) lines; first
+ * story on the slab (Z = 0), second story on the subfloor; roof framing seated on the top plates
+ */
+function placed(p: Project, o: HouseWizardInput, roles: Map<string, Role>): Project {
+  const half = o.width / 2;
+  const ys = [0, half, o.width];
+  const floor = p.members.find((m) => roles.get(m.id)?.t === "floor");
+  const floorDepth =
+    floor?.kind === "joist" ? depthIn(floor.size) : floor?.kind === "ijoist" ? depthIn(floor.depth) : 0;
+  const base = (s: number) => (s === 0 ? 0 : r3(o.plate + (floorDepth + 0.75) * IN));
+  const wallTop = r3(base(o.stories - 1) + o.plate);
+  const rise = r3((half * o.pitch) / 12);
+  const area = { x1: 0, y1: 0, x2: o.length, y2: o.width, dir: "Y" as const };
+  return {
+    ...p,
+    members: p.members.map((m): MemberSpec => {
+      const r = roles.get(m.id);
+      if (!r) return m;
+      let plan: MemberSpec["plan"];
+      if (r.t === "rafter" && m.kind === "rafter") plan = { ...area, z: r3(wallTop + depthIn(m.size) * IN), rise };
+      // ceiling joists beside the rafters, not in their plane
+      else if (r.t === "ceiling" && m.kind === "ceilingJoist")
+        plan = { ...area, x1: 0.125, z: r3(wallTop + depthIn(m.size) * IN) };
+      else if (r.t === "truss") plan = { ...area, z: wallTop, rise };
+      else if (r.t === "floor") plan = { ...area, z: r3(o.plate + floorDepth * IN) };
+      else if (r.t === "wall") plan = { x1: 0, y1: ys[r.k], x2: o.length, y2: ys[r.k], z: base(r.s) };
+      else if (r.t === "header")
+        // header tight under the double top plate
+        plan = { x1: r.x1, y1: ys[r.k], x2: r.x2, y2: ys[r.k], z: r3(base(r.s) + o.plate - 3 * IN) };
+      else if (r.t === "shear") {
+        const z = base(r.s);
+        plan =
+          r.ln === "LN1" || r.ln === "LN2"
+            ? { x1: 0, y1: r.ln === "LN1" ? 0 : o.width, x2: r.b, y2: r.ln === "LN1" ? 0 : o.width, z }
+            : { x1: r.ln === "LNA" ? 0 : o.length, y1: 0, x2: r.ln === "LNA" ? 0 : o.length, y2: r.b, z };
+      } else if (r.t === "footing") plan = { x1: 0, y1: ys[r.k], x2: o.length, y2: ys[r.k], z: 0 };
+      return plan ? { ...m, plan } : m;
+    }),
+  };
 }
 
 const SILL_SPACINGS = [48, 32, 24, 16, 12];

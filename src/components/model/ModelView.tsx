@@ -101,6 +101,8 @@ export function ModelView({
   const [floors, setFloors] = useState(true);
   const [byCheck, setByCheck] = useState(false);
   const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
+  /** "all", "only:<level id>" or "upto:<level id>" */
+  const [level, setLevel] = useState("all");
 
   const presentTypes = useMemo(
     () => LOAD_TYPES.filter((t) => model?.members.some((m) => (m.analytical.element?.loads[t]?.length ?? 0) > 0)),
@@ -149,21 +151,92 @@ export function ModelView({
         scene.add(o);
       };
       const pickable: T.Object3D[] = [];
-      const visible = (m: ModelMember) => layers[layerOf(m)];
+      const levelNo = new Map(model.memberLevels.map((l, i) => [l.id, i]));
+      const [lvMode, lvId] = level.split(":");
+      const visible = (m: ModelMember) =>
+        layers[layerOf(m)] &&
+        (lvMode === "all" ||
+          (lvMode === "only" ? m.levelId === lvId : (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
 
-      /** one prismatic piece; horizontal / sloped pieces are turned to point along their axis */
-      const stick = (st: Stick, mat: T.Material, edge?: T.LineBasicMaterial) => {
+      /** placement of a unit box as the piece: vertical pieces turned by yaw, others along their axis */
+      const dummy = new THREE.Object3D();
+      const matrixOf = (st: Stick) => {
         const a = V(st.a);
         const b = V(st.b);
         const len = Math.max(a.distanceTo(b), 0.01);
         const vertical = Math.abs(st.b[2] - st.a[2]) > Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
-        const g = vertical ? new THREE.BoxGeometry(st.w, len, st.d) : new THREE.BoxGeometry(st.w, st.d, len);
-        const mesh = new THREE.Mesh(g, mat);
-        mesh.position.copy(a).add(b).multiplyScalar(0.5);
-        if (vertical) mesh.rotation.y = st.yaw ?? 0;
-        else mesh.lookAt(b);
-        if (edge) mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), edge));
+        dummy.position.copy(a).add(b).multiplyScalar(0.5);
+        dummy.rotation.set(0, vertical ? (st.yaw ?? 0) : 0, 0);
+        if (vertical) dummy.scale.set(st.w, len, st.d);
+        else {
+          dummy.lookAt(b);
+          dummy.scale.set(st.w, st.d, len);
+        }
+        dummy.updateMatrix();
+        return dummy.matrix;
+      };
+      const stick = (st: Stick, mat: T.Material) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+        mesh.applyMatrix4(matrixOf(st));
         return mesh;
+      };
+
+      // pieces merged into one mesh (and one edge set) per material: a few draw calls however large the model
+      const unit = new THREE.BoxGeometry(1, 1, 1);
+      const unitPos = unit.getAttribute("position").array;
+      const unitNrm = unit.getAttribute("normal").array;
+      const unitIdx = unit.getIndex()!.array;
+      const unitEdges = new THREE.EdgesGeometry(unit).getAttribute("position").array;
+      const batches = new Map<T.Material, { sticks: Stick[]; ids: string[]; edge?: T.LineBasicMaterial }>();
+      const addStick = (st: Stick, mat: T.Material, id: string, edge?: T.LineBasicMaterial) => {
+        const b = batches.get(mat) ?? { sticks: [], ids: [], edge };
+        b.sticks.push(st);
+        b.ids.push(id);
+        batches.set(mat, b);
+      };
+      const flush = () => {
+        const v = new THREE.Vector3();
+        const nm = new THREE.Matrix3();
+        for (const [mat, { sticks, ids, edge }] of batches) {
+          const nv = unitPos.length / 3;
+          const pos = new Float32Array(sticks.length * unitPos.length);
+          const nrm = new Float32Array(sticks.length * unitNrm.length);
+          const idx = new Uint32Array(sticks.length * unitIdx.length);
+          const ed = edge ? new Float32Array(sticks.length * unitEdges.length) : undefined;
+          sticks.forEach((st, k) => {
+            const mx = matrixOf(st);
+            nm.getNormalMatrix(mx);
+            for (let i = 0; i < nv; i++) {
+              v.fromArray(unitPos, i * 3)
+                .applyMatrix4(mx)
+                .toArray(pos, (k * nv + i) * 3);
+              v.fromArray(unitNrm, i * 3)
+                .applyMatrix3(nm)
+                .normalize()
+                .toArray(nrm, (k * nv + i) * 3);
+            }
+            for (let i = 0; i < unitIdx.length; i++) idx[k * unitIdx.length + i] = unitIdx[i] + k * nv;
+            if (ed)
+              for (let i = 0; i < unitEdges.length / 3; i++)
+                v.fromArray(unitEdges, i * 3)
+                  .applyMatrix4(mx)
+                  .toArray(ed, k * unitEdges.length + i * 3);
+          });
+          const g = new THREE.BufferGeometry();
+          g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+          g.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+          g.setIndex(new THREE.BufferAttribute(idx, 1));
+          const mesh = new THREE.Mesh(g, mat);
+          mesh.userData.ids = ids; // box k = triangles 12k … 12k + 11
+          pickable.push(mesh);
+          scene.add(mesh);
+          if (ed) {
+            const lg = new THREE.BufferGeometry();
+            lg.setAttribute("position", new THREE.BufferAttribute(ed, 3));
+            scene.add(new THREE.LineSegments(lg, edge));
+          }
+        }
+        unit.dispose();
       };
 
       // ----- lateral-model geometry (projects without placed members) -----
@@ -186,7 +259,9 @@ export function ModelView({
         o.position.copy(v3(w.x0, w.y0, w.z0));
         if (w.dir === "Y") o.rotation.y = Math.PI / 2;
       };
-      if (floors)
+      // the lateral model's simplified shell, when no member carries real geometry
+      const shell = !model.members.length;
+      if (floors && shell)
         for (const lv of model.levels) {
           const g = new THREE.PlaneGeometry(model.Lx, model.Ly);
           g.rotateX(-Math.PI / 2);
@@ -213,7 +288,7 @@ export function ModelView({
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      for (const w of model.lines) {
+      for (const w of shell ? model.lines : []) {
         const g = new THREE.ShapeGeometry(wallShape(w));
         const grp = new THREE.Group();
         grp.add(new THREE.Mesh(g, lineMat));
@@ -241,7 +316,7 @@ export function ModelView({
             : v3(w.x0, w.y0 + w.length / 2, w.z0 + w.height);
         label(`${w.label}${w.ratio !== undefined ? `  ${fmt(w.ratio, 2)}` : ""}`, mid, active ? "border-blue-600" : "");
       }
-      if (roof && model.roof && mode === "physical") {
+      if (roof && shell && model.roof && mode === "physical") {
         const { ridge, eave, rise } = model.roof;
         const X = model.Lx;
         const Y = model.Ly;
@@ -300,15 +375,18 @@ export function ModelView({
             const structural = st.mat !== "sheathing" && st.mat !== "gypsum" && st.mat !== "rebar";
             const color =
               active && structural ? ACTIVE : byCheck && structural ? STATE_COLOR[m.state ?? "none"] : spec.color;
-            const mat = matFor(`${color}-${spec.opacity}`, color, spec.opacity);
-            const mesh = stick(st, mat, spec.edges ? edgeMat : undefined);
-            mesh.userData.memberId = m.id;
-            pickable.push(mesh);
-            scene.add(mesh);
+            addStick(
+              st,
+              matFor(`${color}-${spec.opacity}`, color, spec.opacity),
+              m.id,
+              spec.edges ? edgeMat : undefined,
+            );
           }
           label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
         }
+        flush();
       } else {
+        const colorMats = new Map<number, T.Material>();
         // analytical model: centrelines, surfaces, nodes, supports, releases
         for (const m of members) {
           const active = m.id === activeId;
@@ -337,13 +415,9 @@ export function ModelView({
           }
           if (mode === "results") {
             // thick centrelines in the utilisation colour
-            const mat = new THREE.MeshLambertMaterial({ color });
-            for (const [a, b] of m.analytical.lines) {
-              const mesh = stick({ a, b, w: sym * 0.35, d: sym * 0.35, yaw: 0 }, mat);
-              mesh.userData.memberId = m.id;
-              pickable.push(mesh);
-              scene.add(mesh);
-            }
+            if (!colorMats.has(color)) colorMats.set(color, new THREE.MeshLambertMaterial({ color }));
+            for (const [a, b] of m.analytical.lines)
+              addStick({ a, b, w: sym * 0.35, d: sym * 0.35 }, colorMats.get(color)!, m.id);
           } else if (m.analytical.lines.length) {
             const g = new THREE.BufferGeometry().setFromPoints(m.analytical.lines.flat().map(V));
             const seg = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color }));
@@ -402,12 +476,22 @@ export function ModelView({
               active ? "border-blue-600" : "",
             );
         }
-        // nodes
-        const nodeMat = new THREE.MeshBasicMaterial({ color: 0x111827 });
+        flush();
+        // nodes, one instanced mesh
+        const nodes = new THREE.InstancedMesh(
+          new THREE.SphereGeometry(sym * 0.32, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0x111827 }),
+          model.nodes.length,
+        );
+        model.nodes.forEach((nd, i) => {
+          dummy.position.copy(V(nd.at));
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          nodes.setMatrixAt(i, dummy.matrix);
+        });
+        scene.add(nodes);
         for (const nd of model.nodes) {
-          const s = new THREE.Mesh(new THREE.SphereGeometry(sym * 0.32, 10, 8), nodeMat);
-          s.position.copy(V(nd.at));
-          scene.add(s);
           if (nodeNos)
             label(
               `N${nd.n}`,
@@ -671,8 +755,11 @@ export function ModelView({
           new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1),
           camera,
         );
-        const hit = ray.intersectObjects(pickable, false).find((h) => h.object.userData.memberId);
-        if (hit) selectRef.current(hit.object.userData.memberId as string);
+        const idOf = (h: T.Intersection) =>
+          (h.object.userData.memberId as string | undefined) ??
+          (h.object.userData.ids as string[] | undefined)?.[Math.floor((h.faceIndex ?? 0) / 12)];
+        const hit = ray.intersectObjects(pickable, false).find(idOf);
+        if (hit) selectRef.current(idOf(hit)!);
       };
       renderer.domElement.addEventListener("pointerdown", onDown);
       renderer.domElement.addEventListener("pointerup", onUp);
@@ -697,7 +784,7 @@ export function ModelView({
       disposed = true;
       cleanup();
     };
-  }, [model, activeId, roof, labels, floors, layers, mode, result, loadCase, nodeNos, byCheck, presentTypes]);
+  }, [model, activeId, roof, labels, floors, layers, mode, result, loadCase, nodeNos, byCheck, presentTypes, level]);
 
   if (!model)
     return (
@@ -768,7 +855,7 @@ export function ModelView({
             <input type="checkbox" checked={byCheck} onChange={(e) => setByCheck(e.target.checked)} /> Colour by check
           </label>
         )}
-        {model.roof ? (
+        {model.roof && !model.members.length ? (
           <>
             <label className={chk}>
               <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} /> Roof
@@ -784,6 +871,21 @@ export function ModelView({
         {model.members.length ? (
           <>
             <span className="mx-1 h-4 w-px bg-border" />
+            {model.memberLevels.length > 1 ? (
+              <select className={sel} value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
+                <option value="all">All levels</option>
+                {model.memberLevels.map((l) => (
+                  <option key={`o${l.id}`} value={`only:${l.id}`}>
+                    {l.name} only
+                  </option>
+                ))}
+                {model.memberLevels.slice(0, -1).map((l) => (
+                  <option key={`u${l.id}`} value={`upto:${l.id}`}>
+                    Up to {l.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             {(["walls", "framing", "foundation"] as Layer[]).map((k) => (
               <label key={k} className={chk}>
                 <input

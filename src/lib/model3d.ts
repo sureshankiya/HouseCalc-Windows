@@ -106,6 +106,7 @@ export interface ModelMember {
   id: string;
   label: string;
   kind: MemberSpec["kind"];
+  levelId: string;
   /** detailed physical pieces */
   physical: Stick[];
   analytical: Analytical;
@@ -132,6 +133,8 @@ export interface Model3D {
   members: ModelMember[];
   /** analytical nodes, merged within NODE_TOL and numbered bottom-up */
   nodes: ModelNode[];
+  /** the project's levels (structure levels), bottom up, for isolating members by level */
+  memberLevels: { id: string; name: string }[];
   bounds: { min: Vec; max: Vec };
   /** shear walls whose line is missing (listed so the engineer can fix the input) */
   unplaced: string[];
@@ -258,11 +261,31 @@ interface Built {
 
 const emptyAnalytical = (): Analytical => ({ lines: [], surfaces: [], supports: [], releases: [], reactions: [] });
 
+/** placed beams and bearing walls, so walls do not draw a header a beam member already is and shear walls on a bearing wall are not framed twice */
+export interface PlanContext {
+  beams: { a: [number, number]; b: [number, number]; top: number; depth: number }[];
+  walls: { a: [number, number]; b: [number, number]; z: number }[];
+}
+
+/** distance of p from the line through a, b and its position along it, ft */
+const onLine = (p: [number, number], a: [number, number], b: [number, number]) => {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  const dx = p[0] - a[0];
+  const dy = p[1] - a[1];
+  return { off: Math.abs(dx * u[1] - dy * u[0]), s: dx * u[0] + dy * u[1], len };
+};
+
 /**
  * One placed member, physical and analytical. `center` is the plan centre of the model (walls put
  * their sheathing on the face away from it).
  */
-export function buildMember(m: MemberSpec, result: unknown, center: [number, number]): Built | undefined {
+export function buildMember(
+  m: MemberSpec,
+  result: unknown,
+  center: [number, number],
+  ctx: PlanContext = { beams: [], walls: [] },
+): Built | undefined {
   const pl = m.plan;
   if (!pl) return undefined;
   const { x1, y1, z } = pl;
@@ -407,6 +430,16 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
       physical.push({ a: at(0, z + H - P * (i + 0.5)), b: at(len, z + H - P * (i + 0.5)), w: t, d: P, mat: "wood" });
     const zs0 = z + nb * P;
     const zs1 = z + H - nt * P;
+    // a shear-wall segment in a bearing wall drawn as a member: only its end posts and panels here
+    const host =
+      m.kind === "shearWall" &&
+      ctx.walls.find((w) => {
+        if (Math.abs(w.z - z) > 0.1) return false;
+        const p1 = onLine([x1, y1], w.a, w.b);
+        const p2 = onLine([x2, y2], w.a, w.b);
+        return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) > -0.5 && Math.max(p1.s, p2.s) < p1.len + 0.5;
+      });
+    if (host) physical.length = 0;
     const openings = m.kind === "wall" ? m.openings : [];
     const inOpening = (s: number) => openings.some((o) => s > o.x1 + 1e-6 && s < o.x2 - 1e-6);
     const studAt = (s: number, top = zs1, bot = zs0) =>
@@ -414,11 +447,24 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
     const stations = new Set<number>([P / 2, len - P / 2]);
     for (let s = P / 2; s < len - P / 2; s += spacing) stations.add(s);
     for (const o of openings) stations.add(Math.max(P / 2, o.x1 - P / 2)).add(Math.min(len - P / 2, o.x2 + P / 2));
-    for (const s of [...stations].sort((a, b) => a - b)) if (!inOpening(s)) studAt(s);
+    if (host && m.kind === "shearWall") {
+      const plies = m.endPost.plies;
+      for (const s0 of [0, len])
+        for (let i = 0; i < plies; i++) {
+          const s = s0 === 0 ? P * (i + 0.5) : len - P * (i + 0.5);
+          studAt(s);
+        }
+    } else for (const s of [...stations].sort((a, b) => a - b)) if (!inOpening(s)) studAt(s);
     for (const o of openings) {
-      const head = z + nb * P + (o.head ?? 6.833);
-      const hd = (dressed(o.header ?? "4x8")?.d ?? 7.25) * IN;
-      physical.push({ a: at(o.x1, head + hd / 2), b: at(o.x2, head + hd / 2), w: t, d: hd, mat: "wood" });
+      // a placed beam in the opening is the header: cripples stop under it
+      const beam = ctx.beams.find((bm) => {
+        const p1 = onLine(bm.a, [x1, y1], [x2, y2]);
+        const p2 = onLine(bm.b, [x1, y1], [x2, y2]);
+        return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) < o.x2 && Math.max(p1.s, p2.s) > o.x1;
+      });
+      const hd = beam ? beam.depth : (dressed(o.header ?? "4x8")?.d ?? 7.25) * IN;
+      const head = beam ? beam.top - beam.depth : z + nb * P + (o.head ?? 6.833);
+      if (!beam) physical.push({ a: at(o.x1, head + hd / 2), b: at(o.x2, head + hd / 2), w: t, d: hd, mat: "wood" });
       for (let s = o.x1 + spacing; s < o.x2; s += spacing) if (head + hd < zs1 - 0.1) studAt(s, zs1, head + hd);
       if (o.type === "window" && (o.sill ?? 0) > 0) {
         const sill = z + nb * P + (o.sill ?? 0);
@@ -440,9 +486,10 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
         : m.sides.map((s, i) => ({ side: i === 0 ? out : -out, mat: s.key.includes("GWB") ? "gypsum" : "sheathing" }));
     for (const f of faces) {
       const th = (f.mat === "gypsum" ? 0.625 : 0.5) * IN;
+      const off = t / 2 + th / 2 + (host ? 0.75 * IN : 0);
       physical.push({
-        a: at(0, z + H / 2, f.side * (t / 2 + th / 2)),
-        b: at(len, z + H / 2, f.side * (t / 2 + th / 2)),
+        a: at(0, z + H / 2, f.side * off),
+        b: at(len, z + H / 2, f.side * off),
         w: th,
         d: H,
         mat: f.mat,
@@ -548,8 +595,8 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
         [mid, s1],
       ])
         physical.push({
-          a: P3(sa, cm, z + ch + th),
-          b: P3(sb, cm, z + rise + ch + th),
+          a: P3(sa, cm, top(sa) + ch + th),
+          b: P3(sb, cm, top(sb) + ch + th),
           w: c1 - c0,
           d: th,
           mat: "sheathing",
@@ -607,6 +654,14 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
   if (rise > 0) {
     const cm = (c0 + c1) / 2;
     const th = 0.625 * IN;
+    if (m.kind === "rafter" && m.ridge === "board")
+      physical.push({
+        a: P3(mid, c0, slopeZ(mid)),
+        b: P3(mid, c1, slopeZ(mid)),
+        w: 1.5 * IN,
+        d: d + 2 * IN,
+        mat: "wood",
+      });
     for (const [sa, sb] of [
       [s0, mid],
       [mid, s1],
@@ -639,8 +694,23 @@ export function buildMember(m: MemberSpec, result: unknown, center: [number, num
 /** analytical nodes: element ends and supports merged within NODE_TOL, numbered by elevation, then Y, then X */
 export function mergeNodes(points: Vec[]): ModelNode[] {
   const reps: Vec[] = [];
-  for (const p of points)
-    if (!reps.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < NODE_TOL)) reps.push(p);
+  // grid of NODE_TOL cells: a point only compares with the representatives in its 27 neighbour cells
+  const grid = new Map<string, Vec[]>();
+  const cell = (v: number) => Math.floor(v / NODE_TOL);
+  for (const p of points) {
+    const [i, j, k] = [cell(p[0]), cell(p[1]), cell(p[2])];
+    let near = false;
+    for (let a = -1; a <= 1 && !near; a++)
+      for (let b = -1; b <= 1 && !near; b++)
+        for (let c = -1; c <= 1 && !near; c++)
+          near = (grid.get(`${i + a},${j + b},${k + c}`) ?? []).some(
+            (q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < NODE_TOL,
+          );
+    if (near) continue;
+    reps.push(p);
+    const key = `${i},${j},${k}`;
+    grid.set(key, [...(grid.get(key) ?? []), p]);
+  }
   reps.sort((a, b) => a[2] - b[2] || a[1] - b[1] || a[0] - b[0]);
   return reps.map((at, i) => ({ n: i + 1, at }));
 }
@@ -662,17 +732,25 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     ? [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
     : [0, 0];
 
+  const ctx: PlanContext = { beams: [], walls: [] };
+  for (const m of placed) {
+    const pl = m.plan!;
+    const a: [number, number] = [pl.x1, pl.y1];
+    const b: [number, number] = [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1];
+    if (m.kind === "beam") ctx.beams.push({ a, b, top: pl.z, depth: woodSection(m.material).d * IN });
+    if (m.kind === "wall") ctx.walls.push({ a, b, z: pl.z });
+  }
   const members: ModelMember[] = [];
   for (const m of placed) {
-    const built = buildMember(m, design?.outcomes.get(m.id)?.result, center);
+    const built = buildMember(m, design?.outcomes.get(m.id)?.result, center, ctx);
     if (!built || !built.physical.length) continue;
     const pts = built.physical.flatMap((s) => [s.a, s.b]);
     const at: Vec = [
       pts.reduce((s, v) => s + v[0], 0) / pts.length,
       pts.reduce((s, v) => s + v[1], 0) / pts.length,
-      Math.max(...pts.map((v) => v[2])),
+      pts.reduce((s, v) => Math.max(s, v[2]), -Infinity),
     ];
-    members.push({ id: m.id, label: m.mark, kind: m.kind, ...built, at, ...check(m.id) });
+    members.push({ id: m.id, label: m.mark, kind: m.kind, levelId: m.levelId, ...built, at, ...check(m.id) });
   }
 
   const lat = p.lateral;
@@ -746,8 +824,8 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
 
   const pts: Vec[] = members.flatMap((m) => m.physical.flatMap((s) => [s.a, s.b]));
   if (lat?.stories.length && roof) pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
-  const min: Vec = [0, 1, 2].map((i) => Math.min(...pts.map((v) => v[i]))) as Vec;
-  const max: Vec = [0, 1, 2].map((i) => Math.max(...pts.map((v) => v[i]))) as Vec;
+  const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
+  const max: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.max(s, v[i]), -Infinity)) as Vec;
   return {
     Lx: lat?.Lx ?? max[0] - min[0],
     Ly: lat?.Ly ?? max[1] - min[1],
@@ -757,6 +835,11 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     roof,
     members,
     nodes,
+    memberLevels: p.structures.flatMap((st) =>
+      [...st.levels]
+        .sort((a, b) => a.number - b.number)
+        .map((l) => ({ id: l.id, name: p.structures.length > 1 ? `${st.name}: ${l.name}` : l.name })),
+    ),
     bounds: { min, max },
     unplaced,
   };

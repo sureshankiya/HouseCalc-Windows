@@ -60,3 +60,34 @@ describe("3D model from members placed on plan (215 Paden Drive)", () => {
     expect(m.roof).toBeUndefined();
   });
 });
+
+describe("3D model of a house-wizard building", () => {
+  it("places a large two-story house: walls stacked on the floor, roof on the plates, no double framing", async () => {
+    const { DEFAULT_HOUSE, houseWizard, newProject } = await import("@/engine/project");
+    const o = { ...DEFAULT_HOUSE, length: 120, width: 48, roof: "trusses" as const, floor: "ijoist" as const };
+    const p = houseWizard(newProject("W"), o);
+    const m = buildModel3D(p, designProject(p))!;
+    const byLabel = (l: string) => m.members.find((x) => x.label === l)!;
+    // every member with geometry is placed; diaphragms, transfers and connectors are not drawn
+    expect(p.members.filter((x) => !x.plan).every((x) => ["diaphragm", "transfer", "connector"].includes(x.kind))).toBe(
+      true,
+    );
+    const ij = p.members.find((x) => x.kind === "ijoist")!;
+    const upper = p.members.find((x) => x.kind === "wall" && x.levelId === "L2")!;
+    // second story bears on the subfloor: plate + I-joist depth + 3/4 in.
+    const depth = parseFloat((ij as { depth: string }).depth.replace("-7/8", ".875").replace("-1/2", ".5"));
+    expect(upper.plan!.z).toBeCloseTo(o.plate + (depth + 0.75) / 12, 2);
+    expect(ij.plan!.z).toBeCloseTo(o.plate + depth / 12, 2);
+    const truss = p.members.find((x) => x.kind === "woodTruss")!;
+    expect(truss.plan!.z).toBeCloseTo(upper.plan!.z + o.plate, 2);
+    // a shear wall in a bearing wall: end posts and its panel only
+    const front = m.members.find((x) => x.kind === "shearWall" && x.levelId === "L1")!;
+    expect(front.physical.length).toBeLessThan(8);
+    // a header member in the opening: the wall does not draw its own header as well
+    const wall = byLabel(m.members.find((x) => x.kind === "wall")!.label);
+    const lintels = wall.physical.filter((s) => s.a[2] === s.b[2] && s.d > 0.5 && s.mat === "wood");
+    expect(lintels).toHaveLength(0);
+    expect(m.memberLevels.map((l) => l.id)).toEqual(["L1", "L2", "RF"]);
+    expect(m.nodes.length).toBeGreaterThan(100);
+  });
+});
