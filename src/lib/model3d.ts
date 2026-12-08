@@ -197,7 +197,7 @@ const lerp = (a: Vec, b: Vec, t: number): Vec => add(a, mul([b[0] - a[0], b[1] -
 const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"]);
 
 /** the beam analysis and governing diagrams a member result carries, if any */
-function analysisOf(result: unknown): { analysis: BeamAnalysis; diagrams?: ElementDiagrams } | undefined {
+export function analysisOf(result: unknown): { analysis: BeamAnalysis; diagrams?: ElementDiagrams } | undefined {
   const r = result as {
     analysis?: BeamAnalysis;
     design?: { analysis?: BeamAnalysis; diagrams?: ElementDiagrams };
@@ -994,6 +994,19 @@ export function mergeNodes(points: Vec[]): ModelNode[] {
   return reps.map((at, i) => ({ n: i + 1, at }));
 }
 
+/** every placed member, then each further location of a typical member as a copy carrying the same id */
+export function placedMembers(p: Project): MemberSpec[] {
+  return p.members
+    .filter((m) => m.plan)
+    .flatMap((m) => [
+      m,
+      ...(m.plan!.also ?? []).map((c) => ({
+        ...m,
+        plan: { ...m.plan!, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, z: c.z ?? m.plan!.z, also: undefined },
+      })),
+    ]);
+}
+
 export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | undefined {
   const check = (id: string) => {
     const o = design?.outcomes.get(id);
@@ -1004,16 +1017,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     };
   };
 
-  // each further location of a typical member is drawn as a copy carrying the same id and result
-  const placed = p.members
-    .filter((m) => m.plan)
-    .flatMap((m) => [
-      m,
-      ...(m.plan!.also ?? []).map((c) => ({
-        ...m,
-        plan: { ...m.plan!, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, z: c.z ?? m.plan!.z, also: undefined },
-      })),
-    ]);
+  const placed = placedMembers(p);
   const xs = placed.flatMap((m) => [m.plan!.x1, m.plan!.x2 ?? m.plan!.x1]);
   const ys = placed.flatMap((m) => [m.plan!.y1, m.plan!.y2 ?? m.plan!.y1]);
   const center: [number, number] = xs.length

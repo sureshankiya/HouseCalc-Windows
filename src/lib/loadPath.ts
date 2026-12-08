@@ -1,0 +1,494 @@
+/**
+ * Gravity load path from the plan geometry (RAM-style connectivity): every support of a placed
+ * member (joist-area bearing lines, beam ends, post and column bases, wall base lines and stud
+ * packs) is matched to the member directly below it (beam, bearing wall, post, column or footing),
+ * and each match becomes a load-path link. The existing link solver then carries the reactions
+ * down level by level, so the takedown reaches the footings without links entered by hand.
+ *
+ * Matching (ft): plan within PLAN_TOL of the receiver's line / point; the receiver's top no higher
+ * than the bearing (a standing member's base, or a horizontal member's top for flush framing on
+ * hangers) and at most MAX_GAP below it (floor framing between stacked walls). A receiver below
+ * the bearing wins over flush framing, then the highest; a bearing line is shared between the
+ * receivers along it.
+ *
+ * A typical member placed at several locations takes the links of its most heavily loaded
+ * location only (it is designed once, for the governing case).
+ */
+
+import { LOAD_TYPES, type LoadVector } from "@/engine/core/loads";
+import type { ProjectDesign } from "@/engine/project/design";
+import type { LinkedLoad, MemberSpec, Project } from "@/engine/project/schema";
+import { newId } from "@/engine/project/templates";
+import { analysisOf, buildMember, placedMembers, type Vec } from "./model3d";
+
+export const PLAN_TOL = 0.75;
+export const MAX_GAP = 1.5;
+const FLUSH_TOL = 0.1;
+
+type P2 = [number, number];
+
+interface Reaction {
+  name: string;
+  x: number;
+  byType: LoadVector;
+  perFoot?: LoadVector;
+}
+
+interface Inst {
+  m: MemberSpec;
+  /** location number of a typical member (0: the member's own plan) */
+  k: number;
+  a: P2;
+  b: P2;
+  top: number;
+  bottom: number;
+}
+
+interface Bearing {
+  support: number;
+  name: string;
+  /** a point, or a line a → b */
+  a: P2;
+  b?: P2;
+  z: number;
+  /** highest receiver top allowed (flush framing: the member's own top) */
+  zMax: number;
+  line: boolean;
+  r: Reaction;
+}
+
+export interface LinkProposal {
+  receiverId: string;
+  receiverMark: string;
+  sourceId: string;
+  sourceMark: string;
+  support: number;
+  supportName: string;
+  link: Omit<LinkedLoad, "id">;
+  /** new; already linked; or covered: the receiver already has this load entered as its own input (not added) */
+  status: "new" | "exists" | "covered";
+  /** plan point of the bearing, for display */
+  at: Vec;
+}
+
+export interface LoadPathIssue {
+  memberId: string;
+  mark: string;
+  support: string;
+  at: Vec;
+  text: string;
+}
+
+export interface LoadPathResult {
+  proposals: LinkProposal[];
+  /** links already in the project that the geometry does not show */
+  manualOnly: { receiverMark: string; sourceMark: string; support: number }[];
+  issues: LoadPathIssue[];
+  notes: string[];
+}
+
+const RECV_LINE = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "shearWall", "masonryWall", "cfsWall"]);
+const RECV_POINT = new Set<MemberSpec["kind"]>(["post", "steelColumn"]);
+const STANDING = new Set<MemberSpec["kind"]>(["post", "steelColumn", "wall", "shearWall", "masonryWall", "cfsWall"]);
+const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
+const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
+
+const isPad = (m: MemberSpec) => m.kind === "footing" && m.type === "pad";
+const isLineReceiver = (m: MemberSpec) => RECV_LINE.has(m.kind) || (m.kind === "footing" && m.type !== "pad");
+const isPointReceiver = (m: MemberSpec) => RECV_POINT.has(m.kind) || isPad(m);
+
+const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
+const len2 = (v: P2) => Math.hypot(v[0], v[1]);
+/** distance of p from the line a → b and its position along it */
+function along(p: P2, a: P2, b: P2) {
+  const L = len2(sub(b, a)) || 1;
+  const u: P2 = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+  const d = sub(p, a);
+  return { off: Math.abs(d[0] * u[1] - d[1] * u[0]), s: d[0] * u[0] + d[1] * u[1], L, u };
+}
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const total = (v: LoadVector | undefined) => (v ? LOAD_TYPES.reduce((s, t) => s + Math.max(0, v[t]), 0) : 0);
+
+function instances(p: Project, design: ProjectDesign): Inst[] {
+  const seen = new Map<string, number>();
+  return placedMembers(p).map((m) => {
+    const k = seen.get(m.id) ?? 0;
+    seen.set(m.id, k + 1);
+    const pl = m.plan!;
+    const built = buildMember(m, design.outcomes.get(m.id)?.result, [0, 0]);
+    let top = -Infinity;
+    let bottom = Infinity;
+    for (const st of built?.physical ?? []) {
+      if (st.mat && SKIN.has(st.mat)) continue;
+      const vertical = Math.abs(st.a[0] - st.b[0]) < 1e-9 && Math.abs(st.a[1] - st.b[1]) < 1e-9;
+      const h = vertical ? 0 : st.d / 2;
+      top = Math.max(top, st.a[2] + h, st.b[2] + h);
+      bottom = Math.min(bottom, st.a[2] - h, st.b[2] - h);
+    }
+    if (!Number.isFinite(top)) top = bottom = pl.z;
+    return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom };
+  });
+}
+
+/** analysis length of a receiving beam (centred on its plan line) */
+function analysisLength(i: Inst, design: ProjectDesign): number {
+  const L = len2(sub(i.b, i.a));
+  const res = design.outcomes.get(i.m.id)?.result;
+  if (i.m.kind === "beam") return analysisOf(res)?.analysis.totalLength ?? L;
+  if (i.m.kind === "steelBeam") return (res as { totalLength?: number } | undefined)?.totalLength ?? L;
+  return L;
+}
+
+function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
+  const res = design.outcomes.get(i.m.id)?.result as { reactions?: Reaction[] } | undefined;
+  const rx = res?.reactions ?? [];
+  if (!rx.length || i.m.kind === "footing") return [];
+  const m = i.m;
+  const pl = m.plan!;
+  const standing = STANDING.has(m.kind);
+  const base = { z: i.bottom, zMax: standing ? i.bottom + FLUSH_TOL : i.top + FLUSH_TOL };
+  const out: Bearing[] = [];
+  const L = len2(sub(i.b, i.a));
+  const u: P2 = L > 0 ? [(i.b[0] - i.a[0]) / L, (i.b[1] - i.a[1]) / L] : [1, 0];
+  const at = (s: number): P2 => [i.a[0] + u[0] * s, i.a[1] + u[1] * s];
+
+  if (m.kind === "post" || m.kind === "steelColumn") {
+    out.push({ support: 0, name: rx[0].name, a: i.a, line: false, r: rx[0], ...base });
+  } else if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall" || m.kind === "cfsWall") {
+    rx.forEach((r, k) =>
+      out.push(
+        r.perFoot
+          ? { support: k, name: r.name, a: i.a, b: i.b, line: true, r, ...base }
+          : { support: k, name: r.name, a: at(clamp(r.x, 0, L)), line: false, r, ...base },
+      ),
+    );
+  } else if (m.kind === "beam" || m.kind === "steelBeam") {
+    const T = analysisLength(i, design);
+    rx.forEach((r, k) => out.push({ support: k, name: r.name, a: at(L / 2 - T / 2 + r.x), line: false, r, ...base }));
+  } else if (AREA.has(m.kind)) {
+    const dir = pl.dir ?? (Math.abs(i.b[0] - i.a[0]) >= Math.abs(i.b[1] - i.a[1]) ? "X" : "Y");
+    const [s0, s1] =
+      dir === "X"
+        ? [Math.min(i.a[0], i.b[0]), Math.max(i.a[0], i.b[0])]
+        : [Math.min(i.a[1], i.b[1]), Math.max(i.a[1], i.b[1])];
+    const [c0, c1] =
+      dir === "X"
+        ? [Math.min(i.a[1], i.b[1]), Math.max(i.a[1], i.b[1])]
+        : [Math.min(i.a[0], i.b[0]), Math.max(i.a[0], i.b[0])];
+    const mid = (s0 + s1) / 2;
+    const rise = pl.rise ?? 0;
+    const edge = (s: number, k: number, z = base.z, zMax = base.zMax) => {
+      const r = rx[k];
+      const ends: [P2, P2] =
+        dir === "X"
+          ? [
+              [s, c0],
+              [s, c1],
+            ]
+          : [
+              [c0, s],
+              [c1, s],
+            ];
+      out.push(
+        r.perFoot
+          ? { support: k, name: r.name, a: ends[0], b: ends[1], line: true, r, z, zMax }
+          : {
+              support: k,
+              name: r.name,
+              a: [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2],
+              line: false,
+              r,
+              z,
+              zMax,
+            },
+      );
+    };
+    if (m.kind === "rafter" && rise > 0) {
+      // gable rafters: plate reaction at both eaves, ridge reaction (ridge beam) at the middle
+      edge(s0, 0);
+      edge(s1, 0);
+      if (rx[1]) edge(mid, 1, base.z + rise, base.zMax + rise);
+    } else if (m.kind === "truss" || m.kind === "woodTruss") {
+      rx.forEach((r, k) => edge(k === 0 ? s0 : k === rx.length - 1 ? s1 : clamp(s0 + r.x, s0, s1), k));
+    } else {
+      const T = analysisOf(design.outcomes.get(m.id)?.result)?.analysis.totalLength ?? s1 - s0;
+      rx.forEach((r, k) => edge(clamp(mid - T / 2 + r.x, s0, s1), k));
+    }
+  }
+  return out;
+}
+
+interface Hit {
+  recv: Inst;
+  link: Omit<LinkedLoad, "id">;
+  weight: number;
+}
+
+/** link geometry on a receiver for a point bearing, or undefined when it does not land there */
+function pointOn(b: Bearing, recv: Inst, design: ProjectDesign): Omit<LinkedLoad, "id"> | undefined {
+  const base = { sourceId: "", support: b.support, label: "", factor: 1 };
+  if (isPointReceiver(recv.m)) {
+    if (len2(sub(b.a, recv.a)) > PLAN_TOL) return undefined;
+    return { ...base, kind: "point", x: 0 };
+  }
+  if (!isLineReceiver(recv.m)) return undefined;
+  const q = along(b.a, recv.a, recv.b);
+  if (q.off > PLAN_TOL || q.s < -PLAN_TOL || q.s > q.L + PLAN_TOL) return undefined;
+  // two beams meeting end to end (a corner) do not carry each other: the load goes to what is under the corner
+  if ((recv.m.kind === "beam" || recv.m.kind === "steelBeam") && (q.s < PLAN_TOL || q.s > q.L - PLAN_TOL))
+    return undefined;
+  const T = analysisLength(recv, design);
+  return { ...base, kind: "point", x: r3(clamp(q.s + (T - q.L) / 2, 0, T)) };
+}
+
+/** overlap of a bearing line with a receiver line, in bearing coordinates [lo, hi] */
+function overlap(b: Bearing, recv: Inst): [number, number] | undefined {
+  if (!isLineReceiver(recv.m)) return undefined;
+  const q1 = along(recv.a, b.a, b.b!);
+  const q2 = along(recv.b, b.a, b.b!);
+  const Lr = len2(sub(recv.b, recv.a));
+  if (Lr < 1e-6) return undefined;
+  const cross = Math.abs(((recv.b[0] - recv.a[0]) * q1.u[1] - (recv.b[1] - recv.a[1]) * q1.u[0]) / Lr);
+  if (cross > 0.17 || q1.off > PLAN_TOL || q2.off > PLAN_TOL) return undefined;
+  const lo = Math.max(0, Math.min(q1.s, q2.s));
+  const hi = Math.min(q1.L, Math.max(q1.s, q2.s));
+  return hi - lo > 0.5 ? [lo, hi] : undefined;
+}
+
+function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectDesign): Omit<LinkedLoad, "id"> {
+  const { u } = along(b.b!, b.a, b.b!);
+  const p = (s: number): P2 => [b.a[0] + u[0] * s, b.a[1] + u[1] * s];
+  const T = analysisLength(recv, design);
+  const Lr = len2(sub(recv.b, recv.a));
+  const xs = [lo, hi].map((s) => clamp(along(p(s), recv.a, recv.b).s + (T - Lr) / 2, 0, T)).sort((a, c) => a - c);
+  const base = { sourceId: "", support: b.support, label: "", factor: 1 };
+  if (!b.r.perFoot) return { ...base, kind: "point", x: r3((xs[0] + xs[1]) / 2) };
+  // a bearing covering the whole receiver needs no extent
+  return xs[0] < 0.05 && xs[1] > T - 0.05
+    ? { ...base, kind: "line" }
+    : { ...base, kind: "line", x1: r3(xs[0]), x2: r3(xs[1]) };
+}
+
+/**
+ * The receiver already carries this source's load as its own input (tributary area loads for the framing,
+ * walls-above loads for a wall, entered point loads for a beam or post, gravity typed on a shear wall,
+ * loads entered on a footing): a link would count it twice, so it is shown but not added.
+ */
+function entered(recv: MemberSpec, src: MemberSpec): boolean {
+  if (recv.kind === "shearWall") return Object.values(recv.top).some((v) => v > 0);
+  if (recv.kind === "footing") return recv.extra.length > 0;
+  const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string }[] };
+  if (AREA.has(src.kind)) return (own.area?.length ?? 0) > 0;
+  if (STANDING.has(src.kind) && src.kind !== "post" && src.kind !== "steelColumn") return (own.walls?.length ?? 0) > 0;
+  return (own.extra ?? []).some((e) => e.kind === "point");
+}
+
+/** a shear-wall segment inside a bearing wall drawn as its own member: the wall carries the gravity */
+const hosted = (w: Inst, all: Inst[]) =>
+  w.m.kind === "shearWall" &&
+  all.some(
+    (h) =>
+      h.m.kind === "wall" &&
+      Math.abs(h.bottom - w.bottom) < 0.1 &&
+      [w.a, w.b].every((pt) => {
+        const q = along(pt, h.a, h.b);
+        return q.off < 0.5 && q.s > -0.5 && q.s < q.L + 0.5;
+      }),
+  );
+
+export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult {
+  const every = instances(p, design);
+  const all = every.filter((i) => !hosted(i, every));
+  const mark = (id: string) => p.members.find((m) => m.id === id)?.mark ?? id;
+  const issues: LoadPathIssue[] = [];
+  const notes: string[] = [];
+  // receiver id → location → hits
+  const byRecv = new Map<string, Map<number, (Hit & { src: Inst; b: Bearing })[]>>();
+  // a support truly below (a post under a beam corner) wins over flush framing at the same point; then the highest
+  const rank = (r: Inst, b: Bearing) => (r.top <= b.z + FLUSH_TOL ? 1000 : 0) + r.top;
+  const fits = (b: Bearing, recv: Inst, src: Inst) =>
+    recv.m.id !== src.m.id && recv.top <= b.zMax + 1e-9 && recv.top >= b.z - MAX_GAP;
+
+  for (const src of all) {
+    for (const b of bearingsOf(src, design)) {
+      const at: Vec = [r3(b.b ? (b.a[0] + b.b[0]) / 2 : b.a[0]), r3(b.b ? (b.a[1] + b.b[1]) / 2 : b.a[1]), r3(b.z)];
+      const add = (recv: Inst, link: Omit<LinkedLoad, "id">, weight: number) => {
+        const locs = byRecv.get(recv.m.id) ?? new Map();
+        byRecv.set(recv.m.id, locs);
+        locs.set(recv.k, [
+          ...(locs.get(recv.k) ?? []),
+          { recv, link: { ...link, sourceId: src.m.id }, weight, src, b },
+        ]);
+      };
+      // in plan below the bearing but at the wrong elevation: name it, it is usually an input slip
+      const misfit = () => {
+        const near = all
+          .filter((r) => r.m.id !== src.m.id && !fits(b, r, src))
+          .filter((r) => Math.abs(r.top - b.z) <= 3 && (b.line ? overlap(b, r) : pointOn(b, r, design)))
+          .sort((x, y) => Math.abs(x.top - b.z) - Math.abs(y.top - b.z))[0];
+        return near
+          ? ` (${near.m.mark} is below in plan but its top is at EL ${r3(near.top)} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
+          : "";
+      };
+      const fail = (text: string) =>
+        issues.push({ memberId: src.m.id, mark: src.m.mark, support: b.name, at, text: text + misfit() });
+      if (!b.line) {
+        const hit = all
+          .filter((r) => fits(b, r, src))
+          .map((r) => ({ r, link: pointOn(b, r, design) }))
+          .filter((h) => h.link)
+          .sort((x, y) => rank(y.r, b) - rank(x.r, b))[0];
+        if (hit) add(hit.r, hit.link!, total(b.r.byType));
+        else fail("no beam, wall, post or footing found below");
+        continue;
+      }
+      // a bearing line: the highest receivers first, each taking what is still uncovered
+      const cands = all
+        .filter((r) => fits(b, r, src))
+        .map((r) => ({ r, ov: overlap(b, r) }))
+        .filter((c) => c.ov)
+        .sort((x, y) => rank(y.r, b) - rank(x.r, b));
+      let free: [number, number][] = [[0, len2(sub(b.b!, b.a))]];
+      for (const c of cands) {
+        const [lo, hi] = c.ov!;
+        const parts = free.map(([f0, f1]) => [Math.max(f0, lo), Math.min(f1, hi)]).filter(([x, y]) => y - x > 0.5);
+        for (const [x, y] of parts) add(c.r, lineOn(b, c.r, x, y, design), total(b.r.perFoot) * (y - x));
+        free = free.flatMap(([f0, f1]) =>
+          [
+            [f0, Math.min(f1, lo)],
+            [Math.max(f0, hi), f1],
+          ].filter(([x, y]) => y - x > 1e-6),
+        ) as [number, number][];
+      }
+      for (const [x, y] of free)
+        if (y - x > 1) fail(`${r3(y - x)} ft of the bearing line has no beam, wall or footing below`);
+    }
+  }
+
+  // design span vs plan length: the reactions land where the design puts them, so a mismatch is an input slip
+  for (const i of all.filter((x) => x.k === 0 && (x.m.kind === "beam" || x.m.kind === "steelBeam"))) {
+    const L = len2(sub(i.b, i.a));
+    const T = analysisLength(i, design);
+    if (Math.abs(T - L) > 1)
+      issues.push({
+        memberId: i.m.id,
+        mark: i.m.mark,
+        support: "span",
+        at: [r3((i.a[0] + i.b[0]) / 2), r3((i.a[1] + i.b[1]) / 2), r3(i.top)],
+        text: `designed for ${r3(T)} ft but drawn ${r3(L)} ft long on plan — check the span or the plan location`,
+      });
+  }
+
+  const existing = new Set(p.members.flatMap((m) => m.links.map((l) => `${m.id}|${l.sourceId}|${l.support}`)));
+  const proposals: LinkProposal[] = [];
+  for (const [recvId, locs] of byRecv) {
+    // a typical member: the location it is already linked at, else its most heavily loaded one
+    // (keeps a second pass from linking a second location as the loads grow)
+    const score = (hs: Hit[]) =>
+      hs.filter((h) => existing.has(`${recvId}|${h.link.sourceId}|${h.link.support}`)).length * 1e12 +
+      hs.reduce((s, h) => s + h.weight, 0);
+    const [k, hits] = [...locs].sort((x, y) => score(y[1]) - score(x[1]))[0];
+    if (locs.size > 1) {
+      const r = hits[0].recv;
+      notes.push(
+        `${mark(recvId)} (typical, ${locs.size} loaded locations): linked at its governing location (${r3(r.a[0])}, ${r3(r.a[1])})${k ? "" : " — its own plan location"}`,
+      );
+    }
+    for (const h of hits)
+      proposals.push({
+        receiverId: recvId,
+        receiverMark: mark(recvId),
+        sourceId: h.src.m.id,
+        sourceMark: h.src.m.mark,
+        support: h.b.support,
+        supportName: h.b.name,
+        link: h.link,
+        status: existing.has(`${recvId}|${h.src.m.id}|${h.b.support}`)
+          ? "exists"
+          : entered(h.recv.m, h.src.m)
+            ? "covered"
+            : "new",
+        at: [
+          r3(h.b.b ? (h.b.a[0] + h.b.b[0]) / 2 : h.b.a[0]),
+          r3(h.b.b ? (h.b.a[1] + h.b.b[1]) / 2 : h.b.a[1]),
+          r3(h.b.z),
+        ],
+      });
+  }
+  const found = new Set(proposals.map((q) => `${q.receiverId}|${q.sourceId}|${q.support}`));
+  const placed = new Set(p.members.filter((m) => m.plan).map((m) => m.id));
+  const manualOnly = p.members
+    .filter((m) => placed.has(m.id))
+    .flatMap((m) =>
+      m.links
+        .filter((l) => placed.has(l.sourceId) && !found.has(`${m.id}|${l.sourceId}|${l.support}`))
+        .map((l) => ({ receiverMark: m.mark, sourceMark: mark(l.sourceId), support: l.support })),
+    );
+  return { proposals, manualOnly, issues, notes };
+}
+
+/** the project with the new proposed links added (existing links are kept as they are) */
+export function applyLinks(p: Project, proposals: LinkProposal[]): Project {
+  const add = new Map<string, LinkedLoad[]>();
+  for (const q of proposals.filter((x) => x.status === "new"))
+    add.set(q.receiverId, [...(add.get(q.receiverId) ?? []), { ...q.link, id: newId("k") } as LinkedLoad]);
+  return {
+    ...p,
+    members: p.members.map((m) =>
+      add.has(m.id) ? ({ ...m, links: [...m.links, ...add.get(m.id)!] } as MemberSpec) : m,
+    ),
+  };
+}
+
+export interface TakedownRow {
+  id: string;
+  mark: string;
+  kind: MemberSpec["kind"];
+  unit: "lb" | "plf";
+  byType: LoadVector;
+  sources: string[];
+}
+
+/**
+ * Gravity takedown: the linked load arriving at each post, column and footing, unfactored by load type
+ * (posts, columns, pads: total lb; strip footings: peak plf of the line loads, point loads listed apart).
+ */
+export function takedown(p: Project, design: ProjectDesign): TakedownRow[] {
+  return p.members
+    .filter((m) => m.kind === "post" || m.kind === "steelColumn" || m.kind === "footing")
+    .flatMap((m) => {
+      const linked = design.outcomes.get(m.id)?.linked ?? [];
+      if (!linked.length) return [];
+      const line = m.kind === "footing" && m.type !== "pad";
+      const byType = Object.fromEntries(LOAD_TYPES.map((t) => [t, 0])) as LoadVector;
+      if (line) {
+        // strip footing: the peak plf along it (line loads on different stretches do not add)
+        const L = m.plan ? Math.hypot((m.plan.x2 ?? m.plan.x1) - m.plan.x1, (m.plan.y2 ?? m.plan.y1) - m.plan.y1) : 0;
+        const lines = linked.filter((l) => l.kind === "line");
+        const cuts = [...new Set([0, L, ...lines.flatMap((l) => [l.x1 ?? 0, l.x2 ?? L])])].sort((a, b) => a - b);
+        for (const t of LOAD_TYPES)
+          byType[t] = Math.max(
+            0,
+            ...cuts.slice(1).map((x, i) => {
+              const at = (x + cuts[i]) / 2;
+              return lines
+                .filter((l) => l.type === t && (l.x1 ?? 0) <= at && at <= (l.x2 ?? L))
+                .reduce((s2, l) => s2 + (l.w ?? 0), 0);
+            }),
+          );
+      } else
+        for (const l of linked)
+          byType[l.type] += l.kind === "point" ? (l.P ?? 0) : (l.w ?? 0) * ((l.x2 ?? 0) - (l.x1 ?? 0));
+      const sources = [
+        ...new Set(
+          linked.map((l) => (l.source ? (p.members.find((x) => x.id === l.source!.memberId)?.mark ?? "") : "")),
+        ),
+      ].filter(Boolean);
+      const P = line ? linked.filter((l) => l.kind === "point").reduce((s2, l) => s2 + (l.P ?? 0), 0) : 0;
+      if (P > 0.5) sources.push(`+ ${Math.round(P)} lb in point loads (all types)`);
+      return [
+        { id: m.id, mark: m.mark, kind: m.kind, unit: line ? ("plf" as const) : ("lb" as const), byType, sources },
+      ];
+    });
+}

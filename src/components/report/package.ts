@@ -186,6 +186,8 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "rafter" && o.result!.input.ridge === "board" && i === 1) return;
       // ledgers deliver their load into the wall they are anchored to (outside the member model)
       if (o.result!.kind === "ledger") return;
+      // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
+      if (o.result!.kind === "shearWall") return;
       if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`)) uncarried.push(`${o.result!.mark} ${r.name}`);
       if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`)) untied.push(`${o.result!.mark} ${r.name}`);
     });

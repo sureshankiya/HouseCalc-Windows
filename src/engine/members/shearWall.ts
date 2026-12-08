@@ -26,7 +26,7 @@
  *    Eq. 12.8-15) vs Δ_a (Table 12.12-1); wind deflection at a service factor
  */
 
-import { asdCombinations, type Combination } from "../core/combos";
+import { asdCombinations, combine, type Combination } from "../core/combos";
 import { fmt, fmtFtIn } from "../core/fmt";
 import { loadVector, type LoadVector } from "../core/loads";
 import { fromDefault, fromOverride, type AssumptionEntry } from "../core/provenance";
@@ -1053,7 +1053,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     pass: checks.every((c) => c.pass),
     governing,
     checks,
-    reactions: [],
+    reactions: [gravityBase(g, s.b, asdCombinations({ asce7: asce7Of(ctx), includeWind: false }))],
     loadLines: lines,
     assumptions,
     flags,
@@ -1089,5 +1089,24 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     windDefl: { v: vwd, d: dw, allow: allowW, ratio: dw / allowW },
     ftao,
     psw,
+  };
+}
+
+/** gravity at the base of the segment (bearing wall in the load path): a line reaction, plf, ASD gravity combinations */
+function gravityBase(g: LoadVector, b: number, combos: Combination[]) {
+  const byType = loadVector(Object.fromEntries(Object.entries(g).map(([t, w]) => [t, w * b])));
+  const sums = combos.map((c) => ({ v: combine(g, c), c: c.label }));
+  const max = sums.reduce((a, x) => (x.v > a.v ? x : a));
+  const min = sums.reduce((a, x) => (x.v < a.v ? x : a));
+  return {
+    support: 0,
+    name: "Base (line, gravity)",
+    x: 0,
+    byType,
+    perFoot: g,
+    maxDown: max.v,
+    maxDownCombo: max.c,
+    minNet: min.v,
+    minNetCombo: min.c,
   };
 }

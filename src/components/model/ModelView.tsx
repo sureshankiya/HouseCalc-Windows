@@ -17,6 +17,8 @@ import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { ModelTables } from "./ModelTables";
+import { LoadPathPanel } from "./LoadPathPanel";
+import type { LinkProposal } from "@/lib/loadPath";
 import {
   alongElement,
   buildModel3D,
@@ -126,11 +128,14 @@ export function ModelView({
   design,
   activeId,
   onSelect,
+  onApplyLinks,
 }: {
   project: Project;
   design: ProjectDesign;
   activeId?: string;
   onSelect: (id: string) => void;
+  /** add the load-path links found from the geometry */
+  onApplyLinks?: (proposals: LinkProposal[]) => void;
 }) {
   const model = useMemo(() => buildModel3D(project, design), [project, design]);
   const host = useRef<HTMLDivElement>(null);
@@ -1280,9 +1285,18 @@ export function ModelView({
         . {model.members.length} member{model.members.length === 1 ? "" : "s"} placed on plan
         {notDrawn.length ? `; not drawn (no plan location): ${notDrawn.map((m) => m.mark).join(", ")}` : ""}.
         {model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""} Each member is
-        analysed on its own in HouseCalc (load path by links); the analytical view shows that idealisation, not a frame
-        analysis of the whole structure.
+        analysed on its own in HouseCalc, loads passing down by links (found from the geometry below in the Analytical
+        view); the analytical view shows that idealisation, not a frame analysis of the whole structure.
       </p>
+      {mode === "analytical" ? (
+        <LoadPathPanel
+          project={project}
+          design={design}
+          activeId={activeId}
+          onSelect={onSelect}
+          onApply={onApplyLinks}
+        />
+      ) : null}
       {showTables ? <ModelTables model={model} activeId={activeId} onSelect={onSelect} /> : null}
     </div>
   );
