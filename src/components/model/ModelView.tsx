@@ -1,18 +1,36 @@
 /**
- * 3D model view: the building from the lateral model (stories, diaphragms, wall lines with
- * openings, shear-wall segments, gable roof) and every member placed on plan (posts, beams,
- * walls, joists / trusses at their spacing, footings), coloured by its check. Orbit / pan /
- * zoom, preset views, click a member to open it in the editor.
+ * 3D model view, three modes in the manner of analysis / BIM software:
+ *  - Physical (Revit-like): members as built — plates, studs, sheathing, joists, rim boards,
+ *    subfloor, trusses with webs, roof sheathing, posts, girders, pads and reinforcement;
+ *  - Analytical (STAAD-like): centrelines, numbered nodes, supports, moment releases and the
+ *    applied loads by load type;
+ *  - Results: utilisation colour map, bending moment, shear, deflected shape and reactions
+ *    from the HouseCalc member analyses.
+ * Orbit / pan / zoom, preset views, click a member to open it in the editor.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type * as T from "three";
+import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import { buildModel3D, type CheckState, type ModelMember, type ModelWall, type Stick } from "@/lib/model3d";
+import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
+import {
+  alongElement,
+  buildModel3D,
+  type CheckState,
+  type Mat,
+  type ModelMember,
+  type ModelWall,
+  type Stick,
+  type Vec,
+} from "@/lib/model3d";
 
 type View = "iso" | "plan" | "front" | "side";
+type Mode = "physical" | "analytical" | "results";
+type ResultKind = "util" | "M" | "V" | "defl" | "react";
+type Layer = "walls" | "framing" | "foundation";
 
 const STATE_COLOR: Record<CheckState | "none", number> = {
   PASS: 0x15803d,
@@ -20,12 +38,42 @@ const STATE_COLOR: Record<CheckState | "none", number> = {
   ERR: 0xd97706,
   none: 0x6b7280,
 };
+const MAT: Record<Mat, { color: number; opacity: number; edges: boolean }> = {
+  wood: { color: 0xd2ad72, opacity: 1, edges: true },
+  engineered: { color: 0xb7864a, opacity: 1, edges: true },
+  sheathing: { color: 0xc9a26a, opacity: 0.35, edges: true },
+  gypsum: { color: 0xf1f1f1, opacity: 0.25, edges: false },
+  concrete: { color: 0xa8a8a8, opacity: 0.45, edges: true },
+  rebar: { color: 0x7f1d1d, opacity: 1, edges: false },
+};
 const ACTIVE = 0x2563eb;
-const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment
+const ANALYTICAL = 0x1d4ed8;
+const SUPPORT = 0x374151;
+const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment on its wall line
 
-type Layer = "walls" | "framing" | "foundation";
-const layerOf = (m: ModelMember): Layer | undefined =>
+const layerOf = (m: ModelMember): Layer =>
   m.kind === "wall" || m.kind === "shearWall" ? "walls" : m.kind === "footing" ? "foundation" : "framing";
+
+/** utilisation colour: green to 0.5, through yellow at 0.9, red at 1.0 and over (STAAD-like ramp) */
+function utilColor(r: number | undefined): number {
+  if (r === undefined) return STATE_COLOR.none;
+  const stops: [number, [number, number, number]][] = [
+    [0, [37, 99, 235]],
+    [0.5, [22, 163, 74]],
+    [0.9, [234, 179, 8]],
+    [1.0, [220, 38, 38]],
+  ];
+  if (r >= 1) return 0xdc2626;
+  let i = 0;
+  while (i < stops.length - 2 && r > stops[i + 1][0]) i++;
+  const [r0, c0] = stops[i];
+  const [r1, c1] = stops[i + 1];
+  const t = Math.max(0, Math.min(1, (r - r0) / (r1 - r0)));
+  const c = c0.map((v, k) => Math.round(v + (c1[k] - v) * t));
+  return (c[0] << 16) | (c[1] << 8) | c[2];
+}
+const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
+const kips = (lb: number) => (Math.abs(lb) >= 1000 ? `${fmt(lb / 1000, 2)} k` : `${fmt(lb, 0)} lb`);
 
 export function ModelView({
   project,
@@ -44,10 +92,20 @@ export function ModelView({
   const camState = useRef<{ pos: T.Vector3; target: T.Vector3; zoom: number }>(undefined);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
+  const [mode, setMode] = useState<Mode>("physical");
+  const [result, setResult] = useState<ResultKind>("util");
+  const [loadCase, setLoadCase] = useState<LoadType | "all" | "none">("all");
   const [roof, setRoof] = useState(true);
   const [labels, setLabels] = useState(true);
+  const [nodeNos, setNodeNos] = useState(false);
   const [floors, setFloors] = useState(true);
+  const [byCheck, setByCheck] = useState(false);
   const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
+
+  const presentTypes = useMemo(
+    () => LOAD_TYPES.filter((t) => model?.members.some((m) => (m.analytical.element?.loads[t]?.length ?? 0) > 0)),
+    [model],
+  );
 
   useEffect(() => {
     const el = host.current;
@@ -62,27 +120,53 @@ export function ModelView({
 
       // plan (X, Y, Z up) → three (x, y up, z toward the viewer of the front elevation)
       const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, z, -y);
+      const V = (p: Vec) => v3(p[0], p[1], p[2]);
+      const UP = new THREE.Vector3(0, 1, 0);
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0xffffff);
-      scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-      const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-      sun.position.set(1, 2, 1.5);
+      scene.background = new THREE.Color(mode === "physical" ? 0xf5f6f8 : 0xffffff);
+      scene.add(new THREE.HemisphereLight(0xffffff, 0xb0b0b0, 1.1));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+      sun.position.set(30, 60, 40);
       scene.add(sun);
+      const fill = new THREE.DirectionalLight(0xffffff, 0.4);
+      fill.position.set(-40, 20, -30);
+      scene.add(fill);
+
+      const { min, max } = model.bounds;
+      const R = Math.max(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2, 5);
+      const sym = R * 0.02; // symbol size, ft
 
       const ink = new THREE.LineBasicMaterial({ color: 0x111111 });
       const edges = (g: T.BufferGeometry, parent: T.Object3D, mat: T.LineBasicMaterial = ink) =>
         parent.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), mat));
-      const label = (text: string, at: T.Vector3, cls = "") => {
-        if (!labels) return;
+      const label = (text: string, at: T.Vector3, cls = "", force = false) => {
+        if (!labels && !force) return;
         const d = document.createElement("div");
         d.textContent = text;
-        d.className = `rounded-sm border border-neutral-400 bg-white/90 px-1 text-[10px] leading-tight text-black ${cls}`;
+        d.className = `whitespace-nowrap rounded-sm border border-neutral-400 bg-white/90 px-1 text-[10px] leading-tight text-black ${cls}`;
         const o = new CSS2DObject(d);
         o.position.copy(at);
         scene.add(o);
       };
+      const pickable: T.Object3D[] = [];
+      const visible = (m: ModelMember) => layers[layerOf(m)];
 
-      /** wall face in its own plane (u along the wall, v up) with the openings as holes */
+      /** one prismatic piece; horizontal / sloped pieces are turned to point along their axis */
+      const stick = (st: Stick, mat: T.Material, edge?: T.LineBasicMaterial) => {
+        const a = V(st.a);
+        const b = V(st.b);
+        const len = Math.max(a.distanceTo(b), 0.01);
+        const vertical = Math.abs(st.b[2] - st.a[2]) > Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
+        const g = vertical ? new THREE.BoxGeometry(st.w, len, st.d) : new THREE.BoxGeometry(st.w, st.d, len);
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.position.copy(a).add(b).multiplyScalar(0.5);
+        if (vertical) mesh.rotation.y = st.yaw ?? 0;
+        else mesh.lookAt(b);
+        if (edge) mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), edge));
+        return mesh;
+      };
+
+      // ----- lateral-model geometry (projects without placed members) -----
       const wallShape = (w: ModelWall) => {
         const s = new THREE.Shape();
         s.moveTo(0, 0).lineTo(w.length, 0).lineTo(w.length, w.height).lineTo(0, w.height).closePath();
@@ -102,46 +186,26 @@ export function ModelView({
         o.position.copy(v3(w.x0, w.y0, w.z0));
         if (w.dir === "Y") o.rotation.y = Math.PI / 2;
       };
-
-      const pickable: T.Mesh[] = [];
-      /** one prismatic piece; horizontal / sloped pieces are turned to point along their axis */
-      const stick = (st: Stick, mat: T.Material, edge: T.LineBasicMaterial, memberId: string) => {
-        const a = v3(...st.a);
-        const b = v3(...st.b);
-        const len = Math.max(a.distanceTo(b), 0.01);
-        const vertical = Math.abs(st.b[2] - st.a[2]) > Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
-        const g = vertical ? new THREE.BoxGeometry(st.w, len, st.d) : new THREE.BoxGeometry(st.w, st.d, len);
-        const mesh = new THREE.Mesh(g, mat);
-        mesh.position.copy(a).add(b).multiplyScalar(0.5);
-        if (!vertical) mesh.lookAt(b);
-        mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), edge));
-        mesh.userData.memberId = memberId;
-        pickable.push(mesh);
-        return mesh;
-      };
-
-      // diaphragms / floors
       if (floors)
         for (const lv of model.levels) {
           const g = new THREE.PlaneGeometry(model.Lx, model.Ly);
           g.rotateX(-Math.PI / 2);
           g.translate(model.Lx / 2, lv.z, -model.Ly / 2);
-          const m = new THREE.Mesh(
-            g,
-            new THREE.MeshBasicMaterial({
-              color: 0xd4d4d8,
-              transparent: true,
-              opacity: 0.25,
-              side: THREE.DoubleSide,
-              depthWrite: false,
-            }),
+          scene.add(
+            new THREE.Mesh(
+              g,
+              new THREE.MeshBasicMaterial({
+                color: 0xd4d4d8,
+                transparent: true,
+                opacity: 0.25,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              }),
+            ),
           );
-          scene.add(m);
           edges(g, scene, new THREE.LineBasicMaterial({ color: 0x737373 }));
           label(`${lv.name}  EL ${fmtFtIn(lv.z)}`, v3(model.Lx + 1, model.Ly, lv.z), "text-neutral-600");
         }
-
-      // wall lines
       const lineMat = new THREE.MeshLambertMaterial({
         color: 0xe5e7eb,
         transparent: true,
@@ -156,19 +220,14 @@ export function ModelView({
         edges(g, grp, new THREE.LineBasicMaterial({ color: 0x525252 }));
         place(grp, w);
         scene.add(grp);
-        const out = w.dir === "X" ? v3(-2, w.y0, w.z0) : v3(w.x0, w.y0 + w.length + 2, w.z0);
-        label(w.id, out, "font-semibold");
+        label(w.id, w.dir === "X" ? v3(-2, w.y0, w.z0) : v3(w.x0, w.y0 + w.length + 2, w.z0), "font-semibold");
       }
-
-      // shear-wall segments on their wall lines
       for (const w of model.shearWalls) {
         const g = new THREE.ExtrudeGeometry(wallShape(w), { depth: SHEAR_T, bevelEnabled: false });
         g.translate(0, 0, -SHEAR_T / 2);
         const active = w.memberId === activeId;
-        const mesh = new THREE.Mesh(
-          g,
-          new THREE.MeshLambertMaterial({ color: active ? ACTIVE : STATE_COLOR[w.state ?? "none"] }),
-        );
+        const color = active ? ACTIVE : mode === "results" ? utilColor(w.ratio) : STATE_COLOR[w.state ?? "none"];
+        const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color }));
         mesh.userData.memberId = w.memberId;
         pickable.push(mesh);
         const grp = new THREE.Group();
@@ -182,26 +241,7 @@ export function ModelView({
             : v3(w.x0, w.y0 + w.length / 2, w.z0 + w.height);
         label(`${w.label}${w.ratio !== undefined ? `  ${fmt(w.ratio, 2)}` : ""}`, mid, active ? "border-blue-600" : "");
       }
-
-      // members placed on plan
-      for (const m of model.members) {
-        const layer = layerOf(m);
-        if (layer && !layers[layer]) continue;
-        const active = m.id === activeId;
-        const mat = new THREE.MeshLambertMaterial({
-          color: active ? ACTIVE : STATE_COLOR[m.state ?? "none"],
-          transparent: layer === "walls",
-          opacity: layer === "walls" ? 0.55 : 1,
-        });
-        const edge = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.6 });
-        for (const st of m.parts) scene.add(stick(st, mat, edge, m.id));
-        const at = v3(...m.at);
-        at.y += 0.4;
-        label(`${m.label}${m.ratio !== undefined ? `  ${fmt(m.ratio, 2)}` : ""}`, at, active ? "border-blue-600" : "");
-      }
-
-      // gable roof
-      if (roof && model.roof) {
+      if (roof && model.roof && mode === "physical") {
         const { ridge, eave, rise } = model.roof;
         const X = model.Lx;
         const Y = model.Ly;
@@ -210,7 +250,6 @@ export function ModelView({
           ridge === "X"
             ? [v3(0, 0, eave), v3(X, 0, eave), v3(X, Y / 2, top), v3(0, Y / 2, top), v3(0, Y, eave), v3(X, Y, eave)]
             : [v3(0, 0, eave), v3(0, Y, eave), v3(X / 2, Y, top), v3(X / 2, 0, top), v3(X, 0, eave), v3(X, Y, eave)];
-        // two slopes and two gable ends, as triangles
         const tri = [0, 1, 2, 0, 2, 3, 4, 3, 2, 4, 2, 5, 0, 3, 4, 1, 5, 2];
         const g = new THREE.BufferGeometry().setFromPoints(tri.map((i) => p[i]));
         g.computeVertexNormals();
@@ -230,9 +269,336 @@ export function ModelView({
         label(`Ridge  EL ${fmtFtIn(top)}`, p[ridge === "X" ? 2 : 3]);
       }
 
+      // ----- placed members -----
+      const members = model.members.filter(visible);
+      const labelOf = (m: ModelMember, extra = "") =>
+        `${m.label}${m.analytical.element?.typical || m.kind === "truss" ? " (typ.)" : ""}${extra}`;
+
+      if (mode === "physical") {
+        const mats = new Map<string, T.Material>();
+        const matFor = (key: string, color: number, opacity: number) => {
+          if (!mats.has(key))
+            mats.set(
+              key,
+              new THREE.MeshStandardMaterial({
+                color,
+                roughness: 0.85,
+                metalness: 0,
+                transparent: opacity < 1,
+                opacity,
+                depthWrite: opacity >= 1,
+                side: opacity < 1 ? THREE.DoubleSide : THREE.FrontSide,
+              }),
+            );
+          return mats.get(key)!;
+        };
+        const edgeMat = new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
+        for (const m of members) {
+          const active = m.id === activeId;
+          for (const st of m.physical) {
+            const spec = MAT[st.mat ?? "wood"];
+            const structural = st.mat !== "sheathing" && st.mat !== "gypsum" && st.mat !== "rebar";
+            const color =
+              active && structural ? ACTIVE : byCheck && structural ? STATE_COLOR[m.state ?? "none"] : spec.color;
+            const mat = matFor(`${color}-${spec.opacity}`, color, spec.opacity);
+            const mesh = stick(st, mat, spec.edges ? edgeMat : undefined);
+            mesh.userData.memberId = m.id;
+            pickable.push(mesh);
+            scene.add(mesh);
+          }
+          label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
+        }
+      } else {
+        // analytical model: centrelines, surfaces, nodes, supports, releases
+        for (const m of members) {
+          const active = m.id === activeId;
+          const color = active ? ACTIVE : mode === "results" ? utilColor(m.ratio) : ANALYTICAL;
+          for (const s of m.analytical.surfaces) {
+            const g = new THREE.BufferGeometry().setFromPoints([0, 1, 2, 0, 2, 3].map((i) => V(s[i])));
+            g.computeVertexNormals();
+            const mesh = new THREE.Mesh(
+              g,
+              new THREE.MeshBasicMaterial({
+                color: mode === "results" ? color : 0x93c5fd,
+                transparent: true,
+                opacity: 0.22,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              }),
+            );
+            mesh.userData.memberId = m.id;
+            pickable.push(mesh);
+            scene.add(mesh);
+            const outline = new THREE.LineLoop(
+              new THREE.BufferGeometry().setFromPoints(s.map(V)),
+              new THREE.LineBasicMaterial({ color }),
+            );
+            scene.add(outline);
+          }
+          if (mode === "results") {
+            // thick centrelines in the utilisation colour
+            const mat = new THREE.MeshLambertMaterial({ color });
+            for (const [a, b] of m.analytical.lines) {
+              const mesh = stick({ a, b, w: sym * 0.35, d: sym * 0.35, yaw: 0 }, mat);
+              mesh.userData.memberId = m.id;
+              pickable.push(mesh);
+              scene.add(mesh);
+            }
+          } else if (m.analytical.lines.length) {
+            const g = new THREE.BufferGeometry().setFromPoints(m.analytical.lines.flat().map(V));
+            const seg = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color }));
+            seg.userData.memberId = m.id;
+            pickable.push(seg);
+            scene.add(seg);
+          }
+          // supports
+          const supMat = new THREE.MeshLambertMaterial({ color: SUPPORT });
+          for (const s of m.analytical.supports) {
+            const at = V(s.at);
+            if (s.kind === "pin" || s.kind === "roller") {
+              const cone = new THREE.Mesh(new THREE.ConeGeometry(sym, sym * 1.4, 4), supMat);
+              cone.position.copy(at).add(new THREE.Vector3(0, -sym * 0.7, 0));
+              scene.add(cone);
+              if (s.kind === "roller") {
+                const cyl = new THREE.Mesh(new THREE.SphereGeometry(sym * 0.35, 10, 8), supMat);
+                cyl.position.copy(at).add(new THREE.Vector3(0, -sym * 1.75, 0));
+                scene.add(cyl);
+              }
+            } else if (s.kind === "fixed") {
+              const plate = new THREE.Mesh(new THREE.BoxGeometry(sym * 3, sym * 0.4, sym * 3), supMat);
+              plate.position.copy(at).add(new THREE.Vector3(0, -sym * 0.2, 0));
+              scene.add(plate);
+              edges(plate.geometry, plate);
+            } else {
+              const len = m.analytical.surfaces[0]
+                ? V(m.analytical.surfaces[0][0]).distanceTo(V(m.analytical.surfaces[0][1]))
+                : sym * 4;
+              const d = s.dir ?? [1, 0, 0];
+              const bar = stick(
+                {
+                  a: [s.at[0] - (d[0] * len) / 2, s.at[1] - (d[1] * len) / 2, s.at[2] - sym * 0.3],
+                  b: [s.at[0] + (d[0] * len) / 2, s.at[1] + (d[1] * len) / 2, s.at[2] - sym * 0.3],
+                  w: sym * 1.2,
+                  d: sym * 0.6,
+                },
+                supMat,
+              );
+              scene.add(bar);
+            }
+          }
+          if (mode === "analytical")
+            for (const r of m.analytical.releases) {
+              const d = document.createElement("div");
+              d.className = "h-2 w-2 rounded-full border border-black bg-white";
+              const o = new CSS2DObject(d);
+              o.position.copy(V(r));
+              scene.add(o);
+            }
+          const util = m.ratio !== undefined ? `  ${fmt(m.ratio, 2)}` : "";
+          if (mode === "analytical" || result === "util")
+            label(
+              labelOf(m, mode === "results" ? util : ""),
+              V(m.at).add(new THREE.Vector3(0, 0.4, 0)),
+              active ? "border-blue-600" : "",
+            );
+        }
+        // nodes
+        const nodeMat = new THREE.MeshBasicMaterial({ color: 0x111827 });
+        for (const nd of model.nodes) {
+          const s = new THREE.Mesh(new THREE.SphereGeometry(sym * 0.32, 10, 8), nodeMat);
+          s.position.copy(V(nd.at));
+          scene.add(s);
+          if (nodeNos)
+            label(
+              `N${nd.n}`,
+              V(nd.at).add(new THREE.Vector3(sym, sym, 0)),
+              "border-transparent bg-transparent text-blue-800",
+              true,
+            );
+        }
+
+        // applied loads (analytical mode)
+        if (mode === "analytical" && loadCase !== "none") {
+          const types = loadCase === "all" ? presentTypes : [loadCase];
+          const ws = members.flatMap((m) =>
+            types.flatMap((t) =>
+              (m.analytical.element?.loads[t] ?? []).map((l) => Math.max(Math.abs(l.w1 ?? 0), Math.abs(l.w2 ?? 0))),
+            ),
+          );
+          const wMax = Math.max(1, ...ws);
+          const H = R * 0.14;
+          for (const m of members) {
+            const e = m.analytical.element;
+            if (!e) continue;
+            // values on the selected member, or on all members for one load type (all types at once overlap)
+            const active = m.id === activeId;
+            const tag = active || (labels && loadCase !== "all");
+            types.forEach((t, k) => {
+              const col = new THREE.Color(LOAD_COLOR[t]).getHex();
+              const lift = new THREE.Vector3(0, sym * 0.6 * k, 0);
+              for (const l of e.loads[t] ?? []) {
+                if (l.kind === "point" && l.P !== undefined && l.x !== undefined) {
+                  const tip = V(alongElement(e, l.x)).add(lift);
+                  scene.add(
+                    new THREE.ArrowHelper(
+                      new THREE.Vector3(0, -1, 0),
+                      tip.clone().add(new THREE.Vector3(0, H, 0)),
+                      H,
+                      col,
+                      sym * 1.2,
+                      sym * 0.7,
+                    ),
+                  );
+                  if (tag) label(`P = ${kips(l.P)} ${t}`, tip.clone().add(new THREE.Vector3(0, H + sym, 0)), "", true);
+                  continue;
+                }
+                const x1 = l.x1 ?? 0;
+                const x2 = l.x2 ?? e.total;
+                const w1 = l.w1 ?? 0;
+                const w2 = l.kind === "linear" ? (l.w2 ?? w1) : w1;
+                const n = Math.max(2, Math.round(((x2 - x1) / e.total) * 12));
+                const tops: T.Vector3[] = [];
+                for (let i = 0; i <= n; i++) {
+                  const x = x1 + ((x2 - x1) * i) / n;
+                  const w = w1 + ((w2 - w1) * i) / n;
+                  const h = Math.max(sym, (Math.abs(w) / wMax) * H);
+                  const tip = V(alongElement(e, x)).add(lift);
+                  const tail = tip.clone().add(new THREE.Vector3(0, h, 0));
+                  tops.push(tail);
+                  scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, -1, 0), tail, h, col, sym * 0.7, sym * 0.45));
+                }
+                scene.add(
+                  new THREE.Line(
+                    new THREE.BufferGeometry().setFromPoints(tops),
+                    new THREE.LineBasicMaterial({ color: col }),
+                  ),
+                );
+                const wm = (w1 + w2) / 2;
+                if (tag)
+                  label(
+                    `${active && l.label ? `${l.label}: ` : ""}${fmt(wm, 0)} plf ${t}`,
+                    tops[Math.floor(tops.length / 2)].clone().add(new THREE.Vector3(0, sym * 0.8, 0)),
+                    "",
+                    true,
+                  );
+              }
+            });
+          }
+        }
+
+        // results diagrams
+        if (mode === "results" && result !== "util") {
+          const els = members.filter((m) => m.analytical.element).map((m) => ({ m, e: m.analytical.element! }));
+          const absMax = (xs: number[]) => xs.reduce((s, v) => Math.max(s, Math.abs(v)), 0);
+          const H = R * 0.16;
+          if (result === "M" || result === "V") {
+            const sMax = Math.max(
+              1e-9,
+              ...els.map(({ e }) => (result === "M" ? absMax([...e.Mmax, ...e.Mmin]) : absMax([...e.Vmax, ...e.Vmin]))),
+            );
+            const col = new THREE.Color(result === "M" ? DC.moment : DC.shear).getHex();
+            for (const { m, e } of els) {
+              const xs = result === "M" ? e.x : e.shearX;
+              for (const ys of result === "M" ? [e.Mmax, e.Mmin] : [e.Vmax, e.Vmin]) {
+                // sagging moment drawn below the member (tension face); positive shear above
+                const sign = result === "M" ? -1 : 1;
+                const base = xs.map((x) => V(alongElement(e, x)));
+                const curve = xs.map((x, i) =>
+                  base[i].clone().add(UP.clone().multiplyScalar((sign * ys[i] * H) / sMax)),
+                );
+                const pos: number[] = [];
+                for (let i = 0; i < xs.length - 1; i++)
+                  for (const p of [base[i], curve[i], curve[i + 1], base[i], curve[i + 1], base[i + 1]])
+                    pos.push(p.x, p.y, p.z);
+                const g = new THREE.BufferGeometry();
+                g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+                scene.add(
+                  new THREE.Mesh(
+                    g,
+                    new THREE.MeshBasicMaterial({
+                      color: col,
+                      transparent: true,
+                      opacity: 0.25,
+                      side: THREE.DoubleSide,
+                      depthWrite: false,
+                    }),
+                  ),
+                );
+                scene.add(
+                  new THREE.Line(
+                    new THREE.BufferGeometry().setFromPoints(curve),
+                    new THREE.LineBasicMaterial({ color: col }),
+                  ),
+                );
+              }
+              const ys = result === "M" ? [...e.Mmax, ...e.Mmin] : [...e.Vmax, ...e.Vmin];
+              const xsAll = result === "M" ? [...e.x, ...e.x] : [...e.shearX, ...e.shearX];
+              const hi = ys.reduce((b, v, i) => (v > ys[b] ? i : b), 0);
+              const lo = ys.reduce((b, v, i) => (v < ys[b] ? i : b), 0);
+              const tag = (i: number) => {
+                const v = ys[i];
+                if (Math.abs(v) < 1e-6) return;
+                const sign = result === "M" ? -1 : 1;
+                const at = V(alongElement(e, xsAll[i])).add(
+                  UP.clone().multiplyScalar((sign * v * H) / sMax + sign * Math.sign(v) * sym),
+                );
+                label(
+                  `${m.label} ${result === "M" ? `M = ${fmt(v / 1000, 2)} kip-ft` : `V = ${kips(v)}`}`,
+                  at,
+                  "",
+                  true,
+                );
+              };
+              tag(hi);
+              if (lo !== hi && Math.abs(ys[lo]) > 0.05 * Math.abs(ys[hi])) tag(lo);
+            }
+          }
+          if (result === "defl") {
+            const dMax = Math.max(1e-9, ...els.map(({ e }) => absMax(e.defl)));
+            const col = new THREE.Color(DC.defl).getHex();
+            for (const { m, e } of els) {
+              const pts = e.x.map((x, i) =>
+                V(alongElement(e, x)).add(UP.clone().multiplyScalar((-e.defl[i] * H) / dMax)),
+              );
+              scene.add(
+                new THREE.Line(
+                  new THREE.BufferGeometry().setFromPoints(pts),
+                  new THREE.LineBasicMaterial({ color: col }),
+                ),
+              );
+              const i = e.defl.reduce((b, v, k) => (Math.abs(v) > Math.abs(e.defl[b]) ? k : b), 0);
+              const span = e.supports.length > 1 ? e.supports[1] - e.supports[0] : e.total;
+              const ratio = e.defl[i] > 0 ? ` (L/${fmt((span * 12) / e.defl[i], 0)})` : "";
+              label(
+                `${m.label} Δ = ${fmt(e.defl[i], 3)} in${ratio}`,
+                pts[i].clone().add(new THREE.Vector3(0, -sym * 1.5, 0)),
+                "",
+                true,
+              );
+            }
+          }
+          if (result === "react") {
+            const all = members.flatMap((m) => m.analytical.reactions);
+            const pMax = Math.max(1, ...all.filter((r) => r.unit === "lb").map((r) => Math.abs(r.value)));
+            const wMax = Math.max(1, ...all.filter((r) => r.unit === "plf").map((r) => Math.abs(r.value)));
+            const col = new THREE.Color(DC.axial).getHex();
+            for (const m of members)
+              for (const r of m.analytical.reactions) {
+                const h = Math.max(sym * 2, (Math.abs(r.value) / (r.unit === "lb" ? pMax : wMax)) * H);
+                const base = V(r.at).add(new THREE.Vector3(0, -sym * 2 - h, 0));
+                scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), base, h, col, sym * 1.2, sym * 0.7));
+                label(
+                  `${m.label} R = ${r.unit === "lb" ? kips(r.value) : `${fmt(r.value, 0)} plf`}`,
+                  base.clone().add(new THREE.Vector3(0, -sym, 0)),
+                  "",
+                  true,
+                );
+              }
+          }
+        }
+      }
+
       // ground grid
-      const { min, max } = model.bounds;
-      const R = Math.max(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2, 5);
       const grid = new THREE.GridHelper(Math.ceil(R * 3), Math.ceil(R * 3), 0xe5e5e5, 0xf0f0f0);
       grid.position.copy(v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, -0.02));
       scene.add(grid);
@@ -293,8 +659,9 @@ export function ModelView({
       ro.observe(el);
       resize();
 
-      // click (not drag) on a shear wall → edit that member
+      // click (not drag) on a member → edit it
       const ray = new THREE.Raycaster();
+      ray.params.Line = { threshold: sym * 0.8 };
       let down: { x: number; y: number } | undefined;
       const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY });
       const onUp = (e: PointerEvent) => {
@@ -304,8 +671,8 @@ export function ModelView({
           new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1),
           camera,
         );
-        const id = ray.intersectObjects(pickable)[0]?.object.userData.memberId as string | undefined;
-        if (id) selectRef.current(id);
+        const hit = ray.intersectObjects(pickable, false).find((h) => h.object.userData.memberId);
+        if (hit) selectRef.current(hit.object.userData.memberId as string);
       };
       renderer.domElement.addEventListener("pointerdown", onDown);
       renderer.domElement.addEventListener("pointerup", onUp);
@@ -330,7 +697,7 @@ export function ModelView({
       disposed = true;
       cleanup();
     };
-  }, [model, activeId, roof, labels, floors, layers]);
+  }, [model, activeId, roof, labels, floors, layers, mode, result, loadCase, nodeNos, byCheck, presentTypes]);
 
   if (!model)
     return (
@@ -342,27 +709,82 @@ export function ModelView({
 
   const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
   const chk = "flex items-center gap-1 text-xs";
+  const sel = "rounded-md border border-border bg-card px-2 py-1 text-xs";
+  const seg = (on: boolean) =>
+    `px-3 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
+  const active = model.members.find((m) => m.id === activeId);
+  const activeOutcome = activeId ? design.outcomes.get(activeId) : undefined;
+  const elements = model.members.filter((m) => m.analytical.element);
+  const basis = elements[0]?.analytical.element?.basis;
+  const notDrawn = project.members.filter(
+    (m) => !model.members.some((x) => x.id === m.id) && !model.shearWalls.some((x) => x.id === m.id),
+  );
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex overflow-hidden rounded-md border border-border">
+          {(["physical", "analytical", "results"] as Mode[]).map((k) => (
+            <button key={k} type="button" className={seg(mode === k)} onClick={() => setMode(k)}>
+              {{ physical: "Physical", analytical: "Analytical", results: "Results" }[k]}
+            </button>
+          ))}
+        </div>
         {(["iso", "plan", "front", "side"] as View[]).map((v) => (
           <button key={v} type="button" className={btn} onClick={() => setViewRef.current?.(v)}>
             {{ iso: "3D", plan: "Plan", front: "Front (Y−)", side: "Side (X+)" }[v]}
           </button>
         ))}
         <span className="mx-1 h-4 w-px bg-border" />
-        <label className={chk}>
-          <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} /> Roof
-        </label>
-        <label className={chk}>
-          <input type="checkbox" checked={floors} onChange={(e) => setFloors(e.target.checked)} /> Diaphragms
-        </label>
+        {mode === "analytical" ? (
+          <label className={chk}>
+            Loads
+            <select className={sel} value={loadCase} onChange={(e) => setLoadCase(e.target.value as typeof loadCase)}>
+              <option value="all">All load types</option>
+              {presentTypes.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+              <option value="none">None</option>
+            </select>
+          </label>
+        ) : null}
+        {mode === "results" ? (
+          <select className={sel} value={result} onChange={(e) => setResult(e.target.value as ResultKind)}>
+            <option value="util">Utilization (D/C)</option>
+            <option value="M">Bending moment</option>
+            <option value="V">Shear</option>
+            <option value="defl">Deflected shape</option>
+            <option value="react">Support reactions</option>
+          </select>
+        ) : null}
+        {mode !== "physical" ? (
+          <label className={chk}>
+            <input type="checkbox" checked={nodeNos} onChange={(e) => setNodeNos(e.target.checked)} /> Node numbers
+          </label>
+        ) : (
+          <label className={chk}>
+            <input type="checkbox" checked={byCheck} onChange={(e) => setByCheck(e.target.checked)} /> Colour by check
+          </label>
+        )}
+        {model.roof ? (
+          <>
+            <label className={chk}>
+              <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} /> Roof
+            </label>
+            <label className={chk}>
+              <input type="checkbox" checked={floors} onChange={(e) => setFloors(e.target.checked)} /> Diaphragms
+            </label>
+          </>
+        ) : null}
         <label className={chk}>
           <input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels
         </label>
-        {model.members.length ? <span className="mx-1 h-4 w-px bg-border" /> : null}
-        {model.members.length
-          ? (["walls", "framing", "foundation"] as Layer[]).map((k) => (
+        {model.members.length ? (
+          <>
+            <span className="mx-1 h-4 w-px bg-border" />
+            {(["walls", "framing", "foundation"] as Layer[]).map((k) => (
               <label key={k} className={chk}>
                 <input
                   type="checkbox"
@@ -371,24 +793,103 @@ export function ModelView({
                 />{" "}
                 {{ walls: "Walls", framing: "Framing", foundation: "Foundation" }[k]}
               </label>
-            ))
-          : null}
+            ))}
+          </>
+        ) : null}
       </div>
-      <div
-        ref={host}
-        className="relative h-[70vh] min-h-[480px] overflow-hidden rounded-md border border-border bg-white"
-      />
-      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-        {(["PASS", "FAIL", "ERR"] as const).map((s) => (
-          <span key={s} className="flex items-center gap-1">
-            <span
-              className="inline-block h-3 w-3"
-              style={{ background: `#${STATE_COLOR[s].toString(16).padStart(6, "0")}` }}
+
+      <div className="relative">
+        <div
+          ref={host}
+          className="relative h-[72vh] min-h-[520px] overflow-hidden rounded-md border border-border bg-white"
+        />
+        {active ? (
+          <div className="pointer-events-none absolute left-2 top-2 max-w-[320px] rounded-md border border-border bg-white/95 p-2 text-xs shadow-sm">
+            <div className="font-semibold">
+              {active.label} — {active.callout ?? active.kind}
+            </div>
+            {activeOutcome?.result ? (
+              <>
+                <div>
+                  Governing: {activeOutcome.result.governing.name}, D/C = {fmt(activeOutcome.result.governing.ratio, 2)}{" "}
+                  <b className={activeOutcome.result.pass ? "text-green-700" : "text-red-600"}>
+                    {activeOutcome.result.pass ? "OK" : "NG"}
+                  </b>
+                </div>
+                {active.analytical.reactions.length ? (
+                  <div>
+                    Reactions:{" "}
+                    {active.analytical.reactions
+                      .map((r) => (r.unit === "lb" ? kips(r.value) : `${fmt(r.value, 0)} plf`))
+                      .join(", ")}
+                  </div>
+                ) : null}
+              </>
+            ) : activeOutcome?.error ? (
+              <div className="text-red-600">{activeOutcome.error}</div>
+            ) : null}
+          </div>
+        ) : null}
+        {mode === "results" && result === "util" ? (
+          <div className="pointer-events-none absolute bottom-2 right-2 rounded-md border border-border bg-white/95 p-2 text-[10px]">
+            <div className="mb-1 font-semibold">Utilization (D/C)</div>
+            <div
+              className="h-2 w-40"
+              style={{
+                background: `linear-gradient(to right, ${[0, 0.25, 0.5, 0.7, 0.9, 0.99].map((r) => hex(utilColor(r))).join(", ")}, ${hex(utilColor(1))})`,
+              }}
             />
-            {s}
+            <div className="flex w-40 justify-between">
+              <span>0</span>
+              <span>0.5</span>
+              <span>0.9</span>
+              <span>≥1.0</span>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        {mode === "physical" ? (
+          <>
+            {(Object.keys(MAT) as Mat[]).map((k) => (
+              <span key={k} className="flex items-center gap-1">
+                <span
+                  className="inline-block h-3 w-3 border border-neutral-400"
+                  style={{ background: hex(MAT[k].color) }}
+                />
+                {
+                  {
+                    wood: "Sawn lumber",
+                    engineered: "Engineered wood",
+                    sheathing: "Wood structural panel",
+                    gypsum: "Gypsum board",
+                    concrete: "Concrete",
+                    rebar: "Reinforcement",
+                  }[k]
+                }
+              </span>
+            ))}
+          </>
+        ) : mode === "analytical" ? (
+          <>
+            <span>
+              {model.nodes.length} nodes · {model.members.reduce((s, m) => s + m.analytical.lines.length, 0)} analytical
+              elements · {model.members.reduce((s, m) => s + m.analytical.supports.length, 0)} supports
+            </span>
+            <span>▲ pin · ▲● roller · ■ fixed (footing on soil) · ▬ line support · ○ moment release</span>
+            {presentTypes.map((t) => (
+              <span key={t} className="flex items-center gap-1">
+                <span className="inline-block h-3 w-3" style={{ background: LOAD_COLOR[t] }} />
+                {t}
+              </span>
+            ))}
+          </>
+        ) : (
+          <span>
+            {basis ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.` : ""}
           </span>
-        ))}
-        <span>Label: mark and governing D/C.</span>
+        )}
         <span>Drag: rotate · Right-drag: pan · Wheel: zoom · Click a member to edit it.</span>
       </div>
       <p className="text-xs text-muted-foreground">
@@ -397,13 +898,10 @@ export function ModelView({
           ? `, ${model.levels.length - 1} ${model.levels.length === 2 ? "story" : "stories"}, ridge along ${model.roof.ridge}`
           : ""}
         . {model.members.length} member{model.members.length === 1 ? "" : "s"} placed on plan
-        {project.members.length > model.members.length
-          ? `; not drawn (no plan location): ${project.members
-              .filter((m) => !model.members.some((x) => x.id === m.id) && !model.shearWalls.some((x) => x.id === m.id))
-              .map((m) => m.mark)
-              .join(", ")}`
-          : ""}
-        .{model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""}
+        {notDrawn.length ? `; not drawn (no plan location): ${notDrawn.map((m) => m.mark).join(", ")}` : ""}.
+        {model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""} Each member is
+        analysed on its own in HouseCalc (load path by links); the analytical view shows that idealisation, not a frame
+        analysis of the whole structure.
       </p>
     </div>
   );
