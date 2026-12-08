@@ -1,7 +1,8 @@
 /**
  * 3D model view: the building from the lateral model (stories, diaphragms, wall lines with
- * openings, shear-wall segments coloured by their check, gable roof). Orbit / pan / zoom,
- * preset views, click a shear wall to open it in the editor.
+ * openings, shear-wall segments, gable roof) and every member placed on plan (posts, beams,
+ * walls, joists / trusses at their spacing, footings), coloured by its check. Orbit / pan /
+ * zoom, preset views, click a member to open it in the editor.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import type * as T from "three";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import { buildModel3D, type CheckState, type ModelWall } from "@/lib/model3d";
+import { buildModel3D, type CheckState, type ModelMember, type ModelWall, type Stick } from "@/lib/model3d";
 
 type View = "iso" | "plan" | "front" | "side";
 
@@ -21,6 +22,10 @@ const STATE_COLOR: Record<CheckState | "none", number> = {
 };
 const ACTIVE = 0x2563eb;
 const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment
+
+type Layer = "walls" | "framing" | "foundation";
+const layerOf = (m: ModelMember): Layer | undefined =>
+  m.kind === "wall" || m.kind === "shearWall" ? "walls" : m.kind === "footing" ? "foundation" : "framing";
 
 export function ModelView({
   project,
@@ -42,6 +47,7 @@ export function ModelView({
   const [roof, setRoof] = useState(true);
   const [labels, setLabels] = useState(true);
   const [floors, setFloors] = useState(true);
+  const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
 
   useEffect(() => {
     const el = host.current;
@@ -97,6 +103,23 @@ export function ModelView({
         if (w.dir === "Y") o.rotation.y = Math.PI / 2;
       };
 
+      const pickable: T.Mesh[] = [];
+      /** one prismatic piece; horizontal / sloped pieces are turned to point along their axis */
+      const stick = (st: Stick, mat: T.Material, edge: T.LineBasicMaterial, memberId: string) => {
+        const a = v3(...st.a);
+        const b = v3(...st.b);
+        const len = Math.max(a.distanceTo(b), 0.01);
+        const vertical = Math.abs(st.b[2] - st.a[2]) > Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
+        const g = vertical ? new THREE.BoxGeometry(st.w, len, st.d) : new THREE.BoxGeometry(st.w, st.d, len);
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.position.copy(a).add(b).multiplyScalar(0.5);
+        if (!vertical) mesh.lookAt(b);
+        mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), edge));
+        mesh.userData.memberId = memberId;
+        pickable.push(mesh);
+        return mesh;
+      };
+
       // diaphragms / floors
       if (floors)
         for (const lv of model.levels) {
@@ -137,8 +160,7 @@ export function ModelView({
         label(w.id, out, "font-semibold");
       }
 
-      // shear-wall segments
-      const pickable: T.Mesh[] = [];
+      // shear-wall segments on their wall lines
       for (const w of model.shearWalls) {
         const g = new THREE.ExtrudeGeometry(wallShape(w), { depth: SHEAR_T, bevelEnabled: false });
         g.translate(0, 0, -SHEAR_T / 2);
@@ -161,9 +183,26 @@ export function ModelView({
         label(`${w.label}${w.ratio !== undefined ? `  ${fmt(w.ratio, 2)}` : ""}`, mid, active ? "border-blue-600" : "");
       }
 
+      // members placed on plan
+      for (const m of model.members) {
+        const layer = layerOf(m);
+        if (layer && !layers[layer]) continue;
+        const active = m.id === activeId;
+        const mat = new THREE.MeshLambertMaterial({
+          color: active ? ACTIVE : STATE_COLOR[m.state ?? "none"],
+          transparent: layer === "walls",
+          opacity: layer === "walls" ? 0.55 : 1,
+        });
+        const edge = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.6 });
+        for (const st of m.parts) scene.add(stick(st, mat, edge, m.id));
+        const at = v3(...m.at);
+        at.y += 0.4;
+        label(`${m.label}${m.ratio !== undefined ? `  ${fmt(m.ratio, 2)}` : ""}`, at, active ? "border-blue-600" : "");
+      }
+
       // gable roof
-      const { ridge, eave, rise } = model.roof;
-      if (roof) {
+      if (roof && model.roof) {
+        const { ridge, eave, rise } = model.roof;
         const X = model.Lx;
         const Y = model.Ly;
         const top = eave + rise;
@@ -192,9 +231,10 @@ export function ModelView({
       }
 
       // ground grid
-      const R = Math.hypot(model.Lx, model.Ly, eave + rise) / 2;
+      const { min, max } = model.bounds;
+      const R = Math.max(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2, 5);
       const grid = new THREE.GridHelper(Math.ceil(R * 3), Math.ceil(R * 3), 0xe5e5e5, 0xf0f0f0);
-      grid.position.set(model.Lx / 2, -0.02, -model.Ly / 2);
+      grid.position.copy(v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, -0.02));
       scene.add(grid);
 
       // renderer, camera, controls
@@ -209,7 +249,7 @@ export function ModelView({
 
       const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -R * 20, R * 20);
       const controls = new OrbitControls(camera, renderer.domElement);
-      const center = v3(model.Lx / 2, model.Ly / 2, (eave + rise) / 2);
+      const center = v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
       const render = () => {
         renderer.render(scene, camera);
         css.render(scene, camera);
@@ -290,13 +330,13 @@ export function ModelView({
       disposed = true;
       cleanup();
     };
-  }, [model, activeId, roof, labels, floors]);
+  }, [model, activeId, roof, labels, floors, layers]);
 
   if (!model)
     return (
       <div className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground">
-        No building geometry yet. The 3D model is built from the lateral model: set the plan dimensions, stories, wall
-        lines and shear walls in the Lateral panel, or generate a house with the House wizard.
+        No building geometry yet. Give members a plan location (Plan location in the member editor), set up the lateral
+        model (plan dimensions, stories, wall lines, shear walls), or generate a house with the House wizard.
       </div>
     );
 
@@ -320,6 +360,19 @@ export function ModelView({
         <label className={chk}>
           <input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels
         </label>
+        {model.members.length ? <span className="mx-1 h-4 w-px bg-border" /> : null}
+        {model.members.length
+          ? (["walls", "framing", "foundation"] as Layer[]).map((k) => (
+              <label key={k} className={chk}>
+                <input
+                  type="checkbox"
+                  checked={layers[k]}
+                  onChange={(e) => setLayers((x) => ({ ...x, [k]: e.target.checked }))}
+                />{" "}
+                {{ walls: "Walls", framing: "Framing", foundation: "Foundation" }[k]}
+              </label>
+            ))
+          : null}
       </div>
       <div
         ref={host}
@@ -332,17 +385,25 @@ export function ModelView({
               className="inline-block h-3 w-3"
               style={{ background: `#${STATE_COLOR[s].toString(16).padStart(6, "0")}` }}
             />
-            Shear wall {s}
+            {s}
           </span>
         ))}
         <span>Label: mark and governing D/C.</span>
-        <span>Drag: rotate · Right-drag: pan · Wheel: zoom · Click a shear wall to edit it.</span>
+        <span>Drag: rotate · Right-drag: pan · Wheel: zoom · Click a member to edit it.</span>
       </div>
       <p className="text-xs text-muted-foreground">
-        Plan {fmtFtIn(model.Lx)} × {fmtFtIn(model.Ly)}, {model.levels.length - 1} stor
-        {model.levels.length === 2 ? "y" : "ies"}, ridge along {model.roof.ridge}. Wall lines are drawn from the plan
-        origin along their axis; gravity members carry no plan position and are not drawn.
-        {model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""}
+        Plan {fmtFtIn(model.Lx)} × {fmtFtIn(model.Ly)}
+        {model.roof
+          ? `, ${model.levels.length - 1} ${model.levels.length === 2 ? "story" : "stories"}, ridge along ${model.roof.ridge}`
+          : ""}
+        . {model.members.length} member{model.members.length === 1 ? "" : "s"} placed on plan
+        {project.members.length > model.members.length
+          ? `; not drawn (no plan location): ${project.members
+              .filter((m) => !model.members.some((x) => x.id === m.id) && !model.shearWalls.some((x) => x.id === m.id))
+              .map((m) => m.mark)
+              .join(", ")}`
+          : ""}
+        .{model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""}
       </p>
     </div>
   );

@@ -122,6 +122,23 @@ const common = {
   /** inputs still to be entered (e.g. from a drawing-data conversion); each prints VERIFY */
   pendingInputs: z.array(z.string()).optional(),
   links: z.array(linkedLoadSchema).default([]),
+  /**
+   * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
+   * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a
+   * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
+   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area
+   */
+  plan: z
+    .object({
+      x1: num,
+      y1: num,
+      x2: num.optional(),
+      y2: num.optional(),
+      z: num.default(0),
+      dir: z.enum(["X", "Y"]).optional(),
+      rise: nonneg.optional(),
+    })
+    .optional(),
 };
 
 export const joistSpecSchema = z.object({

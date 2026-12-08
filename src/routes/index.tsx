@@ -29,6 +29,7 @@ import {
   duplicateMember,
   exampleProject,
   sanMiguelProject,
+  padenDriveProject,
   eastLincolnTrussProject,
   deckExampleProject,
   fileNameFor,
@@ -322,6 +323,21 @@ function Index() {
               }}
             >
               San Miguel
+            </button>
+            <button
+              type="button"
+              className={btn}
+              title="215 Paden Drive ADU over the existing garage, rebuilt from the permit drawings and placed in 3D"
+              onClick={() => {
+                const p = padenDriveProject();
+                setProject(p);
+                setActiveId(undefined);
+                setSheetKey("cover");
+                setMode("model");
+                setMessage({ tone: "info", text: "215 Paden Drive ADU loaded (3D model from S-1, S-2, S-3)." });
+              }}
+            >
+              Paden Dr
             </button>
             <button
               type="button"

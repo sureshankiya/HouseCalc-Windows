@@ -653,6 +653,7 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           />
         </Field>
       ) : null}
+      <PlanLocation m={m} upd={upd} />
       {m.pendingInputs?.length ? (
         <div className="space-y-1 rounded-md border border-destructive/60 p-2 text-xs">
           <div className="font-semibold text-destructive">Required input — not on the drawings (prints VERIFY)</div>
@@ -5465,5 +5466,64 @@ function CrawlSpaceEditor({ p, m, upd }: { p: Project; m: CrawlSpaceSpec; upd: U
         />
       </Grid>
     </Section>
+  );
+}
+
+/** plan location for the 3D model (ft from the project origin, X east, Y north) */
+function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
+  const pl = m.plan;
+  const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
+  const point = m.kind === "post" || (m.kind === "footing" && m.type === "pad");
+  const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
+    upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
+  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise", label: string) => (
+    <Field label={label}>
+      <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
+    </Field>
+  );
+  return (
+    <details className="rounded-md border border-border p-2" open={!!pl}>
+      <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
+        Plan location (3D model){pl ? "" : " — not placed"}
+      </summary>
+      <div className="mt-2 space-y-2">
+        <Grid cols={3}>
+          {n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
+          {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
+          {n(
+            "z",
+            point || m.kind === "wall" || m.kind === "shearWall"
+              ? "Base elev. (ft)"
+              : m.kind === "footing"
+                ? "Top elev. (ft)"
+                : "Top elev. (ft)",
+          )}
+          {point ? null : n("x2", area ? "Corner 2 X (ft)" : "End X (ft)")}
+          {point ? null : n("y2", area ? "Corner 2 Y (ft)" : "End Y (ft)")}
+          {area ? (
+            <Field label="Span direction">
+              <Select
+                value={pl?.dir ?? "X"}
+                options={[
+                  { value: "X", label: "X (east-west)" },
+                  { value: "Y", label: "Y (north-south)" },
+                ]}
+                onChange={(v) => set({ dir: v })}
+              />
+            </Field>
+          ) : null}
+          {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
+        </Grid>
+        {pl ? (
+          <button
+            type="button"
+            className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted"
+            onClick={() => upd({ plan: undefined } as Partial<MemberSpec>)}
+          >
+            Remove from 3D model
+          </button>
+        ) : null}
+      </div>
+    </details>
   );
 }
