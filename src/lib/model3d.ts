@@ -1004,7 +1004,16 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     };
   };
 
-  const placed = p.members.filter((m) => m.plan);
+  // each further location of a typical member is drawn as a copy carrying the same id and result
+  const placed = p.members
+    .filter((m) => m.plan)
+    .flatMap((m) => [
+      m,
+      ...(m.plan!.also ?? []).map((c) => ({
+        ...m,
+        plan: { ...m.plan!, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, z: c.z ?? m.plan!.z, also: undefined },
+      })),
+    ]);
   const xs = placed.flatMap((m) => [m.plan!.x1, m.plan!.x2 ?? m.plan!.x1]);
   const ys = placed.flatMap((m) => [m.plan!.y1, m.plan!.y2 ?? m.plan!.y1]);
   const center: [number, number] = xs.length
@@ -1128,7 +1137,9 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       .map((l) => ({ id: l.id, name: p.structures.length > 1 ? `${st.name}: ${l.name}` : l.name })),
   );
   return {
-    grids: gridLines(placed, min, max),
+    grids: p.grids?.length
+      ? p.grids.map((g) => ({ name: g.name, a: [g.x1, g.y1] as [number, number], b: [g.x2, g.y2] as [number, number] }))
+      : gridLines(placed, min, max),
     datums: memberLevels.flatMap((l) => {
       const on = placed.filter((m) => m.levelId === l.id);
       const base = on.filter((m) => STANDING.has(m.kind)).map((m) => m.plan!.z);
@@ -1144,7 +1155,11 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
         })
         .filter(Number.isFinite);
       const zs = base.length ? base : bottoms.length ? [Math.round(Math.min(...bottoms) * 1000) / 1000] : [];
-      return zs.length ? [{ name: l.name, z: Math.min(...zs) }] : [];
+      // the most common base (walls outnumber the odd deck post), lowest on a tie
+      const tally = new Map<number, number>();
+      for (const v of zs) tally.set(v, (tally.get(v) ?? 0) + 1);
+      const z = [...tally].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+      return z !== undefined ? [{ name: l.name, z }] : [];
     }),
     Lx: lat?.Lx ?? max[0] - min[0],
     Ly: lat?.Ly ?? max[1] - min[1],

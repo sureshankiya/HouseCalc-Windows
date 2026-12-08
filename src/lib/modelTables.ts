@@ -15,11 +15,14 @@ export function modelTables(
 ): Record<Tab, { head: string[]; rows: Cell[][]; ids: (string | undefined)[] }> {
   const levelName = new Map(model.memberLevels.map((l) => [l.id, l.name]));
   const nodeAt = (p: Vec) => model.nodes.find((n) => near(n.at, p))?.n;
-  const members = model.members.map((m) => {
+  // one row per member: copies at further plan locations share the id
+  const typical = model.members.filter((m, i, all) => all.findIndex((x) => x.id === m.id) === i);
+  const count = (id: string) => model.members.filter((x) => x.id === id).length;
+  const members = typical.map((m) => {
     const e = m.analytical.element;
     const span = e ? e.total : undefined;
     return [
-      m.label,
+      count(m.id) > 1 ? `${m.label} (×${count(m.id)})` : m.label,
       m.kind,
       levelName.get(m.levelId) ?? m.levelId,
       m.tag,
@@ -63,7 +66,7 @@ export function modelTables(
     members: {
       head: ["Mark", "Type", "Level", "Size", "L (ft)", "M max (kip-ft)", "V max (kip)", "Δ max (in)", "D/C", "Status"],
       rows: members,
-      ids: model.members.map((m) => m.id),
+      ids: typical.map((m) => m.id),
     },
     nodes: {
       head: ["Node", "X", "Y", "Z", "Support", "Members"],

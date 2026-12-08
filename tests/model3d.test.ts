@@ -175,4 +175,31 @@ describe("3D model: hip roof, steel, masonry, retaining wall, drawing aids, tabl
     expect(t.reactions.rows.length).toBe(m.members.reduce((s, x) => s + x.analytical.reactions.length, 0));
     expect(t.members.rows.find((r) => r[0] === "SB-1")![3]).toBe("W8x18");
   });
+
+  it("draws a typical member at each further plan location, one table row, and the drawing's own grids", () => {
+    const q = structuredClone(p);
+    const sc = q.members.find((x) => x.mark === "SC-1")!;
+    sc.plan = {
+      ...sc.plan!,
+      also: [
+        { x1: 20, y1: -12 },
+        { x1: 30, y1: -12, z: 1 },
+      ],
+    };
+    q.grids = [
+      { name: "A", x1: 0, y1: -20, x2: 0, y2: 40 },
+      { name: "1", x1: -10, y1: 0, x2: 60, y2: 0 },
+    ];
+    const mq = buildModel3D(q, designProject(q))!;
+    const cols = mq.members.filter((x) => x.label === "SC-1");
+    expect(cols).toHaveLength(3);
+    expect(new Set(cols.map((c) => c.id)).size).toBe(1);
+    expect(cols.map((c) => Math.round(c.at[0]))).toEqual([10, 20, 30]);
+    expect(Math.min(...cols[2].physical.map((st) => Math.min(st.a[2], st.b[2])))).toBeCloseTo(1, 1);
+    const t = modelTables(mq);
+    expect(t.members.rows.filter((r) => String(r[0]).startsWith("SC-1"))).toEqual([
+      expect.arrayContaining(["SC-1 (×3)"]),
+    ]);
+    expect(mq.grids.map((g) => g.name)).toEqual(["A", "1"]);
+  });
 });

@@ -128,7 +128,8 @@ const common = {
    * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
    * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area;
    * roof the roof form of a rafter area (hip: all four sides slope); a retaining wall holds its soil on
-   * the left of (x1, y1) → (x2, y2)
+   * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
+   * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z
    */
   plan: z
     .object({
@@ -140,6 +141,9 @@ const common = {
       dir: z.enum(["X", "Y"]).optional(),
       rise: nonneg.optional(),
       roof: z.enum(["gable", "hip"]).optional(),
+      also: z
+        .array(z.object({ x1: num, y1: num, x2: num.optional(), y2: num.optional(), z: num.optional() }))
+        .optional(),
     })
     .optional(),
 };
@@ -1295,6 +1299,8 @@ export const projectSchema = z.object({
     )
     .optional(),
   lateral: lateralSchema.optional(),
+  /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
+  grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
   drawings: z.array(drawingSchema).default([]),
   review: z.array(reviewItemSchema).default([]),
   notes: z.string().default(""),
