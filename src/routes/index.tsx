@@ -17,6 +17,7 @@ import {
 import { DetailsPanel } from "@/components/editors/DetailsPanel";
 import { WizardPanel } from "@/components/editors/WizardPanel";
 import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
+import { ModelView } from "@/components/model/ModelView";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
@@ -53,7 +54,7 @@ function Index() {
   const [project, setProject] = useState<Project>(() => exampleProject());
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
-  const [mode, setMode] = useState<"sheet" | "package">("sheet");
+  const [mode, setMode] = useState<"sheet" | "package" | "model">("sheet");
   const [sheetKey, setSheetKey] = useState<string>("cover");
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | undefined>({
     tone: "info",
@@ -566,6 +567,13 @@ function Index() {
               >
                 Full package ({entries.length})
               </button>
+              <button
+                type="button"
+                className={`px-3 py-1.5 text-sm ${mode === "model" ? "bg-primary text-primary-foreground" : "bg-card"}`}
+                onClick={() => setMode("model")}
+              >
+                3D model
+              </button>
             </div>
             {mode === "sheet" ? (
               <select
@@ -583,7 +591,9 @@ function Index() {
             ) : null}
           </div>
           <div className="report-preview">
-            {mode === "package" ? (
+            {mode === "model" ? (
+              <ModelView project={deferred} design={design} activeId={activeId} onSelect={setActiveId} />
+            ) : mode === "package" ? (
               <ReportPackage project={deferred} design={design} entries={entries} />
             ) : entry ? (
               <SheetView project={deferred} design={design} entries={entries} entry={entry} />
