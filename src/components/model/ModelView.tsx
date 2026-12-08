@@ -16,6 +16,7 @@ import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
+import { ModelTables } from "./ModelTables";
 import {
   alongElement,
   buildModel3D,
@@ -45,14 +46,59 @@ const MAT: Record<Mat, { color: number; opacity: number; edges: boolean }> = {
   gypsum: { color: 0xf1f1f1, opacity: 0.25, edges: false },
   concrete: { color: 0xa8a8a8, opacity: 0.45, edges: true },
   rebar: { color: 0x7f1d1d, opacity: 1, edges: false },
+  steel: { color: 0x7c8a99, opacity: 1, edges: true },
+  masonry: { color: 0xb8a58c, opacity: 1, edges: true },
 };
+const MAT_NAME: Record<Mat, string> = {
+  wood: "Sawn lumber",
+  engineered: "Engineered wood",
+  sheathing: "Wood structural panel",
+  gypsum: "Gypsum board",
+  concrete: "Concrete",
+  rebar: "Reinforcement",
+  steel: "Structural steel",
+  masonry: "Masonry",
+};
+type Group = "walls" | "floor" | "roof" | "beam" | "post" | "steel" | "foundation";
+const TYPE_COLOR: Record<Group, number> = {
+  walls: 0xe6cfa3,
+  floor: 0xc99b5f,
+  roof: 0xa66a35,
+  beam: 0x7a4a1f,
+  post: 0x5f3a17,
+  steel: 0x4f6b85,
+  foundation: 0xa3a3a3,
+};
+const GROUP_NAME: Record<Group, string> = {
+  walls: "Walls",
+  floor: "Floor / ceiling framing",
+  roof: "Roof framing",
+  beam: "Beams / headers",
+  post: "Posts",
+  steel: "Steel",
+  foundation: "Foundation",
+};
+const groupOf = (m: ModelMember): Group =>
+  m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
+    ? "walls"
+    : m.kind === "joist" || m.kind === "ijoist" || m.kind === "ceilingJoist"
+      ? "floor"
+      : m.kind === "rafter" || m.kind === "truss" || m.kind === "woodTruss"
+        ? "roof"
+        : m.kind === "beam"
+          ? "beam"
+          : m.kind === "post"
+            ? "post"
+            : m.kind === "steelBeam" || m.kind === "steelColumn"
+              ? "steel"
+              : "foundation";
 const ACTIVE = 0x2563eb;
 const ANALYTICAL = 0x1d4ed8;
 const SUPPORT = 0x374151;
 const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment on its wall line
 
 const layerOf = (m: ModelMember): Layer =>
-  m.kind === "wall" || m.kind === "shearWall" ? "walls" : m.kind === "footing" ? "foundation" : "framing";
+  groupOf(m) === "walls" ? "walls" : groupOf(m) === "foundation" ? "foundation" : "framing";
 
 /** utilisation colour: green to 0.5, through yellow at 0.9, red at 1.0 and over (STAAD-like ramp) */
 function utilColor(r: number | undefined): number {
@@ -99,7 +145,21 @@ export function ModelView({
   const [labels, setLabels] = useState(true);
   const [nodeNos, setNodeNos] = useState(false);
   const [floors, setFloors] = useState(true);
-  const [byCheck, setByCheck] = useState(false);
+  const [colorBy, setColorBy] = useState<"material" | "type" | "check">("material");
+  const [bw, setBw] = useState(false);
+  const [sheathing, setSheathing] = useState(true);
+  const [grids, setGrids] = useState(true);
+  const [tags, setTags] = useState<"mark" | "size">("mark");
+  const [showTables, setShowTables] = useState(false);
+  /** section cuts: keep below the plan cut elevation / behind the vertical section at plan Y (ft) */
+  const [cutZ, setCutZ] = useState<number | undefined>();
+  const [cutY, setCutY] = useState<number | undefined>();
+  const cutRef = useRef<{ z?: number; y?: number }>({});
+  const applyCutRef = useRef<() => void>(undefined);
+  useEffect(() => {
+    cutRef.current = { z: cutZ, y: cutY };
+    applyCutRef.current?.();
+  }, [cutZ, cutY]);
   const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
   /** "all", "only:<level id>" or "upto:<level id>" */
   const [level, setLevel] = useState("all");
@@ -125,7 +185,7 @@ export function ModelView({
       const V = (p: Vec) => v3(p[0], p[1], p[2]);
       const UP = new THREE.Vector3(0, 1, 0);
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(mode === "physical" ? 0xf5f6f8 : 0xffffff);
+      scene.background = new THREE.Color(mode === "physical" && !bw ? 0xf5f6f8 : 0xffffff);
       scene.add(new THREE.HemisphereLight(0xffffff, 0xb0b0b0, 1.1));
       const sun = new THREE.DirectionalLight(0xffffff, 1.2);
       sun.position.set(30, 60, 40);
@@ -141,6 +201,8 @@ export function ModelView({
       const ink = new THREE.LineBasicMaterial({ color: 0x111111 });
       const edges = (g: T.BufferGeometry, parent: T.Object3D, mat: T.LineBasicMaterial = ink) =>
         parent.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 1), mat));
+      /** labels, decluttered on every frame: the selected member's first, then values, then member marks */
+      const labelObjs: { o: T.Object3D; el: HTMLElement; pri: number }[] = [];
       const label = (text: string, at: T.Vector3, cls = "", force = false) => {
         if (!labels && !force) return;
         const d = document.createElement("div");
@@ -149,6 +211,17 @@ export function ModelView({
         const o = new CSS2DObject(d);
         o.position.copy(at);
         scene.add(o);
+        labelObjs.push({ o, el: d, pri: cls.includes("border-blue-600") ? 0 : force ? 1 : 2 });
+      };
+      /** grid bubbles and level datums: always drawn, never decluttered */
+      const tagAt = (text: string, at: T.Vector3, cls: string) => {
+        const d = document.createElement("div");
+        d.textContent = text;
+        d.className = cls;
+        const o = new CSS2DObject(d);
+        o.position.copy(at);
+        scene.add(o);
+        labelObjs.push({ o, el: d, pri: -1 });
       };
       const pickable: T.Object3D[] = [];
       const levelNo = new Map(model.memberLevels.map((l, i) => [l.id, i]));
@@ -347,41 +420,97 @@ export function ModelView({
       // ----- placed members -----
       const members = model.members.filter(visible);
       const labelOf = (m: ModelMember, extra = "") =>
-        `${m.label}${m.analytical.element?.typical || m.kind === "truss" ? " (typ.)" : ""}${extra}`;
+        `${m.label}${tags === "size" && m.tag ? ` ${m.tag}` : ""}${
+          m.analytical.element?.typical || m.kind === "truss" || m.kind === "woodTruss" ? " (typ.)" : ""
+        }${extra}`;
+
+      // structural grids and level datums (drawing aids)
+      if (grids) {
+        const gz = model.datums[0]?.z ?? 0;
+        const gmat = new THREE.LineDashedMaterial({ color: 0x6b7280, dashSize: R * 0.05, gapSize: R * 0.02 });
+        for (const g of model.grids) {
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([v3(...g.a, gz), v3(...g.b, gz)]), gmat);
+          line.computeLineDistances();
+          scene.add(line);
+          for (const p of [g.a, g.b])
+            tagAt(
+              g.name,
+              v3(...p, gz),
+              "flex h-5 w-5 items-center justify-center rounded-full border border-black bg-white text-[10px] font-semibold text-black",
+            );
+        }
+        const dmat = new THREE.LineDashedMaterial({ color: 0x9ca3af, dashSize: R * 0.03, gapSize: R * 0.015 });
+        for (const d of model.datums) {
+          const a = v3(min[0] - 4, min[1] - 4, d.z);
+          const b = v3(max[0] + 4, min[1] - 4, d.z);
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), dmat);
+          line.computeLineDistances();
+          scene.add(line);
+          tagAt(
+            `▽ ${d.name}  EL ${fmtFtIn(d.z)}`,
+            b,
+            "whitespace-nowrap border-b border-black bg-white/80 px-1 text-[10px] leading-tight text-black",
+          );
+        }
+      }
 
       if (mode === "physical") {
         const mats = new Map<string, T.Material>();
-        const matFor = (key: string, color: number, opacity: number) => {
-          if (!mats.has(key))
+        const matFor = (color: number, opacity: number) => {
+          const key = `${color}-${opacity}-${bw}`;
+          if (!mats.has(key)) {
+            const common = {
+              color,
+              transparent: opacity < 1,
+              opacity,
+              depthWrite: opacity >= 1,
+              side: opacity < 1 ? THREE.DoubleSide : THREE.FrontSide,
+              // faces pushed back so the edges draw crisply over them
+              polygonOffset: true,
+              polygonOffsetFactor: 1,
+              polygonOffsetUnits: 1,
+            };
             mats.set(
               key,
-              new THREE.MeshStandardMaterial({
-                color,
-                roughness: 0.85,
-                metalness: 0,
-                transparent: opacity < 1,
-                opacity,
-                depthWrite: opacity >= 1,
-                side: opacity < 1 ? THREE.DoubleSide : THREE.FrontSide,
-              }),
+              bw
+                ? new THREE.MeshBasicMaterial(common)
+                : new THREE.MeshStandardMaterial({ ...common, roughness: 0.85, metalness: 0 }),
             );
+          }
           return mats.get(key)!;
         };
-        const edgeMat = new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
+        const edgeMat = bw
+          ? new THREE.LineBasicMaterial({ color: 0x111111 })
+          : new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
         for (const m of members) {
           const active = m.id === activeId;
           for (const st of m.physical) {
             const spec = MAT[st.mat ?? "wood"];
-            const structural = st.mat !== "sheathing" && st.mat !== "gypsum" && st.mat !== "rebar";
-            const color =
-              active && structural ? ACTIVE : byCheck && structural ? STATE_COLOR[m.state ?? "none"] : spec.color;
-            addStick(
-              st,
-              matFor(`${color}-${spec.opacity}`, color, spec.opacity),
-              m.id,
-              spec.edges ? edgeMat : undefined,
-            );
+            const panel = st.mat === "sheathing" || st.mat === "gypsum";
+            const structural = !panel && st.mat !== "rebar";
+            if (panel && (!sheathing || bw)) continue;
+            let color = spec.color;
+            let opacity = spec.opacity;
+            if (bw) {
+              color = st.mat === "rebar" ? 0x111111 : 0xffffff;
+              opacity = 1;
+            } else if (structural && colorBy === "type") color = TYPE_COLOR[groupOf(m)];
+            else if (structural && colorBy === "check") color = STATE_COLOR[m.state ?? "none"];
+            if (active && structural) color = ACTIVE;
+            addStick(st, matFor(color, opacity), m.id, spec.edges || bw ? edgeMat : undefined);
           }
+          if (sheathing && !bw)
+            for (const q of m.panels) {
+              const tri = q.pts.slice(1, -1).flatMap((_, i) => [q.pts[0], q.pts[i + 1], q.pts[i + 2]]);
+              const g = new THREE.BufferGeometry().setFromPoints(tri.map(V));
+              g.computeVertexNormals();
+              // one face, where a sheathing box shows two: more opaque to read the same
+              const mesh = new THREE.Mesh(g, matFor(MAT[q.mat].color, Math.min(1, MAT[q.mat].opacity * 1.6)));
+              mesh.userData.memberId = m.id;
+              pickable.push(mesh);
+              scene.add(mesh);
+              scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.pts.map(V)), edgeMat));
+            }
           label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
         }
         flush();
@@ -390,14 +519,14 @@ export function ModelView({
         // analytical model: centrelines, surfaces, nodes, supports, releases
         for (const m of members) {
           const active = m.id === activeId;
-          const color = active ? ACTIVE : mode === "results" ? utilColor(m.ratio) : ANALYTICAL;
+          const color = active ? ACTIVE : mode === "results" ? utilColor(m.ratio) : bw ? 0x111111 : ANALYTICAL;
           for (const s of m.analytical.surfaces) {
             const g = new THREE.BufferGeometry().setFromPoints([0, 1, 2, 0, 2, 3].map((i) => V(s[i])));
             g.computeVertexNormals();
             const mesh = new THREE.Mesh(
               g,
               new THREE.MeshBasicMaterial({
-                color: mode === "results" ? color : 0x93c5fd,
+                color: mode === "results" ? color : bw ? 0xd4d4d4 : 0x93c5fd,
                 transparent: true,
                 opacity: 0.22,
                 side: THREE.DoubleSide,
@@ -641,6 +770,7 @@ export function ModelView({
             const dMax = Math.max(1e-9, ...els.map(({ e }) => absMax(e.defl)));
             const col = new THREE.Color(DC.defl).getHex();
             for (const { m, e } of els) {
+              if (absMax(e.defl) < 1e-9) continue; // steel beams carry no deflected shape
               const pts = e.x.map((x, i) =>
                 V(alongElement(e, x)).add(UP.clone().multiplyScalar((-e.defl[i] * H) / dMax)),
               );
@@ -700,10 +830,42 @@ export function ModelView({
       const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -R * 20, R * 20);
       const controls = new OrbitControls(camera, renderer.domElement);
       const center = v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+      labelObjs.sort((a, b) => a.pri - b.pri);
+      const declutter = () => {
+        const kept: DOMRect[] = [];
+        for (const { o, el, pri } of labelObjs) {
+          if (!o.visible) continue;
+          el.style.visibility = "";
+          const r = el.getBoundingClientRect();
+          if (!r.width) continue;
+          // grid bubbles, level datums and the selected member always show; other labels give way
+          if (pri <= 0) {
+            kept.push(r);
+            continue;
+          }
+          if (kept.some((k) => r.left < k.right && r.right > k.left && r.top < k.bottom && r.bottom > k.top))
+            el.style.visibility = "hidden";
+          else kept.push(r);
+        }
+      };
       const render = () => {
         renderer.render(scene, camera);
         css.render(scene, camera);
+        declutter();
       };
+      // section cuts (renderer clipping planes), changed without rebuilding the scene
+      const planeZ = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+      const planeY = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+      const applyCut = () => {
+        const { z, y } = cutRef.current;
+        if (z !== undefined) planeZ.constant = z;
+        if (y !== undefined) planeY.constant = -y;
+        renderer.clippingPlanes = [...(z !== undefined ? [planeZ] : []), ...(y !== undefined ? [planeY] : [])];
+        for (const { o } of labelObjs)
+          o.visible = (z === undefined || o.position.y <= z + 0.01) && (y === undefined || -o.position.z >= y - 0.01);
+        render();
+      };
+      applyCutRef.current = applyCut;
       const resize = () => {
         const w = el.clientWidth;
         const h = el.clientHeight;
@@ -742,6 +904,7 @@ export function ModelView({
       const ro = new ResizeObserver(resize);
       ro.observe(el);
       resize();
+      applyCut();
 
       // click (not drag) on a member → edit it
       const ray = new THREE.Raycaster();
@@ -778,13 +941,32 @@ export function ModelView({
         renderer.dispose();
         el.replaceChildren();
         setViewRef.current = undefined;
+        applyCutRef.current = undefined;
       };
     })();
     return () => {
       disposed = true;
       cleanup();
     };
-  }, [model, activeId, roof, labels, floors, layers, mode, result, loadCase, nodeNos, byCheck, presentTypes, level]);
+  }, [
+    model,
+    activeId,
+    roof,
+    labels,
+    floors,
+    layers,
+    mode,
+    result,
+    loadCase,
+    nodeNos,
+    colorBy,
+    bw,
+    sheathing,
+    grids,
+    tags,
+    presentTypes,
+    level,
+  ]);
 
   if (!model)
     return (
@@ -851,9 +1033,21 @@ export function ModelView({
             <input type="checkbox" checked={nodeNos} onChange={(e) => setNodeNos(e.target.checked)} /> Node numbers
           </label>
         ) : (
-          <label className={chk}>
-            <input type="checkbox" checked={byCheck} onChange={(e) => setByCheck(e.target.checked)} /> Colour by check
-          </label>
+          <>
+            <select
+              className={sel}
+              value={colorBy}
+              onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
+              aria-label="Colour by"
+            >
+              <option value="material">Colour: material</option>
+              <option value="type">Colour: member type</option>
+              <option value="check">Colour: check result</option>
+            </select>
+            <label className={chk}>
+              <input type="checkbox" checked={sheathing} onChange={(e) => setSheathing(e.target.checked)} /> Sheathing
+            </label>
+          </>
         )}
         {model.roof && !model.members.length ? (
           <>
@@ -899,6 +1093,78 @@ export function ModelView({
           </>
         ) : null}
       </div>
+      {model.members.length ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className={chk}>
+            <input type="checkbox" checked={grids} onChange={(e) => setGrids(e.target.checked)} /> Grids &amp; levels
+          </label>
+          <select
+            className={sel}
+            value={tags}
+            onChange={(e) => setTags(e.target.value as typeof tags)}
+            aria-label="Member tags"
+          >
+            <option value="mark">Tags: mark</option>
+            <option value="size">Tags: mark + size</option>
+          </select>
+          <label className={chk}>
+            <input type="checkbox" checked={bw} onChange={(e) => setBw(e.target.checked)} /> Black &amp; white
+          </label>
+          <span className="mx-1 h-4 w-px bg-border" />
+          <label className={chk}>
+            <input
+              type="checkbox"
+              checked={cutZ !== undefined}
+              onChange={(e) =>
+                setCutZ(e.target.checked ? Math.round((model.bounds.min[2] + model.bounds.max[2]) * 2) / 4 : undefined)
+              }
+            />{" "}
+            Plan cut
+          </label>
+          {cutZ !== undefined ? (
+            <label className={chk}>
+              <input
+                type="range"
+                min={Math.floor(model.bounds.min[2] * 4) / 4}
+                max={Math.ceil(model.bounds.max[2] * 4) / 4}
+                step={0.25}
+                value={cutZ}
+                onChange={(e) => setCutZ(Number(e.target.value))}
+                aria-label="Plan cut elevation"
+              />
+              EL {fmtFtIn(cutZ)}
+            </label>
+          ) : null}
+          <label className={chk}>
+            <input
+              type="checkbox"
+              checked={cutY !== undefined}
+              onChange={(e) =>
+                setCutY(e.target.checked ? Math.round((model.bounds.min[1] + model.bounds.max[1]) * 2) / 4 : undefined)
+              }
+            />{" "}
+            Section cut
+          </label>
+          {cutY !== undefined ? (
+            <label className={chk}>
+              <input
+                type="range"
+                min={Math.floor(model.bounds.min[1] * 4) / 4}
+                max={Math.ceil(model.bounds.max[1] * 4) / 4}
+                step={0.25}
+                value={cutY}
+                onChange={(e) => setCutY(Number(e.target.value))}
+                aria-label="Section cut Y"
+              />
+              Y = {fmtFtIn(cutY)}
+            </label>
+          ) : null}
+          <span className="mx-1 h-4 w-px bg-border" />
+          <label className={chk}>
+            <input type="checkbox" checked={showTables} onChange={(e) => setShowTables(e.target.checked)} /> Tables
+          </label>
+        </div>
+      ) : null}
 
       <div className="relative">
         <div
@@ -954,24 +1220,36 @@ export function ModelView({
       <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
         {mode === "physical" ? (
           <>
-            {(Object.keys(MAT) as Mat[]).map((k) => (
-              <span key={k} className="flex items-center gap-1">
-                <span
-                  className="inline-block h-3 w-3 border border-neutral-400"
-                  style={{ background: hex(MAT[k].color) }}
-                />
-                {
-                  {
-                    wood: "Sawn lumber",
-                    engineered: "Engineered wood",
-                    sheathing: "Wood structural panel",
-                    gypsum: "Gypsum board",
-                    concrete: "Concrete",
-                    rebar: "Reinforcement",
-                  }[k]
-                }
-              </span>
-            ))}
+            {bw
+              ? null
+              : colorBy === "type"
+                ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => (
+                    <span key={k} className="flex items-center gap-1">
+                      <span
+                        className="inline-block h-3 w-3 border border-neutral-400"
+                        style={{ background: hex(TYPE_COLOR[k]) }}
+                      />
+                      {GROUP_NAME[k]}
+                    </span>
+                  ))
+                : colorBy === "check"
+                  ? (["PASS", "FAIL", "ERR"] as const).map((k) => (
+                      <span key={k} className="flex items-center gap-1">
+                        <span className="inline-block h-3 w-3" style={{ background: hex(STATE_COLOR[k]) }} />
+                        {k}
+                      </span>
+                    ))
+                  : (Object.keys(MAT) as Mat[])
+                      .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
+                      .map((k) => (
+                        <span key={k} className="flex items-center gap-1">
+                          <span
+                            className="inline-block h-3 w-3 border border-neutral-400"
+                            style={{ background: hex(MAT[k].color) }}
+                          />
+                          {MAT_NAME[k]}
+                        </span>
+                      ))}
           </>
         ) : mode === "analytical" ? (
           <>
@@ -1005,6 +1283,7 @@ export function ModelView({
         analysed on its own in HouseCalc (load path by links); the analytical view shows that idealisation, not a frame
         analysis of the whole structure.
       </p>
+      {showTables ? <ModelTables model={model} activeId={activeId} onSelect={onSelect} /> : null}
     </div>
   );
 }

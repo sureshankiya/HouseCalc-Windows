@@ -126,7 +126,9 @@ const common = {
    * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
    * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a
    * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
-   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area
+   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area;
+   * roof the roof form of a rafter area (hip: all four sides slope); a retaining wall holds its soil on
+   * the left of (x1, y1) → (x2, y2)
    */
   plan: z
     .object({
@@ -137,6 +139,7 @@ const common = {
       z: num.default(0),
       dir: z.enum(["X", "Y"]).optional(),
       rise: nonneg.optional(),
+      roof: z.enum(["gable", "hip"]).optional(),
     })
     .optional(),
 };

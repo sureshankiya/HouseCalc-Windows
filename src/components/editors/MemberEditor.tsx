@@ -5473,7 +5473,7 @@ function CrawlSpaceEditor({ p, m, upd }: { p: Project; m: CrawlSpaceSpec; upd: U
 function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
   const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
-  const point = m.kind === "post" || (m.kind === "footing" && m.type === "pad");
+  const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
   const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise", label: string) => (
@@ -5492,7 +5492,7 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
           {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
           {n(
             "z",
-            point || m.kind === "wall" || m.kind === "shearWall"
+            point || m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
               ? "Base elev. (ft)"
               : m.kind === "footing"
                 ? "Top elev. (ft)"
@@ -5513,7 +5513,24 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
             </Field>
           ) : null}
           {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
+          {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
+            <Field label="Roof form">
+              <Select
+                value={pl?.roof ?? "gable"}
+                options={[
+                  { value: "gable", label: "Gable (two slopes)" },
+                  { value: "hip", label: "Hip (four slopes)" },
+                ]}
+                onChange={(v) => set({ roof: v })}
+              />
+            </Field>
+          ) : null}
         </Grid>
+        {m.kind === "retainingWall" ? (
+          <p className="text-xs text-muted-foreground">
+            Line from start to end with the retained soil on its left; elevation = top of footing.
+          </p>
+        ) : null}
         {pl ? (
           <button
             type="button"
