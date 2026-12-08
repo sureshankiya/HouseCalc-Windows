@@ -5476,7 +5476,7 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
   const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
-  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise", label: string) => (
+  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0", label: string) => (
     <Field label={label}>
       <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
     </Field>
@@ -5513,6 +5513,9 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
             </Field>
           ) : null}
           {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
+          {m.kind === "beam" || m.kind === "steelBeam"
+            ? n("s0", "Design span starts at (ft along; blank = centred)")
+            : null}
           {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
             <Field label="Roof form">
               <Select

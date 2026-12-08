@@ -82,3 +82,51 @@ describe("shear walls in the gravity load path", () => {
     expect(r.byType.D).toBeCloseTo(r.perFoot!.D * (sw as { b: number }).b, 6);
   });
 });
+
+describe("model builder", () => {
+  it("rebuilds Paden Drive's links from the geometry and invents nothing", async () => {
+    const { buildModel } = await import("@/lib/modelBuilder");
+    const r = buildModel(strip(padenDriveProject()));
+    expect(r.links).toBe(20);
+    expect(r.added).toEqual([]);
+    expect(r.left).toEqual([]);
+  });
+
+  it("closes the load path down to the soil: posts under the girder corners and pads under them, sized to pass", async () => {
+    const { buildModel, BUILDER_TAG } = await import("@/lib/modelBuilder");
+    const p0 = strip(padenDriveProject());
+    const p = { ...p0, members: p0.members.filter((m) => m.kind !== "post" && m.kind !== "footing") };
+    const r = buildModel(p);
+    const made = r.project.members.filter((m) => m.description.startsWith(BUILDER_TAG));
+    expect(made.filter((m) => m.kind === "post")).toHaveLength(4);
+    expect(made.filter((m) => m.kind === "footing" && m.type === "pad")).toHaveLength(4);
+    expect(made.every((m) => m.pendingInputs?.length)).toBe(true);
+    const d = designProject(r.project);
+    expect(made.every((m) => d.outcomes.get(m.id)?.result?.pass)).toBe(true);
+    // each post stands on the level below the girders and carries two girder ends to its pad
+    const post = made.find((m) => m.kind === "post")!;
+    expect(post.plan!.z).toBe(0);
+    expect(post.links).toHaveLength(2);
+    expect(findLoadPath(r.project, d).issues).toEqual([]);
+    // the takedown reaches the new pads
+    expect(takedown(r.project, d).filter((t) => made.some((m) => m.id === t.id && m.kind === "footing"))).toHaveLength(
+      4,
+    );
+  });
+});
+
+describe("connection schedule", () => {
+  it("lists every joint with its connection and per-connection demand; never assumes a capacity", async () => {
+    const { connectionSchedule } = await import("@/lib/connections");
+    const p = padenDriveProject();
+    const js = connectionSchedule(p, designProject(p));
+    expect(js).toHaveLength(20);
+    const cap = js.find((j) => j.sourceMark === "B-2" && j.receiverMark === "P-1")!;
+    expect(cap.type).toBe("Post cap");
+    expect(cap.down.R).toBeGreaterThan(1000);
+    // the catalogue list has no allowables entered for post caps: the hardware is left to select
+    expect(cap.status).toBe("select");
+    expect(js.find((j) => j.sourceMark === "P-1")!.type).toBe("Post base");
+    expect(js.find((j) => j.sourceMark === "T-1")!.kind).toBe("tie");
+  });
+});

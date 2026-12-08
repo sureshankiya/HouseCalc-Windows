@@ -21,7 +21,6 @@ import { ModelView } from "@/components/model/ModelView";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
-import { applyLinks } from "@/lib/loadPath";
 import { reportFileName } from "@/lib/exportLayout";
 import { getCycle } from "@/engine/core/codes";
 import {
@@ -614,7 +613,7 @@ function Index() {
                 design={design}
                 activeId={activeId}
                 onSelect={setActiveId}
-                onApplyLinks={(q) => set((p) => applyLinks(p, q))}
+                onProject={set}
               />
             ) : mode === "package" ? (
               <ReportPackage project={deferred} design={design} entries={entries} />

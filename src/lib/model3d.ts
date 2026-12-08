@@ -148,7 +148,7 @@ export interface Model3D {
   /** structural grid lines (plan), from the column, wall and beam lines: numbers along X, letters along Y */
   grids: { name: string; a: [number, number]; b: [number, number] }[];
   /** level datums: the elevation each level's walls / posts stand on */
-  datums: { name: string; z: number }[];
+  datums: { id: string; name: string; z: number }[];
   bounds: { min: Vec; max: Vec };
   /** shear walls whose line is missing (listed so the engineer can fix the input) */
   unplaced: string[];
@@ -624,7 +624,8 @@ export function buildMember(
     };
     const total = r?.totalLength ?? len;
     const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
-    const a = add(c, mul(u, -total / 2));
+    // the design span starts at s0 along the plan line when given, else it is centred on the line
+    const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
     const e = add(c, mul(u, total / 2));
     physical.push(...steelPieces(sh, a, e, false, [-u[1], u[0], 0]));
     an.lines.push([a, e]);
@@ -740,7 +741,8 @@ export function buildMember(
     const total = ana?.analysis.totalLength ?? len;
     const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
     const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, 0] : [1, 0, 0];
-    const a = add(c, mul(u, -total / 2));
+    // the design span starts at s0 along the plan line when given, else it is centred on the line
+    const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
     const e = add(c, mul(u, total / 2));
     an.lines.push([a, e]);
     if (ana) {
@@ -1163,7 +1165,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       const tally = new Map<number, number>();
       for (const v of zs) tally.set(v, (tally.get(v) ?? 0) + 1);
       const z = [...tally].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
-      return z !== undefined ? [{ name: l.name, z }] : [];
+      return z !== undefined ? [{ id: l.id, name: l.name, z }] : [];
     }),
     Lx: lat?.Lx ?? max[0] - min[0],
     Ly: lat?.Ly ?? max[1] - min[1],

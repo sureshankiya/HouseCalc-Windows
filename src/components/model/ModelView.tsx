@@ -18,7 +18,6 @@ import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { ModelTables } from "./ModelTables";
 import { LoadPathPanel } from "./LoadPathPanel";
-import type { LinkProposal } from "@/lib/loadPath";
 import {
   alongElement,
   buildModel3D,
@@ -128,14 +127,14 @@ export function ModelView({
   design,
   activeId,
   onSelect,
-  onApplyLinks,
+  onProject,
 }: {
   project: Project;
   design: ProjectDesign;
   activeId?: string;
   onSelect: (id: string) => void;
-  /** add the load-path links found from the geometry */
-  onApplyLinks?: (proposals: LinkProposal[]) => void;
+  /** change the project from the load-path panel (links, model builder, connectors) */
+  onProject?: (fn: (p: Project) => Project) => void;
 }) {
   const model = useMemo(() => buildModel3D(project, design), [project, design]);
   const host = useRef<HTMLDivElement>(null);
@@ -1294,7 +1293,7 @@ export function ModelView({
           design={design}
           activeId={activeId}
           onSelect={onSelect}
-          onApply={onApplyLinks}
+          onProject={onProject}
         />
       ) : null}
       {showTables ? <ModelTables model={model} activeId={activeId} onSelect={onSelect} /> : null}

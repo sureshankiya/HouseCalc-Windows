@@ -165,7 +165,7 @@ describe("3D model: hip roof, steel, masonry, retaining wall, drawing aids, tabl
   it("derives grids and level datums, and tabulates members, nodes and reactions", () => {
     expect(m.grids.filter((g) => /^\d+$/.test(g.name)).length).toBeGreaterThan(1);
     expect(m.grids.filter((g) => /^[A-Z]$/.test(g.name)).length).toBeGreaterThan(1);
-    expect(m.datums).toEqual([
+    expect(m.datums.map(({ name, z }) => ({ name, z }))).toEqual([
       { name: "First floor", z: 0 },
       { name: "Roof", z: 9 },
     ]);

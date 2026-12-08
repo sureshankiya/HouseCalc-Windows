@@ -745,9 +745,10 @@ export function supportCount(m: MemberSpec): number {
       return 1 + m.packs.length;
     case "post":
       return 1;
+    case "shearWall":
+      return 1;
     case "connector":
     case "footing":
-    case "shearWall":
     case "diaphragm":
     case "transfer":
     case "uplift":
@@ -788,6 +789,8 @@ export function supportLabels(m: MemberSpec): string[] {
       return ["Base (line)", ...m.packs.map((k) => k.label || `Stud pack at ${k.x} ft`)];
     case "post":
       return ["Base"];
+    case "shearWall":
+      return ["Base (line, gravity)"];
     case "steelColumn":
       return ["Base", "Base shear"];
     case "basePlate":
