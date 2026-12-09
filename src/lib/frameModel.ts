@@ -94,6 +94,8 @@ export interface FrameSupport {
   memberId?: string;
   mark: string;
   why: "footing" | "gap" | "covered";
+  /** footing location number (0: its own plan location) */
+  k?: number;
   text: string;
   /** the member it bears on (covered: the receiver that has the load entered) */
   on?: string;
@@ -116,6 +118,7 @@ export interface FrameModel {
   objs: Obj[];
   supports: FrameSupport[];
   /** loads of joist / truss areas that land straight on a footing (lb by type), by footing id */
+  /** loads landing straight on a footing location (key id#k) */
   direct: Map<string, LoadVector>;
   notes: string[];
 }
@@ -325,6 +328,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     memberId?: string;
     mark: string;
     why: FrameSupport["why"];
+    k?: number;
     text: string;
     on?: string;
   }[] = [];
@@ -361,6 +365,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         memberId: h.recv.m.id,
         mark: h.recv.m.mark,
         why: "footing",
+        k: h.recv.k,
         text: `${st.what} on ${h.recv.m.mark}`,
       });
       continue;
@@ -495,7 +500,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (!index.has(r)) continue;
     const n = index.get(r)!;
     nodes[n].fix = [...PINNED] as Dofs;
-    out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, text: s.text, on: s.on });
+    out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, k: s.k, text: s.text, on: s.on });
   }
 
   // ---------------- loads by type ----------------
@@ -585,9 +590,10 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const recv = objs.get(keyOf(h.recv));
     const len = h.range ? h.range[1] - h.range[0] : 0;
     if (isFooting(h.recv)) {
-      const v = direct.get(h.recv.m.id) ?? zero();
+      const fk = `${h.recv.m.id}#${h.recv.k}`;
+      const v = direct.get(fk) ?? zero();
       for (const t of GRAVITY) v[t] += r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t];
-      direct.set(h.recv.m.id, v);
+      direct.set(fk, v);
       continue;
     }
     if (!recv) {
@@ -637,7 +643,15 @@ export interface FrameResult {
   /** frame diagrams per member location, for the 3D view (key id#k) */
   elements: Map<string, ElementResult>;
   /** footing reactions by type (frame supports + area loads landing straight on it), lb */
-  footings: { memberId: string; mark: string; byType: LoadVector; asd: number; combo: string; design: number }[];
+  footings: {
+    memberId: string;
+    mark: string;
+    k: number;
+    byType: LoadVector;
+    asd: number;
+    combo: string;
+    design: number;
+  }[];
   compare: MemberCompare[];
   ms: number;
 }
@@ -783,35 +797,48 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     }
   }
 
-  // footing reactions
-  const byFooting = new Map<string, { mark: string; v: LoadVector }>();
+  // footing reactions, per placed location (a typical footing is designed once for one location)
+  const byFooting = new Map<string, { memberId: string; mark: string; k: number; v: LoadVector }>();
+  const at = (memberId: string, k: number, mark: string) => {
+    const key = `${memberId}#${k}`;
+    const f = byFooting.get(key) ?? { memberId, mark, k, v: zero() };
+    byFooting.set(key, f);
+    return f;
+  };
   const counted = new Set<number>();
   for (const s of model.supports.filter((x) => x.why === "footing" && x.memberId)) {
     if (counted.has(s.node)) continue; // one node, one reaction
     counted.add(s.node);
-    const f = byFooting.get(s.memberId!) ?? { mark: s.mark, v: zero() };
+    const f = at(s.memberId!, s.k ?? 0, s.mark);
     for (const [t, i] of caseIx) f.v[t] += sol.cases[i].R[s.node][2];
-    byFooting.set(s.memberId!, f);
   }
-  for (const [id, v] of model.direct) {
-    const f = byFooting.get(id) ?? { mark: p.members.find((m) => m.id === id)?.mark ?? id, v: zero() };
+  for (const [key, v] of model.direct) {
+    const [id, k] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
+    const f = at(id, k, p.members.find((m) => m.id === id)?.mark ?? id);
     for (const t of GRAVITY) f.v[t] += v[t];
-    byFooting.set(id, f);
   }
-  const footings = [...byFooting].map(([memberId, f]) => {
+  const footings = [...byFooting.values()].map((f) => {
     const e = envelope([f.v], combos);
-    const linked = design.outcomes.get(memberId)?.linked ?? [];
-    const m = p.members.find((x) => x.id === memberId);
+    const linked = design.outcomes.get(f.memberId)?.linked ?? [];
+    const m = p.members.find((x) => x.id === f.memberId);
     const L = m?.plan ? Math.hypot((m.plan.x2 ?? m.plan.x1) - m.plan.x1, (m.plan.y2 ?? m.plan.y1) - m.plan.y1) : 0;
     const dv = zero();
     for (const l of linked) dv[l.type] += l.kind === "point" ? (l.P ?? 0) : (l.w ?? 0) * ((l.x2 ?? L) - (l.x1 ?? 0));
-    return { memberId, mark: f.mark, byType: f.v, asd: e.max, combo: e.cMax, design: envelope([dv], combos).max };
+    return {
+      memberId: f.memberId,
+      mark: f.mark,
+      k: f.k,
+      byType: f.v,
+      asd: e.max,
+      combo: e.cMax,
+      design: envelope([dv], combos).max,
+    };
   });
   for (const f of footings)
     compare.push({
       memberId: f.memberId,
       mark: f.mark,
-      k: 0,
+      k: f.k,
       kind: "footing",
       quantity: "Total down (ASD)",
       unit: "lb",

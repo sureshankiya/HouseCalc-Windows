@@ -335,7 +335,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         ]}
         align={["left", "right", "right", "right", "right", "right", "left", "right"]}
         rows={r.footings.map((f) => [
-          f.mark,
+          loc(f),
           f0(f.byType.D),
           f0(f.byType.L),
           f0(f.byType.Lr),

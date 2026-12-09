@@ -50,3 +50,19 @@ describe("3D frame sheet in the calculation package", () => {
     expect(kinds.indexOf("frame")).toBe(kinds.indexOf("loadpath") + 1);
   });
 });
+
+describe("3D frame: a typical footing placed at two locations", () => {
+  it("is compared location by location, not as one total against one design", () => {
+    // Paden PF-2 removed and PF-1 placed again at its location
+    const p = padenDriveProject();
+    const pf2 = p.members.find((m) => m.mark === "PF-2")!;
+    const pf1 = p.members.find((m) => m.mark === "PF-1")!;
+    pf1.plan = { ...pf1.plan!, also: [{ x1: pf2.plan!.x1, y1: pf2.plan!.y1, z: pf2.plan!.z }] };
+    p.members = p.members.filter((m) => m !== pf2);
+    const r = analyseFrame(p, designProject(p));
+    const rows = r.compare.filter((c) => c.mark === "PF-1");
+    expect(rows.map((c) => c.k)).toEqual([0, 1]);
+    // location 0 carries only its own post, as before the change
+    expect(Math.abs(rows[0].frame - rows[0].design) / rows[0].design).toBeLessThan(0.01);
+  });
+});

@@ -431,7 +431,7 @@ export function ReactionFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true, piers: true });
   for (const f of r.footings) {
     const nodes = md.supports
-      .filter((s) => s.memberId === f.memberId && s.why === "footing")
+      .filter((s) => s.memberId === f.memberId && (s.k ?? 0) === f.k && s.why === "footing")
       .map((s) => md.nodes[s.node]);
     if (!nodes.length) continue;
     for (const n of nodes)

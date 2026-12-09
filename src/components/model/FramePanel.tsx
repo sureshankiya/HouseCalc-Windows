@@ -171,8 +171,11 @@ export function FramePanel({
                 </thead>
                 <tbody>
                   {frame.footings.map((f) => (
-                    <tr key={f.memberId} className={row(f.memberId)} onClick={() => onSelect(f.memberId)}>
-                      <td className={cell}>{f.mark}</td>
+                    <tr key={`${f.memberId}#${f.k}`} className={row(f.memberId)} onClick={() => onSelect(f.memberId)}>
+                      <td className={cell}>
+                        {f.mark}
+                        {f.k ? ` (loc. ${f.k + 1})` : ""}
+                      </td>
                       {types.map((t) => (
                         <td key={t} className={cell}>
                           {fmt(f.byType[t], 0)}
