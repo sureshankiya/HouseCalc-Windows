@@ -17,11 +17,15 @@ export function FramePanel({
   onToggle,
   activeId,
   onSelect,
+  inReport,
+  onReport,
 }: {
   frame?: FrameResult;
   error?: string;
   on: boolean;
   onToggle: (on: boolean) => void;
+  inReport: boolean;
+  onReport?: (on: boolean) => void;
   activeId?: string;
   onSelect: (id: string) => void;
 }) {
@@ -32,6 +36,12 @@ export function FramePanel({
   const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
   const cell = "border-b border-border/50 px-2 py-0.5";
   const th = "border-b border-border px-2 py-1 text-left font-semibold";
+  const report = onReport ? (
+    <label className="inline-flex items-center gap-1">
+      <input type="checkbox" checked={inReport} onChange={(e) => onReport(e.target.checked)} /> Include in calculation
+      package
+    </label>
+  ) : null;
   const row = (id: string | undefined) => `cursor-pointer hover:bg-muted ${id && id === activeId ? "bg-blue-50" : ""}`;
 
   if (!on)
@@ -41,6 +51,7 @@ export function FramePanel({
         <button type="button" className={btn} onClick={() => onToggle(true)}>
           Run 3D frame analysis
         </button>
+        {report}
         <span className="text-muted-foreground">
           Solves the whole structure at once (direct stiffness, 6 DOF per node, as ETABS / STAAD.Pro frames): beams
           continuous over their supports, posts, walls as stud piers, footings as supports, connected by the plan
@@ -78,6 +89,7 @@ export function FramePanel({
         <button type="button" className={btn} onClick={() => onToggle(false)}>
           Back to member designs
         </button>
+        {report}
         {tab === "compare" ? (
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> only differences over

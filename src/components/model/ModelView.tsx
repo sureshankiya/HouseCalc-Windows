@@ -1320,6 +1320,8 @@ export function ModelView({
           error={frameRun.error}
           on={frameOn}
           onToggle={setFrameOn}
+          inReport={!!project.frameReport}
+          onReport={onProject && ((v) => onProject((p) => ({ ...p, frameReport: v })))}
           activeId={activeId}
           onSelect={onSelect}
         />

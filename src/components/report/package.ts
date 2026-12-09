@@ -140,7 +140,8 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Load path",
       title: "Load-path summary — reactions carried from roof to foundation",
     },
-    ...(p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2
+    ...(p.frameReport &&
+    p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2
       ? [
           {
             key: "frame",

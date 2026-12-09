@@ -41,10 +41,12 @@ describe("3D frame model of the placed members (215 Paden Drive)", () => {
 });
 
 describe("3D frame sheet in the calculation package", () => {
-  it("is listed after the load-path summary when beams and posts are placed", async () => {
+  it("is optional: left out by default, listed after the load-path summary when included", async () => {
     const { buildPackage } = await import("@/components/report/package");
     const p = padenDriveProject();
-    const kinds = buildPackage(p, designProject(p)).map((e) => e.kind);
+    expect(buildPackage(p, designProject(p)).map((e) => e.kind)).not.toContain("frame");
+    const q = { ...p, frameReport: true };
+    const kinds = buildPackage(q, designProject(q)).map((e) => e.kind);
     expect(kinds.indexOf("frame")).toBe(kinds.indexOf("loadpath") + 1);
   });
 });
