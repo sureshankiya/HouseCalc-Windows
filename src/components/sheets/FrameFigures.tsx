@@ -1,5 +1,5 @@
 /**
- * Isometric figures of the 3D model for the frame-analysis sheet, drawn as plain black-and-white SVG
+ * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in colour
  * (prints and exports like the rest of the sheet, no WebGL): physical model, analytical model, deflected
  * shape, bending moment diagram and footing reactions. Faces are drawn far to near (painter's order),
  * so walls and members in front hide what is behind them.
@@ -17,10 +17,12 @@ interface Prim {
   pts: P3[];
   close?: boolean;
   fill?: string;
+  fillOpacity?: number;
   stroke?: string;
   w?: number;
   dash?: string;
   text?: string;
+  color?: string;
   /** text anchor point offset in screen px */
   dy?: number;
   /** drawing order key (larger = nearer = later); default from the points */
@@ -40,6 +42,31 @@ const unit = (a: P3): P3 => {
 };
 const cross = (a: P3, b: P3): P3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const k1 = (v: number) => `${(Math.round(v / 100) / 10).toFixed(1)}`;
+
+/** colours: materials, analytical roles, results */
+export const COL = {
+  wood: "#d8b07a",
+  engineered: "#e39b4f",
+  steel: "#4f7cac",
+  concrete: "#c4c4c4",
+  masonry: "#b39a7f",
+  wall: "#f4ecdc",
+  wallEdge: "#8a6d45",
+  framing: "#b08850",
+  beam: "#1f4fbf",
+  post: "#c0392b",
+  plate: "#7f8c8d",
+  pier: "#27ae60",
+  area: "#8e44ad",
+  added: "#e67e22",
+  light: "#c8c8c8",
+  deformed: "#d62728",
+  sag: "#1f77b4",
+  hog: "#d62728",
+  react: "#d62728",
+};
+/** D/C colour bands: < 0.5, < 0.9, <= 1.0, > 1.0 */
+export const dcColor = (r: number) => (r > 1 ? "#d7191c" : r > 0.9 ? "#f39c12" : r >= 0.5 ? "#1a9641" : "#2b83ba");
 
 const W = 720;
 const FONT = 7;
@@ -62,7 +89,15 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
         if (p.text) {
           const [x, y] = sx(proj(p.pts[0])).split(",").map(Number);
           return (
-            <text key={i} x={x} y={y + (p.dy ?? -2)} fontSize={FONT} textAnchor="middle" fontFamily="Arial" fill="#000">
+            <text
+              key={i}
+              x={x}
+              y={y + (p.dy ?? -2)}
+              fontSize={FONT}
+              textAnchor="middle"
+              fontFamily="Arial"
+              fill={p.color ?? "#000"}
+            >
               {p.text}
             </text>
           );
@@ -70,6 +105,7 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
         const d = p.pts.map((v) => sx(proj(v))).join(" ");
         const style = {
           fill: p.close ? (p.fill ?? "none") : "none",
+          fillOpacity: p.fillOpacity,
           stroke: p.stroke ?? "#000",
           strokeWidth: p.w ?? 0.5,
           strokeDasharray: p.dash,
@@ -129,15 +165,19 @@ export function PhysicalFigure({ model }: { model: Model3D }) {
   const prims: Prim[] = [];
   for (const m of model.members) {
     if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "cfsWall")
-      for (const s of m.analytical.surfaces) prims.push({ pts: s as P3[], close: true, fill: "#fff", w: 0.5 });
+      for (const s of m.analytical.surfaces)
+        prims.push({ pts: s as P3[], close: true, fill: COL.wall, stroke: COL.wallEdge, w: 0.5 });
     for (const st of m.physical) {
       if (st.mat && SKIN.has(st.mat)) continue;
       if (BIG.has(m.kind) || st.mat === "steel" || st.mat === "concrete" || st.mat === "masonry") {
-        const fill =
-          st.mat === "concrete" || st.mat === "masonry" ? "#d9d9d9" : st.mat === "steel" ? "#555" : "#9a9a9a";
-        for (const f of boxFaces(st)) prims.push({ pts: f, close: true, fill, w: 0.3 });
+        const fill = COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
+        for (const f of boxFaces(st)) prims.push({ pts: f, close: true, fill, stroke: "#333", w: 0.3 });
       } else if (m.kind !== "wall" && m.kind !== "shearWall" && m.kind !== "cfsWall")
-        prims.push({ pts: [st.a as P3, st.b as P3], stroke: "#666", w: 0.35 });
+        prims.push({
+          pts: [st.a as P3, st.b as P3],
+          stroke: st.mat === "engineered" ? COL.engineered : COL.framing,
+          w: 0.4,
+        });
     }
   }
   for (const g of model.grids) {
@@ -172,7 +212,15 @@ function frameLines(r: FrameResult, opts: { piers?: boolean; light?: boolean } =
         [a.x, a.y, a.z],
         [b.x, b.y, b.z],
       ],
-      stroke: opts.light ? "#aaa" : main ? "#000" : "#777",
+      stroke: opts.light
+        ? COL.light
+        : role === "beam"
+          ? COL.beam
+          : role === "post"
+            ? COL.post
+            : role === "plate"
+              ? COL.plate
+              : COL.pier,
       w: opts.light ? 0.4 : main ? 1.3 : role === "plate" ? 0.6 : 0.3,
     });
   });
@@ -200,8 +248,8 @@ function areaOutlines(p: Project): Prim[] {
           [q.x1, q.y2, z],
         ],
         close: true,
-        stroke: "#000",
-        w: 0.4,
+        stroke: COL.area,
+        w: 0.5,
         dash: "3 2",
       });
       const dir = m.plan.dir ?? (Math.abs(q.x2 - q.x1) >= Math.abs(q.y2 - q.y1) ? "X" : "Y");
@@ -220,10 +268,10 @@ function areaOutlines(p: Project): Prim[] {
                 [cx, cy - h * 0.6, z],
                 [cx, cy + h * 0.6, z],
               ],
-        stroke: "#000",
-        w: 0.4,
+        stroke: COL.area,
+        w: 0.5,
       });
-      out.push({ pts: [[cx, cy, z]], text: m.mark, dy: -2 });
+      out.push({ pts: [[cx, cy, z]], text: m.mark, dy: -2, color: COL.area });
     }
   }
   return out;
@@ -246,7 +294,8 @@ export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
         [n.x + t, n.y, n.z - t * 1.4],
       ],
       close: true,
-      fill: s.why === "footing" ? "#000" : "#fff",
+      fill: s.why === "footing" ? "#000" : COL.added,
+      stroke: s.why === "footing" ? "#000" : COL.added,
       w: 0.4,
     });
   }
@@ -303,7 +352,7 @@ export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Co
       const disp = add(add(mul(ax.ex as P3, ux(x)), mul(ax.ey as P3, dy)), mul(ax.ez as P3, dz));
       return add(add(a, mul(ax.ex as P3, x)), mul(disp, scale / 12));
     });
-    prims.push({ pts, stroke: "#000", w: 1.1 });
+    prims.push({ pts, stroke: COL.deformed, w: 1.1 });
   });
   return <Iso prims={prims} height={500} />;
 }
@@ -319,14 +368,20 @@ export function MomentFigure({ r }: { r: FrameResult }) {
     const e = r.elements.get(o.key);
     if (!e) continue;
     const at = (x: number, M: number): P3 => add(add(o.a, mul(o.u, x)), [0, 0, -M * k]);
-    for (const M of [e.Mmax, e.Mmin]) {
-      if (Math.max(...M.map(Math.abs)) < 1) continue;
+    // sagging and hogging parts of the envelope in their own colours
+    for (const [M, sign, col] of [
+      [e.Mmax, 1, COL.sag],
+      [e.Mmin, -1, COL.hog],
+    ] as const) {
+      const part = M.map((v) => (sign * v > 0 ? v : 0));
+      if (Math.max(...part.map(Math.abs)) < 1) continue;
       prims.push({
-        pts: [at(e.x[0], 0), ...e.x.map((x, j) => at(x, M[j])), at(e.x[e.x.length - 1], 0)],
+        pts: [at(e.x[0], 0), ...e.x.map((x, j) => at(x, part[j])), at(e.x[e.x.length - 1], 0)],
         close: true,
-        fill: "#e0e0e0",
-        stroke: "#000",
-        w: 0.5,
+        fill: col,
+        fillOpacity: 0.3,
+        stroke: col,
+        w: 0.6,
       });
     }
     const j = e.Mmax.reduce((b, v, i) => (v > e.Mmax[b] ? i : b), 0);
@@ -350,8 +405,8 @@ export function ReactionFigure({ r }: { r: FrameResult }) {
           [n.x, n.y, n.z - 1.2],
           [n.x, n.y, n.z],
         ],
-        stroke: "#000",
-        w: 0.7,
+        stroke: COL.react,
+        w: 0.8,
       });
     const c: P3 = [
       nodes.reduce((s, n) => s + n.x, 0) / nodes.length,
@@ -361,4 +416,51 @@ export function ReactionFigure({ r }: { r: FrameResult }) {
     prims.push({ pts: [c], text: `${f.mark} ${k1(f.asd)} k`, dy: 8 });
   }
   return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: members coloured by their final D/C with the frame forces (beams, posts), D/C labelled */
+export function RatioFigure({ r, dc }: { r: FrameResult; dc: Map<string, number> }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true });
+  md.els.forEach((e, k) => {
+    const info = md.info[k];
+    const v = dc.get(info.memberId);
+    if (v === undefined || (info.role !== "beam" && info.role !== "post")) return;
+    const a = md.nodes[e.i];
+    const b = md.nodes[e.j];
+    prims.push({
+      pts: [
+        [a.x, a.y, a.z],
+        [b.x, b.y, b.z],
+      ],
+      stroke: dcColor(v),
+      w: 2.2,
+    });
+  });
+  for (const o of md.objs) {
+    const v = dc.get(o.inst.m.id);
+    if (v === undefined || o.inst.k !== 0 || (o.role !== "beam" && o.role !== "post")) continue;
+    prims.push({ pts: [objMid(o)], text: `${o.inst.m.mark} ${v.toFixed(2)}`, color: v > 1 ? dcColor(v) : "#000" });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** the D/C colour bands, for the figure note */
+export function RatioLegend() {
+  const bands: [string, number][] = [
+    ["< 0.50", 0.3],
+    ["0.50 – 0.90", 0.7],
+    ["0.90 – 1.00", 0.95],
+    ["> 1.00", 1.2],
+  ];
+  return (
+    <span className="inline-flex gap-3">
+      {bands.map(([t, v]) => (
+        <span key={t} className="inline-flex items-center gap-1">
+          <span style={{ display: "inline-block", width: 18, height: 4, background: dcColor(v) }} />
+          {t}
+        </span>
+      ))}
+    </span>
+  );
 }

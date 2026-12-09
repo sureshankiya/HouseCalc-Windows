@@ -17,6 +17,8 @@ import {
   Figure,
   MomentFigure,
   PhysicalFigure,
+  RatioFigure,
+  RatioLegend,
   ReactionFigure,
 } from "./FrameFigures";
 import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, TextRow, TR } from "../report/primitives";
@@ -211,7 +213,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={1}
           title="3D physical model (isometric)"
-          note="Walls, beams, posts, steel and footings as placed on plan; framing members as lines; grids at the lowest level"
+          note="Sawn lumber tan, LVL / glulam orange, steel blue, concrete grey, walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
         >
           <PhysicalFigure model={model3d} />
         </Figure>
@@ -219,7 +221,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={2}
         title="3D analytical model (isometric)"
-        note="Frame members heavy, wall top plates and stud piers light, joist / rafter / truss areas dashed with their span direction; ▲ filled: footing support, open: support added by the frame"
+        note="Beams blue, posts and columns red, wall top plates / headers grey, stud piers green, joist / rafter / truss areas dashed purple with their span direction; ▲ black: footing support, orange: support added by the frame"
       >
         <AnalyticalFigure r={r} p={p} />
       </Figure>
@@ -277,7 +279,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={3}
           title={`Deflected shape — ${dc.combo.label}`}
-          note={`Beams and posts; undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
+          note={`Beams and posts in red, undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
         >
           <DeflectedFigure r={r} combo={dc.combo} scale={dscale} />
         </Figure>
@@ -285,7 +287,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={4}
         title="Bending moment, ASD envelope (kip-ft)"
-        note="Drawn in each beam's vertical plane, sagging below the beam; maximum labelled"
+        note="Drawn in each beam's vertical plane: sagging (+) blue below the beam, hogging (−) red above; maximum labelled"
       >
         <MomentFigure r={r} />
       </Figure>
@@ -360,7 +362,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={5}
         title="Footing reactions, maximum down ASD (kips)"
-        note="Sum over the frame supports on each footing, with joist / truss loads that land on it directly"
+        note="Red: frame support reactions; label: sum over the frame supports on each footing, with joist / truss loads that land on it directly"
       >
         <ReactionFigure r={r} />
       </Figure>
@@ -384,6 +386,17 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         ])}
       />
 
+      <Figure
+        n={6}
+        title="Members by D/C with the 3D frame forces"
+        note={
+          <>
+            Beams and posts coloured by their governing D/C (design check scaled to the frame forces): <RatioLegend />
+          </>
+        }
+      >
+        <RatioFigure r={r} dc={new Map(finals.map((f) => [f.id, f.dc]))} />
+      </Figure>
       <SectionHead title="Conclusion" />
       <TR desc="Members checked with frame forces" expr={`${finals.length}`} />
       <TR
