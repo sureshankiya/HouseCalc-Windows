@@ -66,3 +66,18 @@ describe("3D frame: a typical footing placed at two locations", () => {
     expect(Math.abs(rows[0].frame - rows[0].design) / rows[0].design).toBeLessThan(0.01);
   });
 });
+
+describe("3D frame: headers inside walls (house wizard)", () => {
+  it("bear on the jamb studs and take the top-plate loads through cripples, not frame-added supports", async () => {
+    const { DEFAULT_HOUSE, houseWizard, newProject } = await import("@/engine/project");
+    const p = houseWizard(newProject("W"), { ...DEFAULT_HOUSE });
+    const r = analyseFrame(p, designProject(p));
+    const headers = p.members.filter((m) => m.kind === "beam" && m.role === "header").map((m) => m.mark);
+    expect(headers.length).toBeGreaterThan(0);
+    expect(r.model.supports.filter((s) => headers.includes(s.mark))).toEqual([]);
+    expect(r.sol.auto.filter((a) => a.dof < 3)).toEqual([]);
+    // the roof over the opening reaches the header (it used to carry only its own weight)
+    const c = r.compare.find((x) => x.mark === "H-1" && x.quantity.startsWith("M max"))!;
+    expect(Math.abs(c.frame - c.design) / c.design).toBeLessThan(0.15);
+  });
+});

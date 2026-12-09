@@ -1,7 +1,7 @@
 /**
  * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in minimal colour (greys, one accent for results, status colours for D/C)
  * (prints and exports like the rest of the sheet, no WebGL): physical model, analytical model, deflected
- * shape, bending moment diagram and footing reactions. Faces are drawn far to near (painter's order),
+ * shape, shear, bending moment and axial force diagrams and footing reactions. Faces are drawn far to near (painter's order),
  * so walls and members in front hide what is behind them.
  */
 
@@ -421,6 +421,81 @@ export function MomentFigure({ r }: { r: FrameResult }) {
     }
     const j = e.Mmax.reduce((b, v, i) => (v > e.Mmax[b] ? i : b), 0);
     if (e.Mmax[j] > 1) prims.push({ pts: [at(e.x[j], e.Mmax[j])], text: `${o.inst.m.mark} ${k1(e.Mmax[j])}`, dy: 8 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: shear force (ASD envelope) on the beams, drawn in their vertical plane; maximum |V| labelled */
+export function ShearFigure({ r }: { r: FrameResult }) {
+  const prims: Prim[] = frameLines(r, { light: true });
+  const all = [...r.elements.values()].flatMap((e) => [...e.Vmax, ...e.Vmin].map(Math.abs));
+  const Vref = Math.max(1, ...all);
+  const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
+  const k = (0.15 * span) / Vref; // ft per lb: the largest shear drawn at 15% of the longest beam
+  for (const o of r.model.objs) {
+    const e = r.elements.get(o.key);
+    if (!e) continue;
+    const x = e.shearX;
+    const at = (xx: number, V: number): P3 => add(add(o.a, mul(o.u, xx)), [0, 0, V * k]);
+    for (const V of [e.Vmax, e.Vmin]) {
+      if (Math.max(...V.map(Math.abs)) < 1) continue;
+      prims.push({
+        pts: [at(x[0], 0), ...x.map((xx, j) => at(xx, V[j])), at(x[x.length - 1], 0)],
+        close: true,
+        fill: ACCENT,
+        fillOpacity: 0.25,
+        stroke: ACCENT,
+        w: 0.6,
+      });
+    }
+    const abs = x.map((_, j) => Math.max(Math.abs(e.Vmax[j]), Math.abs(e.Vmin[j])));
+    const j = abs.reduce((b, v, i) => (v > abs[b] ? i : b), 0);
+    if (abs[j] > 1) {
+      const v = Math.abs(e.Vmax[j]) >= Math.abs(e.Vmin[j]) ? e.Vmax[j] : e.Vmin[j];
+      prims.push({ pts: [at(x[j], v)], text: `${o.inst.m.mark} ${k1(abs[j])}`, dy: v > 0 ? -2 : 8 });
+    }
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** maximum compression of each vertical element over the combinations, lb */
+function axialCompression(r: FrameResult): Map<number, { P: number; combo: string }> {
+  const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
+  const out = new Map<number, { P: number; combo: string }>();
+  r.model.els.forEach((e, k) => {
+    const role = r.model.info[k].role;
+    if (role !== "post" && role !== "pier") return;
+    for (const c of r.combos) {
+      // N at the bottom end (largest compression on a member loaded along its height)
+      const P = -combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].N.at(-1)! : 0), c);
+      if (!out.has(k) || P > out.get(k)!.P) out.set(k, { P, combo: c.label });
+    }
+  });
+  return out;
+}
+
+/** Figure: axial compression in posts, wall piers and cripples (ASD envelope): line weight by the force */
+export function AxialFigure({ r }: { r: FrameResult }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true });
+  const P = axialCompression(r);
+  const Pref = Math.max(1, ...[...P.values()].map((v) => v.P));
+  for (const [k, v] of P) {
+    if (v.P < 1) continue;
+    const e = md.els[k];
+    const a = md.nodes[e.i];
+    const b = md.nodes[e.j];
+    prims.push({
+      pts: [
+        [a.x, a.y, a.z],
+        [b.x, b.y, b.z],
+      ],
+      stroke: ACCENT,
+      w: 0.4 + (2.6 * v.P) / Pref,
+    });
+    // label the posts and the more heavily loaded piers
+    if (md.info[k].role === "post" || v.P >= 0.4 * Pref)
+      prims.push({ pts: [[(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2]], text: k1(v.P), dy: 3 });
   }
   return <Iso prims={prims} height={500} />;
 }

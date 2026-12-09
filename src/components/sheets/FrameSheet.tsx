@@ -8,10 +8,11 @@ import { useMemo } from "react";
 import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
-import { analyseFrame, type FrameResult, type MemberCompare } from "@/lib/frameModel";
+import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
 import { buildModel3D } from "@/lib/model3d";
 import {
   AnalyticalFigure,
+  AxialFigure,
   DeflectedFigure,
   deflCombo,
   Figure,
@@ -20,11 +21,12 @@ import {
   RatioFigure,
   RatioLegend,
   ReactionFigure,
+  ShearFigure,
 } from "./FrameFigures";
 import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, Status, TextRow, TR } from "../report/primitives";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
 
-const CHUNK = 28;
+const CHUNK = 14;
 /** long tables in page-sized pieces (a table row block cannot break across a page) */
 function Chunked(props: {
   head: React.ReactNode[];
@@ -177,6 +179,76 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
     ];
   });
   const fails = finals.filter((f) => f.dc > 1);
+
+  // node and element data (analysis input), node reactions (output)
+  const supAt = new Map(md.supports.map((s) => [s.node, s]));
+  const supName = (s: FrameSupport) =>
+    s.why === "footing"
+      ? loc({ mark: s.mark, k: s.k ?? 0 })
+      : `${s.mark} (${s.why === "gap" ? "added: gap" : "covered"})`;
+  const DOF = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
+  const nodeRows = md.nodes.map((n, i) => {
+    const s = supAt.get(i);
+    return [
+      i + 1,
+      f2(n.x),
+      f2(n.y),
+      f2(n.z),
+      DOF.filter((_, q) => n.fix?.[q]).join(" ") || "—",
+      s ? s.why === "gap" ? <Flag key="s">{supName(s)}</Flag> : supName(s) : "",
+    ];
+  });
+  const TYPE = { beam: "Beam", post: "Post", pier: "Studs", plate: "Top plate" } as const;
+  const objRole = new Map(md.objs.map((o) => [o.key, o.role]));
+  const masonry = new Set(md.objs.filter((o) => o.inst.m.kind === "masonryWall").map((o) => o.key));
+  const elRows = md.els.map((e, k) => {
+    const inf = md.info[k];
+    const ri = !!e.relI?.[5];
+    const rj = !!e.relJ?.[5];
+    const type =
+      inf.role === "post" && objRole.get(inf.key) === "wall"
+        ? "Gable post"
+        : masonry.has(inf.key)
+          ? inf.role === "pier"
+            ? "Masonry pier"
+            : "Top of wall"
+          : inf.role === "plate" && e.Iz > 20
+            ? "Header (wall)"
+            : TYPE[inf.role];
+    return [
+      k + 1,
+      loc({ mark: inf.mark, k: Number(inf.key.slice(inf.key.lastIndexOf("#") + 1)) }),
+      type,
+      e.i + 1,
+      e.j + 1,
+      f2(r.sol.axes[k].L),
+      fmt(e.A, 1),
+      fmt(e.Iz, 1),
+      f0(e.E / 1000),
+      ri && rj ? "i, j" : ri ? "i" : rj ? "j" : "—",
+    ];
+  });
+  const reactRows = md.supports.map((s) => {
+    const byCase = (id: string) => {
+      const i = md.cases.findIndex((c) => c.id === id);
+      return i < 0 ? 0 : r.sol.cases[i].R[s.node][2];
+    };
+    let best = { P: -Infinity, combo: "" };
+    for (const c of r.combos) {
+      const P = Object.entries(c.factors).reduce((a, [t, f]) => a + (f ?? 0) * byCase(t), 0);
+      if (P > best.P) best = { P, combo: c.label };
+    }
+    return [
+      s.node + 1,
+      s.why === "gap" ? <Flag key="s">{supName(s)}</Flag> : supName(s),
+      f0(byCase("D")),
+      f0(byCase("L")),
+      f0(byCase("Lr")),
+      f0(byCase("S")),
+      f0(best.P),
+      best.combo,
+    ];
+  });
   const higher = r.compare.filter((c) => diff(c) > 0.05);
   const within = r.compare.filter((c) => Math.abs(diff(c)) <= 0.05).length;
 
@@ -239,9 +311,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ))}
       <TextRow>
         Beams continuous along their design span with pinned ends; posts and columns pinned; walls as stud piers at ≤ 4
-        ft and at every bearing under a top-plate chain (the header over openings); footings as pinned supports. Loads
-        are each member's own loads (the design with all links removed); the links are replaced by the connections found
-        in the plan geometry.
+        ft and at every bearing under a top-plate chain (the header over openings); footings as pinned supports. A
+        header drawn as its own member in a wall bears on the jamb studs at its elevation, with cripples from the top
+        plates down to it; the wall's own load over the header goes to the jambs. A ridge beam above a wall's top plate
+        bears on a post in the gable-end framing. Loads are each member's own loads (the design with all links removed);
+        the links are replaced by the connections found in the plan geometry.
       </TextRow>
       <TextRow>
         Section properties from the member sizes: wood E from the member design where available, else 1,600,000 psi;
@@ -299,6 +373,20 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       >
         <MomentFigure r={r} />
       </Figure>
+      <Figure
+        n={5}
+        title="Shear force, ASD envelope (kips)"
+        note="Drawn in each beam's vertical plane, positive up; maximum |V| labelled"
+      >
+        <ShearFigure r={r} />
+      </Figure>
+      <Figure
+        n={6}
+        title="Axial compression, ASD envelope (kips)"
+        note="Posts, wall piers (stud groups), jamb studs, cripples and gable posts; line weight by the force; posts and the larger forces labelled"
+      >
+        <AxialFigure r={r} />
+      </Figure>
       <SectionHead title="Member design vs 3D frame" />
       <TextRow>
         Same ASD combinations, no live-load patterning in either. Difference = (frame − design) / design. {within} of{" "}
@@ -345,6 +433,12 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
           f0(f.design),
         ])}
       />
+      <SectionHead title="Support reactions — by node (vertical, up +)" />
+      <Chunked
+        head={["Node", "Support", "D (lb)", "L (lb)", "Lr (lb)", "S (lb)", "Max ASD (lb)", "Combination"]}
+        align={["right", "left", "right", "right", "right", "right", "right", "left"]}
+        rows={reactRows}
+      />
       {added.length ? (
         <>
           <SectionHead title="Supports added by the frame (not on a footing)" />
@@ -368,7 +462,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ) : null}
 
       <Figure
-        n={5}
+        n={7}
         title="Footing reactions, maximum down ASD (kips)"
         note="Arrows: frame support reactions; label: sum over the frame supports on each footing, with joist / truss loads that land on it directly"
       >
@@ -403,7 +497,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
 
       <Figure
-        n={6}
+        n={8}
         title="Members by D/C with the 3D frame forces"
         note={
           <>
@@ -436,6 +530,38 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         Where the frame is higher the load path in the member design (links) differs from the plan geometry: review the
         links and locations of those members before issue.
       </TextRow>
+
+      <SectionHead title="Analysis input — nodes" />
+      <TextRow>
+        Global axes: X, Y in plan, Z up; coordinates in ft. Restraints: UX UY RZ at every node (gravity frame braced by
+        the diaphragms and shear walls); UZ added at supports.
+      </TextRow>
+      <Chunked
+        head={["Node", "X (ft)", "Y (ft)", "Z (ft)", "Restraints", "Support"]}
+        align={["right", "right", "right", "right", "left", "left"]}
+        rows={nodeRows}
+      />
+      <SectionHead title="Analysis input — elements and section properties" />
+      <TextRow>
+        A: area; Iz: major-axis moment of inertia (studs: the stud group over the pier tributary width); E: modulus of
+        elasticity; end releases: My, Mz released (pinned) at the end listed.
+      </TextRow>
+      <Chunked
+        head={[
+          "Element",
+          "Member",
+          "Type",
+          "Node i",
+          "Node j",
+          "L (ft)",
+          "A (in²)",
+          "Iz (in⁴)",
+          "E (ksi)",
+          "Pinned end",
+        ]}
+        align={["right", "left", "left", "right", "right", "right", "right", "right", "right", "center"]}
+        rows={elRows}
+      />
     </Sheet>
   );
 }

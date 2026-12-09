@@ -9,7 +9,8 @@
  * than the bearing (a standing member's base, or a horizontal member's top for flush framing on
  * hangers) and at most MAX_GAP below it (floor framing between stacked walls). A receiver below
  * the bearing wins over flush framing, then the highest; a bearing line is shared between the
- * receivers along it.
+ * receivers along it. A beam end on a wall line but inside the wall's height (a header) bears on the jamb
+ * studs; a ridge beam end above a wall's top plate bears on a post in the gable-end framing.
  *
  * A typical member placed at several locations takes the links of its most heavily loaded
  * location only (it is designed once, for the governing case).
@@ -105,6 +106,8 @@ export interface RawHit {
   link: Omit<LinkedLoad, "id">;
   /** the receiver carries this source's load as its own entered input */
   covered: boolean;
+  /** a beam bearing inside a wall's height (header on the jamb studs) or above its top (ridge on a gable post) */
+  via?: "jamb" | "gable";
 }
 
 export interface LoadPathResult {
@@ -366,10 +369,33 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
     recv.m.id !== src.m.id && recv.top <= b.zMax + 1e-9 && recv.top >= b.z - MAX_GAP;
 
+  // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
+  // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
+  const wallBearing = (b: Bearing, src: Inst) => {
+    if (src.m.kind !== "beam" && src.m.kind !== "steelBeam") return undefined;
+    const ridge = src.m.role === "ridge";
+    return all
+      .filter((r) => r.m.id !== src.m.id && STANDING.has(r.m.kind) && r.m.kind !== "post" && r.m.kind !== "steelColumn")
+      .map((r) => {
+        const via: RawHit["via"] =
+          b.z > r.bottom + 0.5 && r.top > b.zMax ? "jamb" : ridge && b.z > r.top ? "gable" : undefined;
+        const link = via ? pointOn(b, r, design) : undefined;
+        return { r, via, link: link ? { ...link, label: via === "jamb" ? "jamb studs" : "gable post" } : undefined };
+      })
+      .filter((h): h is { r: Inst; via: "jamb" | "gable"; link: Omit<LinkedLoad, "id"> } => !!h.link)
+      .sort((x, y) => y.r.top - x.r.top)[0];
+  };
+
   for (const src of all) {
     for (const b of bearingsOf(src, design)) {
       const at: Vec = [r3(b.b ? (b.a[0] + b.b[0]) / 2 : b.a[0]), r3(b.b ? (b.a[1] + b.b[1]) / 2 : b.a[1]), r3(b.z)];
-      const add = (recv: Inst, link: Omit<LinkedLoad, "id">, weight: number, range?: [number, number]) => {
+      const add = (
+        recv: Inst,
+        link: Omit<LinkedLoad, "id">,
+        weight: number,
+        range?: [number, number],
+        via?: RawHit["via"],
+      ) => {
         raw.push({
           src,
           recv,
@@ -377,6 +403,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           a: b.a,
           b: b.b,
           range,
+          via,
           link: { ...link, sourceId: src.m.id },
           covered: entered(recv.m, src.m),
         });
@@ -417,7 +444,9 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           .map((r) => ({ r, link: pointOn(b, r, design) }))
           .filter((h) => h.link)
           .sort((x, y) => rank(y.r, b) - rank(x.r, b))[0];
+        const wall = hit ? undefined : wallBearing(b, src);
         if (hit) add(hit.r, hit.link!, total(b.r.byType));
+        else if (wall) add(wall.r, wall.link, total(b.r.byType), undefined, wall.via);
         else fail("no beam, wall, post or footing found below");
         continue;
       }

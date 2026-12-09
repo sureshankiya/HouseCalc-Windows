@@ -7,7 +7,8 @@
  *  - posts and steel columns: pinned-pinned members from base to the member they carry;
  *  - bearing / shear / masonry / CFS walls: a pier (pinned stud group) at each station (ends, ≤ 4 ft,
  *    every bearing point) under a top-plate chain (the header over an opening), standing on what is
- *    below (connected node to node);
+ *    below (connected node to node); a header drawn as its own beam in a wall sits on the jamb piers at its
+ *    elevation with cripples from the top plates down to it; a ridge beam above the wall top on a gable post;
  *  - footings: supports (pads: one node, strips: every node landing on them);
  *  - joist, rafter and truss areas: not modelled as members (as ETABS area objects with one-way load
  *    distribution): their bearing reactions load the beams and walls under them;
@@ -83,6 +84,8 @@ interface Obj {
   /** wall base / post base elevation */
   zBase: number;
   stations: number[];
+  /** wall: the pier divisions at ≤ 4 ft (they give way to a jamb or bearing close by) */
+  divs?: Set<number>;
   /** frame element indices along the line (beam / top chain), and wall piers by station */
   els: number[];
   piers: Map<number, number>;
@@ -117,7 +120,6 @@ export interface FrameModel {
   cases: FrameCase[];
   objs: Obj[];
   supports: FrameSupport[];
-  /** loads of joist / truss areas that land straight on a footing (lb by type), by footing id */
   /** loads landing straight on a footing location (key id#k) */
   direct: Map<string, LoadVector>;
   notes: string[];
@@ -191,7 +193,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       });
     } else if (WALL.has(m.kind) && len > SNAP) {
       const n = Math.max(1, Math.ceil(len / PIER_MAX));
-      const st = Array.from({ length: n + 1 }, (_, k) => (len * k) / n);
+      const divs = Array.from({ length: n - 1 }, (_, k) => (len * (k + 1)) / n);
+      const st = [0, len, ...divs];
       if (m.kind === "wall") for (const o of m.openings) st.push(o.x1, o.x2);
       objs.set(keyOf(i), {
         key: keyOf(i),
@@ -202,6 +205,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         L: len,
         zBase: i.bottom,
         stations: st,
+        divs: new Set(divs),
         els: [],
         piers: new Map(),
       });
@@ -296,13 +300,33 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   // walls top-down: their stations are final once the members above have landed on them
   const walls = [...objs.values()].filter((o) => o.role === "wall").sort((x, y) => y.inst.top - x.inst.top);
   for (const o of walls) {
-    o.stations = tidy(o.stations, o.L);
+    // a pier division within 6 in. of a jamb or bearing makes a stub of top plate (a short span next to a long
+    // one lifts off its end pier): that station takes its place
+    const fixed = o.stations.filter((x) => !o.divs?.has(x));
+    o.stations = tidy(
+      o.stations.filter((x) => !o.divs?.has(x) || fixed.every((y) => Math.abs(y - x) > 0.5)),
+      o.L,
+    );
     const cover = (bySrc.get(o.key) ?? []).filter((h) => h.range);
     for (const s of o.stations) {
       const h = cover.find((c) => s >= c.range![0] - SNAP && s <= c.range![1] + SNAP) ?? under(o, s);
       seatOf(o, s, true, h, `${o.inst.m.mark} base at ${r2(s)} ft`);
     }
   }
+  // a header drawn as its own beam inside a wall (both ends on the jamb studs): the wall's stations over it
+  // become cripples from the top plate down to the header
+  const headers = new Map<string, { beam: Obj; lo: number; hi: number }[]>();
+  for (const o of objs.values()) {
+    if (o.role !== "beam") continue;
+    const js = seats.filter((t) => t.obj === o && t.hit?.via === "jamb" && t.recvX !== undefined);
+    const w = js[0] && objs.get(keyOf(js[0].hit!.recv));
+    if (js.length < 2 || !w || js.some((t) => keyOf(t.hit!.recv) !== w.key)) continue;
+    const xs = js.map((t) => t.recvX!);
+    const h = { beam: o, lo: Math.min(...xs), hi: Math.max(...xs) };
+    headers.set(w.key, [...(headers.get(w.key) ?? []), h]);
+    for (const x of w.stations) if (x > h.lo + SNAP && x < h.hi - SNAP) o.stations.push(recvX(o, pointAt(w, x)));
+  }
+  const headerAt = (w: Obj, x: number) => headers.get(w.key)?.find((h) => x > h.lo + SNAP && x < h.hi - SNAP);
   for (const o of objs.values()) if (o.role !== "wall") o.stations = tidy(o.stations, o.L);
 
   // ---------------- nodes (union-find: a bearing node is the receiver's node) ----------------
@@ -333,6 +357,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     on?: string;
   }[] = [];
   const direct = new Map<string, LoadVector>();
+  /** wall pier (key|station) → nodes of header ends on it; ridge ends on gable posts down to the wall top */
+  const jambs = new Map<string, string[]>();
+  const gables: { wall: Obj; top: string; bottom: string }[] = [];
   const srcNode = (st: Seat) =>
     st.obj.role === "post" ? node(st.obj, 0) : node(st.obj, nearest(st.obj.stations, st.s), st.bottom);
   for (const st of seats) {
@@ -372,7 +399,16 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     }
     const r = objs.get(keyOf(h.recv));
     if (!r) continue;
-    const rk = r.role === "post" ? node(r, r.L) : node(r, nearest(r.stations, st.recvX ?? 0));
+    const rx = nearest(r.stations, st.recvX ?? 0);
+    const rk = r.role === "post" ? node(r, r.L) : node(r, rx);
+    if (h.via && r.role === "wall") {
+      // the beam keeps its elevation, on the wall line: on the jamb studs (pier split) or on a gable post
+      const w = pointAt(r, rx);
+      coord.set(find(k), [w[0], w[1], coord.get(find(k))![2]]);
+      if (h.via === "jamb") jambs.set(`${r.key}|${rx}`, [...(jambs.get(`${r.key}|${rx}`) ?? []), k]);
+      else gables.push({ wall: r, top: k, bottom: rk });
+      continue;
+    }
     parent.set(find(k), find(rk));
   }
   // beam interior nodes on the line between its resolved ends (bottom-up, so a girder is placed first)
@@ -470,19 +506,44 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       const open = m.kind === "wall" ? m.openings : [];
       const inOpening = (s: number) => open.some((q) => s > q.x1 + SNAP && s < q.x2 - SNAP);
       st.forEach((s, k) => {
+        const hd = headerAt(o, s);
+        if (hd) {
+          // cripple: top plate to the header below
+          const e = push(
+            o,
+            idx(node(o, s)),
+            idx(node(hd.beam, nearest(hd.beam.stations, recvX(hd.beam, pointAt(o, s))))),
+            { ...(stud ? rect(E_STUD, stud.b, stud.d) : rect(E_MASONRY, tWall, 12)), relI: BENDING, relJ: BENDING },
+            "pier",
+            s,
+          );
+          if (e >= 0) o.piers.set(s, e);
+          return;
+        }
         if (inOpening(s)) return;
         const trib = ((st[Math.min(st.length - 1, k + 1)] - st[Math.max(0, k - 1)]) / 2) * 12; // in
         const sec = stud
           ? { ...rect(E_STUD, stud.b, stud.d), A: (stud.b * stud.d * Math.max(trib, studs!.spacing)) / studs!.spacing }
           : { ...rect(E_MASONRY, tWall, Math.max(trib, 12)) };
-        const e = push(o, idx(node(o, s)), idx(node(o, s, true)), { ...sec, relI: BENDING, relJ: BENDING }, "pier", s);
-        if (e >= 0) o.piers.set(s, e);
+        // top → header bearings on the jamb studs (highest first) → base
+        const chain = [
+          node(o, s),
+          ...(jambs.get(`${o.key}|${s}`) ?? []).sort((x, y) => coord.get(find(y))![2] - coord.get(find(x))![2]),
+          node(o, s, true),
+        ];
+        for (let c = 0; c + 1 < chain.length; c++) {
+          const e = push(o, idx(chain[c]), idx(chain[c + 1]), { ...sec, relI: BENDING, relJ: BENDING }, "pier", s);
+          if (e >= 0 && c === chain.length - 2) o.piers.set(s, e);
+        }
       });
       const plates = m.kind === "wall" ? m.topPlates : 2;
       const pd = stud?.d ?? 5.5;
       for (let k = 0; k + 1 < st.length; k++) {
         const mid = (st[k] + st[k + 1]) / 2;
-        const q = open.find((x) => mid > x.x1 && mid < x.x2);
+        // a separate header member below carries the opening: the top plates span between cripples
+        const q = headers.get(o.key)?.some((h) => mid > h.lo && mid < h.hi)
+          ? undefined
+          : open.find((x) => mid > x.x1 && mid < x.x2);
         const h = q ? (dressed(q.header ?? "4x8") ?? { b: 3.5, d: 7.25 }) : undefined;
         const sec = h
           ? rect(E_WOOD, h.b, h.d)
@@ -492,6 +553,10 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       release(o);
     }
   }
+
+  // gable posts: ridge beam end down to the wall top
+  for (const g of gables)
+    push(g.wall, idx(g.top), idx(g.bottom), { ...rect(E_WOOD, 3.5, 3.5), relI: BENDING, relJ: BENDING }, "post", 0);
 
   // supports
   const out: FrameSupport[] = [];
@@ -577,9 +642,23 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       for (const t of GRAVITY) nodal(o, t, r?.byType[t] ?? 0);
     } else
       for (const r of reactionsOf(own, m.id))
-        for (const t of GRAVITY)
-          if (r.perFoot) onChain(o, t, { x1: 0, x2: o.L, w1: r.perFoot[t], w2: r.perFoot[t] });
-          else onChain(o, t, { x: r.x, P: r.byType[t] });
+        for (const t of GRAVITY) {
+          if (!r.perFoot) {
+            onChain(o, t, { x: r.x, P: r.byType[t] });
+            continue;
+          }
+          // the wall's own load (self weight, entered loads) over a separate header goes to its jambs:
+          // the wall above a window is mostly the opening, and the header carries what lands on the top plates
+          const w = r.perFoot[t];
+          let x0 = 0;
+          for (const h of [...(headers.get(o.key) ?? [])].sort((x, y) => x.lo - y.lo)) {
+            if (h.lo > x0) onChain(o, t, { x1: x0, x2: h.lo, w1: w, w2: w });
+            onChain(o, t, { x: h.lo, P: (w * (h.hi - h.lo)) / 2 });
+            onChain(o, t, { x: h.hi, P: (w * (h.hi - h.lo)) / 2 });
+            x0 = Math.max(x0, h.hi);
+          }
+          if (o.L > x0) onChain(o, t, { x1: x0, x2: o.L, w1: w, w2: w });
+        }
   }
   // joist / rafter / truss areas and anything else not in the frame: their reactions load what they bear on
   let lost = 0;
