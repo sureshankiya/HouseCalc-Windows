@@ -36,6 +36,7 @@ import {
   TR,
   VerdictLine,
   eq,
+  Status,
 } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, footers, rich, titleFields, type SheetMeta } from "./common";
 import {
@@ -403,7 +404,9 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
           ],
           [
             "Governing check",
-            `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"} (${r.governing.combo})`,
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} /> ({r.governing.combo})
+            </span>,
           ],
           ["Base load to foundation", `${f0(r.reactions[0].maxDown)} lb/ft max (${r.reactions[0].maxDownCombo})`],
           [
@@ -535,7 +538,9 @@ export function PostSheet({ m, r, index, total, received, connections }: SheetPr
           ["Material", r.mat.speciesLabel],
           [
             "Governing check",
-            `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"} (${r.governing.combo})`,
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} /> ({r.governing.combo})
+            </span>,
           ],
           [
             "Base reaction (max down / min net)",
@@ -1011,7 +1016,12 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
       <FinalSummary
         rows={[
           ["Footing", <b key="s">{`${r.mark}: ${r.callout}`}</b>],
-          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"}`],
+          [
+            "Governing check",
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} />
+            </span>,
+          ],
           ["Soil", `${f0(f.qa)} psf — ${f.qaSource}`],
           ["Field verification", verifyText(r)],
         ]}
@@ -1674,7 +1684,12 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               ? "Sole plate to floor framing: see the sole-plate shear transfer (ST)"
               : `${s.sill.type === "cast-in" ? `${fmtInFraction(s.sill.d)} in. dia. anchor bolts, ${f0(s.sill.embed)} in. embedment` : (s.sill.label ?? "post-installed")} @ ${f0(s.sill.spacing)} in. o.c.`,
           ],
-          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"}`],
+          [
+            "Governing check",
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} />
+            </span>,
+          ],
           ["Field verification", verifyText(r)],
         ]}
       />

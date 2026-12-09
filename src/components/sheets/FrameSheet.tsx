@@ -21,7 +21,7 @@ import {
   RatioLegend,
   ReactionFigure,
 } from "./FrameFigures";
-import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, TextRow, TR } from "../report/primitives";
+import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, Status, TextRow, TR } from "../report/primitives";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
 
 const CHUNK = 28;
@@ -122,7 +122,15 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       f0(direct),
       f0(R),
       f0(R - applied),
-      Math.abs(R - applied) <= 1e-6 * Math.max(1, applied) ? "OK" : <Flag key="x">CHECK</Flag>,
+      Math.abs(R - applied) <= 1e-6 * Math.max(1, applied) ? (
+        <Status key="x" pass>
+          OK
+        </Status>
+      ) : (
+        <Status key="x" pass={false}>
+          CHECK
+        </Status>
+      ),
     ];
   });
 
@@ -213,7 +221,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={1}
           title="3D physical model (isometric)"
-          note="Sawn lumber tan, LVL / glulam orange, steel blue, concrete grey, walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
+          note="Members as placed on plan, shaded by material (lumber light, engineered wood and steel darker, concrete and masonry grey); walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
         >
           <PhysicalFigure model={model3d} />
         </Figure>
@@ -221,7 +229,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={2}
         title="3D analytical model (isometric)"
-        note="Beams blue, posts and columns red, wall top plates / headers grey, stud piers green, joist / rafter / truss areas dashed purple with their span direction; ▲ black: footing support, orange: support added by the frame"
+        note="Beams and posts heavy, wall top plates / headers and stud piers light, joist / rafter / truss areas dashed with their span direction; ▲ black: footing support, orange: support added by the frame (warning)"
       >
         <AnalyticalFigure r={r} p={p} />
       </Figure>
@@ -279,7 +287,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={3}
           title={`Deflected shape — ${dc.combo.label}`}
-          note={`Beams and posts in red, undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
+          note={`Deflected beams and posts, undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
         >
           <DeflectedFigure r={r} combo={dc.combo} scale={dscale} />
         </Figure>
@@ -287,7 +295,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={4}
         title="Bending moment, ASD envelope (kip-ft)"
-        note="Drawn in each beam's vertical plane: sagging (+) blue below the beam, hogging (−) red above; maximum labelled"
+        note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labelled"
       >
         <MomentFigure r={r} />
       </Figure>
@@ -362,7 +370,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={5}
         title="Footing reactions, maximum down ASD (kips)"
-        note="Red: frame support reactions; label: sum over the frame supports on each footing, with joist / truss loads that land on it directly"
+        note="Arrows: frame support reactions; label: sum over the frame supports on each footing, with joist / truss loads that land on it directly"
       >
         <ReactionFigure r={r} />
       </Figure>
@@ -382,7 +390,15 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
           f2(f.dcDesign),
           `${f2(f.factor)} (${loc(f.worst)} ${f.worst.quantity})`,
           f2(f.dc),
-          f.dc > 1 ? <Flag key="f">RE-CHECK</Flag> : "OK",
+          f.dc > 1 ? (
+            <Status key="f" pass={false}>
+              RE-CHECK
+            </Status>
+          ) : (
+            <Status key="f" pass>
+              OK
+            </Status>
+          ),
         ])}
       />
 
@@ -391,7 +407,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         title="Members by D/C with the 3D frame forces"
         note={
           <>
-            Beams and posts coloured by their governing D/C (design check scaled to the frame forces): <RatioLegend />
+            Beams and posts in the status colour of their governing D/C (design check scaled to the frame forces):{" "}
+            <RatioLegend />
           </>
         }
       >
@@ -401,7 +418,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <TR desc="Members checked with frame forces" expr={`${finals.length}`} />
       <TR
         desc="Members over capacity with frame forces"
-        expr={fails.length ? <Flag>{fails.map((f) => `${f.mark} (D/C ${f2(f.dc)})`).join(", ")}</Flag> : <B>None</B>}
+        expr={
+          fails.length ? (
+            <Status pass={false}>{fails.map((f) => `${f.mark} (D/C ${f2(f.dc)})`).join(", ")}</Status>
+          ) : (
+            <B>None</B>
+          )
+        }
         pass={!fails.length}
       />
       <TR

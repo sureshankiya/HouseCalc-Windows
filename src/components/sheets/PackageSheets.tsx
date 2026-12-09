@@ -23,6 +23,7 @@ import {
   SectionHead,
   Sheet,
   SheetTitle,
+  Status,
   TextRow,
   TR,
   eq,
@@ -206,9 +207,7 @@ export function SummarySheet({
       spansText(r),
       f3(r.governing.ratio),
       String(e.sheetNo),
-      <b key="p" className="italic">
-        {r.pass ? "PASS" : "FAIL"}
-      </b>,
+      <Status key="p" pass={r.pass} />,
     ]);
   }
   return (
@@ -231,7 +230,11 @@ export function SummarySheet({
       <SectionHead title="Package checks" />
       {/* final issue prints the passing checks only; open items are in the app's Validation panel */}
       {(final ? checks.filter((c) => c.ok) : checks).map((c, k) => (
-        <TR key={k} desc={c.ok ? "OK" : "ATTENTION"} expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>} />
+        <TR
+          key={k}
+          desc={c.ok ? <Status pass>OK</Status> : <Flag>ATTENTION</Flag>}
+          expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>}
+        />
       ))}
     </Sheet>
   );
@@ -674,7 +677,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
 }
 
 const byMark = <T extends { mark: string }>(a: T, b: T) => a.mark.localeCompare(b.mark, undefined, { numeric: true });
-const pf = (r: { pass: boolean }) => (r.pass ? "PASS" : "FAIL");
+const pf = (r: { pass: boolean }) => <Status pass={r.pass} />;
 
 export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const ft = footers(m);
@@ -1136,7 +1139,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
                 x.model,
                 `${f0(x.spacing)}" o.c.`,
                 `${f0(x.F)} / ${f0(x.capacity)}`,
-                x.F <= x.capacity ? "OK" : "FAIL",
+                <Status key="s" pass={x.F <= x.capacity}>
+                  {x.F <= x.capacity ? "OK" : "FAIL"}
+                </Status>,
               ]),
             ),
           ]}

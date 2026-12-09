@@ -2,12 +2,24 @@
  * Tedds-style report primitives, copied from the JoistCalc / StudCalc /
  * TrussCalc report layout: repeating title block, description / expression
  * rows with bold-italic PASS / FAIL, section heads, verdict lines, summary and
- * data tables. Black on white; red #c00000 only for overrides and VERIFY data.
+ * data tables. Black on white; status in colour only: PASS / OK green, FAIL red,
+ * warnings (overrides, VERIFY data, open items) orange.
  */
 
 import React, { createContext, useContext } from "react";
 
-export const RED: React.CSSProperties = { color: "#c00000" };
+/** status colours: PASS / OK green, FAIL red, warnings orange */
+export const STATUS = { pass: "#1a7f37", fail: "#c62828", warn: "#d97706" } as const;
+export const RED: React.CSSProperties = { color: STATUS.warn };
+
+/** bold-italic PASS / FAIL (or the given text) in the status colour */
+export function Status({ pass, children }: { pass: boolean; children?: React.ReactNode }) {
+  return (
+    <b className="italic" style={{ color: pass ? STATUS.pass : STATUS.fail }}>
+      {children ?? (pass ? "PASS" : "FAIL")}
+    </b>
+  );
+}
 
 /**
  * Issue status of the printed package. "final" (default) prints the sheets as issued
@@ -179,8 +191,11 @@ export function TR({ desc, expr, pass }: { desc?: React.ReactNode; expr: React.R
       <td className="w-[55%] px-3 py-[3px] text-[10pt] leading-snug">{desc}</td>
       <td className="px-3 py-[3px] text-[10pt] leading-snug">
         <span>{expr}</span>
-        {pass === true && <span className="ml-3 font-bold italic">PASS</span>}
-        {pass === false && <span className="ml-3 font-bold italic">FAIL</span>}
+        {pass != null && (
+          <span className="ml-3">
+            <Status pass={pass} />
+          </span>
+        )}
       </td>
     </tr>
   );
@@ -211,7 +226,7 @@ export function VerdictLine({ pass, message }: { pass: boolean; message: string 
   return (
     <tr className="avoid-break">
       <td colSpan={2} className="px-3 py-1 text-right text-[10pt] font-bold italic">
-        {pass ? "PASS" : "FAIL"} — {message}
+        <Status pass={pass} /> — {message}
       </td>
     </tr>
   );
@@ -282,7 +297,9 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
                 <td className="border border-black px-2 py-1">{demand}</td>
                 <td className="border border-black px-2 py-1">{cap}</td>
                 <td className="border border-black px-2 py-1">{dc}</td>
-                <td className="border border-black px-2 py-1 font-bold italic">{pass ? "PASS" : "FAIL"}</td>
+                <td className="border border-black px-2 py-1">
+                  <Status pass={pass} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -376,7 +393,9 @@ export function ResultBlock({ pass, lines }: { pass: boolean; lines: React.React
       <SectionHead title="Result" />
       <tr className="avoid-break">
         <td colSpan={2} className="px-3 py-3 text-center text-[11pt] font-bold uppercase tracking-wide">
-          {pass ? "Member adequate — all checks pass" : "Member inadequate — redesign required"}
+          <span style={{ color: pass ? STATUS.pass : STATUS.fail }}>
+            {pass ? "Member adequate — all checks pass" : "Member inadequate — redesign required"}
+          </span>
           {lines.map((l, i) => (
             <div key={i} className="mt-1 text-[9.5pt] font-normal normal-case tracking-normal">
               {l}

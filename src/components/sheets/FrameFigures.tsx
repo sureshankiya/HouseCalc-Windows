@@ -1,5 +1,5 @@
 /**
- * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in colour
+ * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in minimal colour (greys, one accent for results, status colours for D/C)
  * (prints and exports like the rest of the sheet, no WebGL): physical model, analytical model, deflected
  * shape, bending moment diagram and footing reactions. Faces are drawn far to near (painter's order),
  * so walls and members in front hide what is behind them.
@@ -11,6 +11,7 @@ import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads"
 import type { Project } from "@/engine/project";
 import type { FrameResult } from "@/lib/frameModel";
 import type { Model3D, Stick } from "@/lib/model3d";
+import { STATUS } from "../report/primitives";
 
 type P3 = [number, number, number];
 interface Prim {
@@ -43,30 +44,31 @@ const unit = (a: P3): P3 => {
 const cross = (a: P3, b: P3): P3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const k1 = (v: number) => `${(Math.round(v / 100) / 10).toFixed(1)}`;
 
-/** colours: materials, analytical roles, results */
+/** minimal colour: model in greys, results in the one accent, status colours for D/C and added supports */
+const ACCENT = "#1f4e79";
 export const COL = {
-  wood: "#d8b07a",
-  engineered: "#e39b4f",
-  steel: "#4f7cac",
-  concrete: "#c4c4c4",
-  masonry: "#b39a7f",
-  wall: "#f4ecdc",
-  wallEdge: "#8a6d45",
-  framing: "#b08850",
-  beam: "#1f4fbf",
-  post: "#c0392b",
-  plate: "#7f8c8d",
-  pier: "#27ae60",
-  area: "#8e44ad",
-  added: "#e67e22",
-  light: "#c8c8c8",
-  deformed: "#d62728",
-  sag: "#1f77b4",
-  hog: "#d62728",
-  react: "#d62728",
+  wood: "#dcdcdc",
+  engineered: "#c4c4c4",
+  steel: "#9a9a9a",
+  concrete: "#d0d0d0",
+  masonry: "#bcbcbc",
+  wall: "#f3f3f3",
+  wallEdge: "#7a7a7a",
+  framing: "#a0a0a0",
+  beam: "#1a1a1a",
+  post: "#1a1a1a",
+  plate: "#8c8c8c",
+  pier: "#b4b4b4",
+  area: "#9e9e9e",
+  added: STATUS.warn,
+  light: "#cfcfcf",
+  deformed: ACCENT,
+  sag: ACCENT,
+  hog: ACCENT,
+  react: ACCENT,
 };
-/** D/C colour bands: < 0.5, < 0.9, <= 1.0, > 1.0 */
-export const dcColor = (r: number) => (r > 1 ? "#d7191c" : r > 0.9 ? "#f39c12" : r >= 0.5 ? "#1a9641" : "#2b83ba");
+/** D/C in the status colours: OK green, 0.90 – 1.00 orange, over capacity red */
+export const dcColor = (r: number) => (r > 1 ? STATUS.fail : r > 0.9 ? STATUS.warn : STATUS.pass);
 
 const W = 720;
 const FONT = 7;
@@ -113,7 +115,40 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
         };
         return p.close ? <polygon key={i} points={d} style={style} /> : <polyline key={i} points={d} style={style} />;
       })}
+      <Triad x={pad + 4} y={H - pad - 4} />
     </svg>
+  );
+}
+
+/** global axes X, Y, Z at the lower left, as analysis programs draw them */
+function Triad({ x, y }: { x: number; y: number }) {
+  const L = 16;
+  const ax: [string, P3][] = [
+    ["X", [1, 0, 0]],
+    ["Y", [0, 1, 0]],
+    ["Z", [0, 0, 1]],
+  ];
+  return (
+    <g fontFamily="Arial" fontSize={FONT}>
+      {ax.map(([n, v]) => {
+        const [px, py] = proj(v);
+        const k = L / Math.hypot(px, py);
+        const ex = x + px * k;
+        const ey = y + py * k;
+        return (
+          <g key={n}>
+            <line x1={x} y1={y} x2={ex} y2={ey} stroke="#1a1a1a" strokeWidth={0.7} />
+            <text
+              x={ex + (px * 6) / Math.hypot(px, py)}
+              y={ey + (py * 6) / Math.hypot(px, py) + 2.5}
+              textAnchor="middle"
+            >
+              {n}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
 
@@ -448,10 +483,9 @@ export function RatioFigure({ r, dc }: { r: FrameResult; dc: Map<string, number>
 /** the D/C colour bands, for the figure note */
 export function RatioLegend() {
   const bands: [string, number][] = [
-    ["< 0.50", 0.3],
-    ["0.50 – 0.90", 0.7],
-    ["0.90 – 1.00", 0.95],
-    ["> 1.00", 1.2],
+    ["≤ 0.90 OK", 0.5],
+    ["0.90 – 1.00 near capacity", 0.95],
+    ["> 1.00 over capacity", 1.2],
   ];
   return (
     <span className="inline-flex gap-3">
