@@ -9,6 +9,16 @@ import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
 import { analyseFrame, type FrameResult, type MemberCompare } from "@/lib/frameModel";
+import { buildModel3D } from "@/lib/model3d";
+import {
+  AnalyticalFigure,
+  DeflectedFigure,
+  deflCombo,
+  Figure,
+  MomentFigure,
+  PhysicalFigure,
+  ReactionFigure,
+} from "./FrameFigures";
 import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, TextRow, TR } from "../report/primitives";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
 
@@ -72,6 +82,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
     );
 
   const md = r.model;
+  const model3d = buildModel3D(p, design);
+  const dc = deflCombo(r);
+  const size = Math.max(...md.nodes.map((n) => n.x), 1) - Math.min(...md.nodes.map((n) => n.x));
+  // the largest displacement drawn at about 4% of the building plan size
+  const dscale = dc && Math.abs(dc.max) > 1e-6 ? Math.max(1, Math.round((0.04 * size * 12) / Math.abs(dc.max))) : 1;
   const count = (role: string) => md.info.filter((i) => i.role === role).length;
   const objs = (role: string) => md.objs.filter((o) => o.role === role && o.els.some((e) => e >= 0));
   const translational = r.sol.auto.filter((a) => a.dof < 3);
@@ -191,6 +206,23 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         pass={translational.length ? false : true}
       />
 
+      <SectionHead title="3D model" />
+      {model3d ? (
+        <Figure
+          n={1}
+          title="3D physical model (isometric)"
+          note="Walls, beams, posts, steel and footings as placed on plan; framing members as lines; grids at the lowest level"
+        >
+          <PhysicalFigure model={model3d} />
+        </Figure>
+      ) : null}
+      <Figure
+        n={2}
+        title="3D analytical model (isometric)"
+        note="Frame members heavy, wall top plates and stud piers light, joist / rafter / truss areas dashed with their span direction; ▲ filled: footing support, open: support added by the frame"
+      >
+        <AnalyticalFigure r={r} p={p} />
+      </Figure>
       <SectionHead title="Design assumptions" />
       {md.notes.map((n) => (
         <TextRow key={n}>{n}</TextRow>
@@ -241,6 +273,22 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         </>
       ) : null}
 
+      {dc ? (
+        <Figure
+          n={3}
+          title={`Deflected shape — ${dc.combo.label}`}
+          note={`Beams and posts; undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
+        >
+          <DeflectedFigure r={r} combo={dc.combo} scale={dscale} />
+        </Figure>
+      ) : null}
+      <Figure
+        n={4}
+        title="Bending moment, ASD envelope (kip-ft)"
+        note="Drawn in each beam's vertical plane, sagging below the beam; maximum labelled"
+      >
+        <MomentFigure r={r} />
+      </Figure>
       <SectionHead title="Member design vs 3D frame" />
       <TextRow>
         Same ASD combinations, no live-load patterning in either. Difference = (frame − design) / design. {within} of{" "}
@@ -309,6 +357,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         </>
       ) : null}
 
+      <Figure
+        n={5}
+        title="Footing reactions, maximum down ASD (kips)"
+        note="Sum over the frame supports on each footing, with joist / truss loads that land on it directly"
+      >
+        <ReactionFigure r={r} />
+      </Figure>
       <SectionHead title="Final result — members with the 3D frame forces" />
       <TextRow>
         Each member's governing check from its design, with its demand scaled by the frame / design ratio of the force
