@@ -92,7 +92,8 @@ const crawl = () => {
   p.cycleId = "IBC2024";
   const s = p.structures[0];
   const lv = s.levels[0];
-  for (const k of ["sillAnchor", "lintel", "crawlSpace"] as const) p.members.push(newMemberSpec(p, k, s.id, lv.id));
+  for (const k of ["sillAnchor", "lintel", "crawlSpace", "beamBearing"] as const)
+    p.members.push(newMemberSpec(p, k, s.id, lv.id));
   const pad = newMemberSpec(p, "pad", s.id, lv.id);
   if (pad.kind === "footing") pad.pier = { height: 24, bearing: { b: 5.5, l: 3.5, Fcperp: 565 } };
   p.members.push(pad);

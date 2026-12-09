@@ -40,6 +40,7 @@ import {
   type GuardPostSpec,
   type SillAnchorSpec,
   type LintelSpec,
+  type BeamBearingSpec,
   type CrawlSpaceSpec,
   type CfsWallSpec,
 } from "@/engine/project";
@@ -1060,6 +1061,9 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "crawlSpace":
       body = <CrawlSpaceEditor p={p} m={m} upd={upd as Upd<CrawlSpaceSpec>} />;
+      break;
+    case "beamBearing":
+      body = <BeamBearingEditor p={p} m={m} upd={upd as Upd<BeamBearingSpec>} />;
       break;
   }
   return (
@@ -3276,6 +3280,200 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
         <VectorFields label="P (lb)" v={m.P} onChange={(v) => upd({ P: v })} />
         <VectorFields label="M (lb-ft)" v={m.M} onChange={(v) => upd({ M: v })} />
         <VectorFields label="V (lb)" v={m.V} onChange={(v) => upd({ V: v })} />
+      </Collapsible>
+    </>
+  );
+}
+
+function BeamBearingEditor({ p, m, upd }: { p: Project; m: BeamBearingSpec; upd: Upd<BeamBearingSpec> }) {
+  const beams = p.members.filter((x) => x.kind === "steelBeam");
+  const src = beams.find((b) => b.id === m.sourceId);
+  const a = m.anchors;
+  const setA = (x: Partial<NonNullable<BeamBearingSpec["anchors"]>>) => a && upd({ anchors: { ...a, ...x } });
+  const setPlate = (x: Partial<BeamBearingSpec["plate"]>) => upd({ plate: { ...m.plate, ...x } });
+  const setWall = (x: Partial<BeamBearingSpec["wall"]>) => upd({ wall: { ...m.wall, ...x } });
+  return (
+    <>
+      <Section title="Steel beam bearing plate on wall">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Steel beam (reaction)">
+            <Select
+              value={m.sourceId ?? ""}
+              options={[
+                { value: "", label: "None — entered reaction only" },
+                ...beams.map((b) => ({ value: b.id, label: b.mark })),
+              ]}
+              onChange={(v) => upd({ sourceId: v || undefined, support: 0 })}
+            />
+          </Field>
+          {src ? (
+            <Field label="Beam support">
+              <Select
+                value={String(m.support)}
+                options={supportLabels(src).map((l, k) => ({ value: String(k), label: l }))}
+                onChange={(v) => upd({ support: Number(v) })}
+              />
+            </Field>
+          ) : (
+            <Field label="Beam section">
+              <Select
+                value={m.beam}
+                options={[...W_SHAPES, ...C_SHAPES].map((s) => s.name)}
+                onChange={(v) => upd({ beam: v, beamGrade: v.startsWith("C") ? "A36" : "A992" })}
+              />
+            </Field>
+          )}
+          <Field label="Method">
+            <Select value={m.method} options={METHODS} onChange={(v) => upd({ method: v })} />
+          </Field>
+        </Grid>
+        <Grid cols={4}>
+          <Field label="N along beam (in)">
+            <NumberInput value={m.plate.N} min={3} onChange={(v) => setPlate({ N: v ?? m.plate.N })} />
+          </Field>
+          <Field label="B along wall (in)">
+            <NumberInput value={m.plate.B} min={3} onChange={(v) => setPlate({ B: v ?? m.plate.B })} />
+          </Field>
+          <Field label="t_p (in)">
+            <NumberInput value={m.plate.tp} min={0.25} onChange={(v) => setPlate({ tp: v ?? m.plate.tp })} />
+          </Field>
+          <Field label="Fillet weld (in)">
+            <NumberInput
+              value={m.weld.w}
+              min={0.125}
+              onChange={(v) => upd({ weld: { ...m.weld, w: v ?? m.weld.w } })}
+            />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Wall">
+        <Grid cols={4}>
+          <Field label="Material">
+            <Select
+              value={m.wall.material}
+              options={[
+                { value: "concrete", label: "Concrete" },
+                { value: "cmu", label: "CMU (grouted)" },
+              ]}
+              onChange={(v) => setWall({ material: v })}
+            />
+          </Field>
+          <Field label="Thickness (in)">
+            <NumberInput value={m.wall.t} min={4} onChange={(v) => setWall({ t: v ?? m.wall.t })} />
+          </Field>
+          {m.wall.material === "cmu" ? (
+            <Field label="f'm (psi)">
+              <NumberInput value={m.wall.fm} min={1000} onChange={(v) => setWall({ fm: v ?? m.wall.fm })} />
+            </Field>
+          ) : (
+            <p className="text-xs">f&apos;c = {p.criteria.concrete.fc} psi (project criteria)</p>
+          )}
+          <Field label="Plate edge to wall end (in)">
+            <NumberInput value={m.wall.endDist} allowEmpty min={0} onChange={(v) => setWall({ endDist: v })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Anchors">
+        <Check
+          checked={!!a}
+          onChange={(v) =>
+            upd({
+              anchors: v
+                ? {
+                    d: 0.625,
+                    steel: 0,
+                    nx: 1,
+                    ny: 2,
+                    sx: 0,
+                    sy: Math.max(3, m.plate.B - 3),
+                    hef: 6,
+                    type: "headed",
+                    Abrg: 0.7,
+                    eh: 3,
+                    ha: 48,
+                    cracked: true,
+                    condition: "B",
+                  }
+                : undefined,
+            })
+          }
+          label="Anchors through the plate"
+        />
+        {a ? (
+          <>
+            <Grid cols={4}>
+              <Field label="Diameter (in)">
+                <Select
+                  value={String(a.d)}
+                  options={["0.5", "0.625", "0.75", "0.875", "1"]}
+                  onChange={(v) => setA({ d: Number(v) })}
+                />
+              </Field>
+              <Field label="Steel">
+                <Select
+                  value={String(a.steel)}
+                  options={ANCHOR_STEELS.map((x, i) => ({ value: String(i), label: x.label }))}
+                  onChange={(v) => setA({ steel: Number(v) })}
+                />
+              </Field>
+              <Field label="Across × along wall">
+                <Select
+                  value={`${a.nx}x${a.ny}`}
+                  options={["1x2", "2x1", "2x2", "1x3", "2x3"]}
+                  onChange={(v) => setA({ nx: Number(v.split("x")[0]), ny: Number(v.split("x")[1]) })}
+                />
+              </Field>
+              <Field label="Type">
+                <Select
+                  value={a.type}
+                  options={[
+                    { value: "headed", label: "Headed / nut" },
+                    { value: "hooked", label: "Hooked (J)" },
+                  ]}
+                  onChange={(v) => setA({ type: v })}
+                />
+              </Field>
+            </Grid>
+            <Grid cols={4}>
+              <Field label="s across (in)">
+                <NumberInput value={a.sx} min={0} onChange={(v) => setA({ sx: v ?? a.sx })} />
+              </Field>
+              <Field label="s along (in)">
+                <NumberInput value={a.sy} min={0} onChange={(v) => setA({ sy: v ?? a.sy })} />
+              </Field>
+              <Field label="h_ef (in)">
+                <NumberInput value={a.hef} min={3} onChange={(v) => setA({ hef: v ?? a.hef })} />
+              </Field>
+              {a.type === "headed" ? (
+                <Field label="A_brg (in²)">
+                  <NumberInput value={a.Abrg} min={0.1} onChange={(v) => setA({ Abrg: v ?? a.Abrg })} />
+                </Field>
+              ) : (
+                <Field label="Hook e_h (in)">
+                  <NumberInput value={a.eh} min={1} onChange={(v) => setA({ eh: v ?? a.eh })} />
+                </Field>
+              )}
+            </Grid>
+            <Grid cols={3}>
+              <Field label="Condition">
+                <Select
+                  value={a.condition}
+                  options={[
+                    { value: "B", label: "B — no supplementary reinf. (φ 0.70)" },
+                    { value: "A", label: "A — supplementary reinf. (φ 0.75)" },
+                  ]}
+                  onChange={(v) => setA({ condition: v })}
+                />
+              </Field>
+              <Check checked={a.cracked} onChange={(v) => setA({ cracked: v })} label="Cracked concrete" />
+            </Grid>
+          </>
+        ) : null}
+      </Section>
+      <Collapsible title="Additional unfactored forces (by load type)">
+        <VectorFields label="R down (lb, − uplift)" v={m.R} onChange={(v) => upd({ R: v })} />
+        <VectorFields label="H along beam (lb)" v={m.H} onChange={(v) => upd({ H: v })} />
       </Collapsible>
     </>
   );

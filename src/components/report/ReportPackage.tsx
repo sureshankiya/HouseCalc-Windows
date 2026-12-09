@@ -61,6 +61,10 @@ function receivedFrom(p: Project, design: ProjectDesign, id: string): string[] {
     const src = p.members.find((m) => m.id === spec.sourceId);
     out.add(`${src?.mark ?? "?"} reaction ${spec.support + 1}`);
   }
+  if (spec.kind === "beamBearing" && spec.sourceId) {
+    const src = p.members.find((m) => m.id === spec.sourceId);
+    out.add(`${src?.mark ?? "?"} reaction ${spec.support + 1}`);
+  }
   if (spec.kind === "basePlate" && spec.sourceId) {
     const src = p.members.find((m) => m.id === spec.sourceId);
     out.add(`${src?.mark ?? "?"} base reactions (axial and shear)`);
@@ -226,6 +230,7 @@ function SheetSwitch({
         case "sillAnchor":
         case "lintel":
         case "crawlSpace":
+        case "beamBearing":
           return <CalcSheet {...common} r={r} />;
         default:
           return (

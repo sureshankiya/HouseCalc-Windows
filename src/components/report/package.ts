@@ -69,6 +69,7 @@ const KIND_ORDER: Record<string, number> = {
   sillAnchor: 9.7,
   lintel: 9.9,
   crawlSpace: 11,
+  beamBearing: 9.95,
 };
 
 function orderKey(m: MemberSpec): number {
@@ -173,6 +174,7 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
   const carried = new Set([
     ...p.members.flatMap((m) => m.links.map((l) => `${l.sourceId}:${l.support}`)),
     ...p.members.flatMap((m) => (m.kind === "basePlate" && m.sourceId ? [`${m.sourceId}:0`, `${m.sourceId}:1`] : [])),
+    ...p.members.flatMap((m) => (m.kind === "beamBearing" && m.sourceId ? [`${m.sourceId}:${m.support}`] : [])),
   ]);
   const tied = new Set(
     p.members.flatMap((m) => (m.kind === "connector" || m.kind === "uplift" ? [`${m.sourceId}:${m.support}`] : [])),

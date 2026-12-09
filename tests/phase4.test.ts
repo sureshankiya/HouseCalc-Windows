@@ -132,7 +132,7 @@ describe("CMU wall — 1109 San Miguel parity (Tedds MSJC-13)", () => {
     expect(strip(designMasonryWall({ ...ctx(), cycleId: "IBC2024" }, sanMiguelCmu()))).toBe(
       strip(designMasonryWall({ ...ctx(), cycleId: "2025" }, sanMiguelCmu())),
     );
-    for (const id of ["IBC2021", "OR2022", "WA2021"] as const)
+    for (const id of ["IBC2021", "OR2022", "WA2021", "NYC2022"] as const)
       expect(strip(designMasonryWall({ ...ctx(), cycleId: id }, sanMiguelCmu()))).toBe(strip(r));
   });
   it("cracked-section capacity is continuous across the balance point", () => {

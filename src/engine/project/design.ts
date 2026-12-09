@@ -52,6 +52,7 @@ import { designRetainingWall, type RetainingWallResult } from "../members/retain
 import { designGuardPost, type GuardPostResult } from "../members/guardPost";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
+import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import {
@@ -96,6 +97,7 @@ export type AnyResult =
   | ShearPanelResult
   | SillAnchorResult
   | LintelResult
+  | BeamBearingResult
   | CrawlSpaceResult;
 
 export interface DesignOutcome {
@@ -159,6 +161,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
+  if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
@@ -508,6 +511,32 @@ function designOne(
       });
     case "crawlSpace":
       return designCrawlSpace(ctx, m);
+    case "beamBearing": {
+      const R = { ...m.R };
+      let beam = m.beam;
+      let beamGrade = m.beamGrade;
+      let sourceMark: string | undefined;
+      if (m.sourceId) {
+        const src = outcomes.get(m.sourceId)?.result;
+        if (!src) throw new Error(`Beam ${markOf(p, m.sourceId)} has an error or is missing`);
+        if (src.kind !== "steelBeam") throw new Error(`${src.mark} is not a steel beam`);
+        const r = src.reactions[m.support];
+        if (!r) throw new Error(`${src.mark}: support ${m.support + 1} does not exist`);
+        for (const t of LOAD_TYPES) R[t] += r.byType[t];
+        beam = src.shape.name;
+        beamGrade = src.input.grade;
+        sourceMark = `${src.mark} ${r.name}`;
+      }
+      return designBeamBearing(ctx, {
+        ...m,
+        R,
+        beam,
+        beamGrade,
+        sourceMark,
+        fc: p.criteria.concrete.fc,
+        seismic: ["C", "D", "E", "F"].includes(p.criteria.seismic.SDC),
+      });
+    }
   }
 }
 

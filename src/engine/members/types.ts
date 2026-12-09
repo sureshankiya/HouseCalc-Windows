@@ -35,7 +35,8 @@ export type MemberKind =
   | "cfsWall"
   | "sillAnchor"
   | "lintel"
-  | "crawlSpace";
+  | "crawlSpace"
+  | "beamBearing";
 
 export interface MemberReaction {
   support: number;

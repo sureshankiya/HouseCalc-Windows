@@ -76,3 +76,25 @@ describe("Florida cycle", () => {
     expect(t).not.toMatch(/\bCBC\b|CALIFORNIA/);
   });
 });
+
+describe("NYC cycle", () => {
+  it("2022 NYC BC: Ch. 35 editions shared with the 2021 I-codes", async () => {
+    const { getCycle } = await import("@/engine/core/codes");
+    expect(getCycle("NYC2022")).toMatchObject({
+      asce7: "ASCE 7-16",
+      nds: "NDS-2018",
+      aisc360: "AISC 360-16",
+      tms402: "TMS 402/602-16",
+      california: false,
+      snowIncludesIs: true,
+    });
+  });
+  it("S0 prints the NYC Building Code, not the CBC or the IBC as governing code", () => {
+    const p = exampleProject();
+    p.cycleId = "NYC2022";
+    const t = text(p);
+    expect(t).toMatch(/2022 NYC BC \(NEW YORK CITY BUILDING CODE/);
+    expect(t).toMatch(/NOT ADOPTED IN NYC/);
+    expect(t).not.toMatch(/\bCBC\b|CALIFORNIA|2021 IBC/);
+  });
+});

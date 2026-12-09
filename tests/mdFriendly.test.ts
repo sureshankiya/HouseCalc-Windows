@@ -211,6 +211,7 @@ describe("code cycle labels", () => {
     ["Washington 2021 IBC", "WA2021"],
     ["2023 Florida Building Code", "FL2023"],
     ["FBC 8th Edition", "FL2023"],
+    ["2022 NYC Building Code", "NYC2022"],
   ])("%s → %s", (code, id) => {
     const r = applyMarkdown(newProject(), SHEET.replace("Code: 2025 CBC", `Code: ${code}`), { mode: "new" });
     if (!r.ok) throw new Error("not applied");
