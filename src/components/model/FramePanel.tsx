@@ -1,0 +1,220 @@
+/**
+ * 3D frame analysis of the placed members (src/lib/frameModel.ts): the model's size, the member-by-member
+ * design against the frame (moments, shears, post loads, footing loads, same ASD combinations), the
+ * footing reactions by load type, and the supports the frame had to add (gaps, loads entered on the receiver).
+ */
+
+import { useState } from "react";
+import { fmt } from "@/engine/core/fmt";
+import type { FrameResult } from "@/lib/frameModel";
+
+type Tab = "compare" | "supports" | "notes";
+
+export function FramePanel({
+  frame,
+  error,
+  on,
+  onToggle,
+  activeId,
+  onSelect,
+}: {
+  frame?: FrameResult;
+  error?: string;
+  on: boolean;
+  onToggle: (on: boolean) => void;
+  activeId?: string;
+  onSelect: (id: string) => void;
+}) {
+  const [tab, setTab] = useState<Tab>("compare");
+  const [only, setOnly] = useState(false);
+  const seg = (v: boolean) =>
+    `px-3 py-1 text-xs ${v ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
+  const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
+  const cell = "border-b border-border/50 px-2 py-0.5";
+  const th = "border-b border-border px-2 py-1 text-left font-semibold";
+  const row = (id: string | undefined) => `cursor-pointer hover:bg-muted ${id && id === activeId ? "bg-blue-50" : ""}`;
+
+  if (!on)
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card p-2 text-xs">
+        <span className="font-semibold">3D frame analysis</span>
+        <button type="button" className={btn} onClick={() => onToggle(true)}>
+          Run 3D frame analysis
+        </button>
+        <span className="text-muted-foreground">
+          Solves the whole structure at once (direct stiffness, 6 DOF per node, as ETABS / STAAD.Pro frames): beams
+          continuous over their supports, posts, walls as stud piers, footings as supports, connected by the plan
+          geometry. Results replace the member diagrams in the Results view and are compared with each member's design.
+        </span>
+      </div>
+    );
+
+  const m = frame?.model;
+  const pct = (d: number, f: number) => (Math.abs(d) < 1 ? "—" : `${fmt((100 * (f - d)) / Math.abs(d), 1)}%`);
+  const rows = (frame?.compare ?? []).filter(
+    (c) => !only || Math.abs(c.design) < 1 || Math.abs(c.frame - c.design) > 0.05 * Math.abs(c.design),
+  );
+  const types = (["D", "L", "Lr", "S"] as const).filter((t) =>
+    frame?.footings.some((f) => Math.abs(f.byType[t]) > 0.5),
+  );
+  const extra = m?.supports.filter((s) => s.why !== "footing") ?? [];
+  const translational = frame?.sol.auto.filter((a) => a.dof < 3) ?? [];
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-card p-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold">3D frame analysis</span>
+        <div className="inline-flex overflow-hidden rounded-md border border-border">
+          <button type="button" className={seg(tab === "compare")} onClick={() => setTab("compare")}>
+            Design vs frame ({frame?.compare.length ?? 0})
+          </button>
+          <button type="button" className={seg(tab === "supports")} onClick={() => setTab("supports")}>
+            Supports ({(frame?.footings.length ?? 0) + extra.length})
+          </button>
+          <button type="button" className={seg(tab === "notes")} onClick={() => setTab("notes")}>
+            Model
+          </button>
+        </div>
+        <button type="button" className={btn} onClick={() => onToggle(false)}>
+          Back to member designs
+        </button>
+        {tab === "compare" ? (
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> only differences over
+            5%
+          </label>
+        ) : null}
+        {frame ? (
+          <span className="text-muted-foreground">
+            {m!.nodes.length} nodes, {m!.els.length} members, {frame.sol.dofs} equations; load cases{" "}
+            {m!.cases.map((c) => c.id).join(", ")}; {frame.combos.length} ASD combinations; solved in {fmt(frame.ms, 0)}{" "}
+            ms. Results view diagrams are from the frame.
+          </span>
+        ) : null}
+      </div>
+      {error ? <p className="text-xs font-semibold">Frame analysis failed: {error}</p> : null}
+      {translational.length ? (
+        <p className="text-xs font-semibold">
+          Unstable: {translational.length} translation(s) with no stiffness were restrained — check the members at nodes{" "}
+          {translational.map((a) => a.node + 1).join(", ")}.
+        </p>
+      ) : null}
+      {frame ? (
+        <div className="max-h-80 overflow-auto">
+          {tab === "compare" ? (
+            <table className="w-full border-collapse text-xs">
+              <thead className="sticky top-0 bg-card">
+                <tr>
+                  {[
+                    "Member",
+                    "Quantity",
+                    "Member design",
+                    "3D frame",
+                    "Difference",
+                    "Frame governing ASD combination",
+                  ].map((h) => (
+                    <th key={h} className={th}>
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((c, i) => (
+                  <tr key={i} className={row(c.memberId)} onClick={() => onSelect(c.memberId)}>
+                    <td className={cell}>
+                      {c.mark}
+                      {c.k ? ` (location ${c.k + 1})` : ""}
+                    </td>
+                    <td className={cell}>{c.quantity}</td>
+                    <td className={cell}>
+                      {fmt(c.design, 0)} {c.unit}
+                    </td>
+                    <td className={cell}>
+                      {fmt(c.frame, 0)} {c.unit}
+                    </td>
+                    <td
+                      className={`${cell} ${Math.abs(c.frame - c.design) > 0.05 * Math.abs(c.design) ? "font-semibold" : ""}`}
+                    >
+                      {pct(c.design, c.frame)}
+                    </td>
+                    <td className={cell}>{c.combo}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : tab === "supports" ? (
+            <>
+              <table className="w-full border-collapse text-xs">
+                <thead className="sticky top-0 bg-card">
+                  <tr>
+                    {["Footing", ...types.map((t) => `${t} (lb)`), "Max down ASD (lb)", "Through links (lb)"].map(
+                      (h) => (
+                        <th key={h} className={th}>
+                          {h}
+                        </th>
+                      ),
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {frame.footings.map((f) => (
+                    <tr key={f.memberId} className={row(f.memberId)} onClick={() => onSelect(f.memberId)}>
+                      <td className={cell}>{f.mark}</td>
+                      {types.map((t) => (
+                        <td key={t} className={cell}>
+                          {fmt(f.byType[t], 0)}
+                        </td>
+                      ))}
+                      <td className={cell}>
+                        {fmt(f.asd, 0)} ({f.combo})
+                      </td>
+                      <td className={cell}>{fmt(f.design, 0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {extra.length ? (
+                <>
+                  <p className="mt-2 text-xs font-semibold">Supports added by the frame (not on a footing)</p>
+                  <ul className="list-disc pl-5 text-xs">
+                    {extra.map((s, i) => (
+                      <li
+                        key={i}
+                        className="cursor-pointer hover:underline"
+                        onClick={() => s.memberId && onSelect(s.memberId)}
+                      >
+                        Node {s.node + 1}: {s.text}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <ul className="list-disc pl-5 text-xs">
+              {m!.notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+              <li>
+                Members: beams (continuous along their design span, pinned ends), posts and columns (pinned), walls as
+                stud piers at ≤ 4 ft and every bearing under a top-plate chain (the header over openings), footings as
+                pinned supports. Section properties from the member sizes (wood E from the design where available, else
+                1,600,000 psi; studs 1,400,000 psi; steel 29,000 ksi).
+              </li>
+              <li>
+                Comparison: member design and frame with the same ASD combinations and no live-load patterning; the
+                member design ignores support settlement, the frame includes it (absolute deflections). Strip footing
+                loads through links take the peak plf over the whole length; the frame takes the actual distribution.
+              </li>
+              <li>
+                {frame.sol.auto.filter((a) => a.dof >= 3).length} rotations with no stiffness (pinned member ends) were
+                restrained automatically.
+              </li>
+            </ul>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}

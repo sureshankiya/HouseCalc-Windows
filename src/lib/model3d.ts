@@ -111,6 +111,8 @@ export interface Analytical {
 
 export interface ModelMember {
   id: string;
+  /** placed location (0: the member's own plan location, then its repeats) */
+  k: number;
   label: string;
   kind: MemberSpec["kind"];
   levelId: string;
@@ -174,7 +176,7 @@ const barDia = (size: string) => {
 };
 
 type WoodMat = Extract<MemberSpec, { kind: "beam" }>["material"];
-const woodSection = (mat: WoodMat) =>
+export const woodSection = (mat: WoodMat) =>
   mat.kind === "sawn"
     ? { b: (dressed(mat.size)?.b ?? 1.5) * mat.plies, d: dressed(mat.size)?.d ?? 9.25 }
     : mat.kind === "glulam"
@@ -626,7 +628,7 @@ export function buildMember(
     const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
     // the design span starts at s0 along the plan line when given, else it is centred on the line
     const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
-    const e = add(c, mul(u, total / 2));
+    const e = add(a, mul(u, total));
     physical.push(...steelPieces(sh, a, e, false, [-u[1], u[0], 0]));
     an.lines.push([a, e]);
     const sup = r?.supports ?? [0, total];
@@ -743,7 +745,7 @@ export function buildMember(
     const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, 0] : [1, 0, 0];
     // the design span starts at s0 along the plan line when given, else it is centred on the line
     const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
-    const e = add(c, mul(u, total / 2));
+    const e = add(a, mul(u, total));
     an.lines.push([a, e]);
     if (ana) {
       an.element = elementResult(ana.analysis, ana.diagrams, a, e, false);
@@ -1042,7 +1044,10 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     if (m.kind === "wall") ctx.walls.push({ a, b, z: pl.z });
   }
   const members: ModelMember[] = [];
+  const seen = new Map<string, number>();
   for (const m of placed) {
+    const k = seen.get(m.id) ?? 0;
+    seen.set(m.id, k + 1);
     const built = buildMember(m, design?.outcomes.get(m.id)?.result, center, ctx);
     if (!built || !built.physical.length) continue;
     const pts = [...built.physical.flatMap((s) => [s.a, s.b]), ...(built.panels ?? []).flatMap((q) => q.pts)];
@@ -1053,6 +1058,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     ];
     members.push({
       id: m.id,
+      k,
       label: m.mark,
       kind: m.kind,
       levelId: m.levelId,

@@ -182,6 +182,8 @@ export interface SteelBeamResult extends MemberResultBase {
   totalLength: number;
   supports: number[];
   diagram: { x: number[]; M: number[]; V: number[] };
+  /** the beam analysis by load type (the 3D frame comparison reads it) */
+  analysis: ReturnType<typeof analyseBeam>;
 }
 
 function envelope(analysis: ReturnType<typeof analyseBeam>, c: Combination, field: "M" | "VL" | "VR", sign: 1 | -1) {
@@ -600,6 +602,7 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     totalLength: total,
     supports: sup,
     diagram: { x: analysis.x, M: Mdiag, V: Vdiag },
+    analysis,
   };
 }
 

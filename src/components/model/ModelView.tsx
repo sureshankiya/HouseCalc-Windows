@@ -17,6 +17,8 @@ import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { ModelTables } from "./ModelTables";
+import { analyseFrame, type FrameResult } from "@/lib/frameModel";
+import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
 import {
   alongElement,
@@ -136,7 +138,28 @@ export function ModelView({
   /** change the project from the load-path panel (links, model builder, connectors) */
   onProject?: (fn: (p: Project) => Project) => void;
 }) {
-  const model = useMemo(() => buildModel3D(project, design), [project, design]);
+  const [frameOn, setFrameOn] = useState(false);
+  const frameRun = useMemo((): { frame?: FrameResult; error?: string } => {
+    if (!frameOn) return {};
+    try {
+      return { frame: analyseFrame(project, design) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  }, [frameOn, project, design]);
+  const model = useMemo(() => {
+    const m = buildModel3D(project, design);
+    const els = frameRun.frame?.elements;
+    // the 3D frame's diagrams in place of each member's own design
+    if (m && els)
+      m.members = m.members.map((x) => {
+        const e = els.get(`${x.id}#${x.k}`);
+        return e
+          ? { ...x, analytical: { ...x.analytical, element: { ...e, loads: x.analytical.element?.loads ?? {} } } }
+          : x;
+      });
+    return m;
+  }, [project, design, frameRun]);
   const host = useRef<HTMLDivElement>(null);
   const setViewRef = useRef<(v: View) => void>(undefined);
   const camState = useRef<{ pos: T.Vector3; target: T.Vector3; zoom: number }>(undefined);
@@ -1271,7 +1294,11 @@ export function ModelView({
           </>
         ) : (
           <span>
-            {basis ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.` : ""}
+            {frameRun.frame
+              ? "Diagrams: beams from the 3D frame analysis (ASD envelope, absolute deflection); framing areas show their own typical-member design."
+              : basis
+                ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
+                : ""}
           </span>
         )}
         <span>Drag: rotate · Right-drag: pan · Wheel: zoom · Click a member to edit it.</span>
@@ -1285,8 +1312,18 @@ export function ModelView({
         {notDrawn.length ? `; not drawn (no plan location): ${notDrawn.map((m) => m.mark).join(", ")}` : ""}.
         {model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""} Each member is
         analysed on its own in HouseCalc, loads passing down by links (found from the geometry below in the Analytical
-        view); the analytical view shows that idealisation, not a frame analysis of the whole structure.
+        view); run the 3D frame analysis below to solve the whole structure at once and compare.
       </p>
+      {mode !== "physical" ? (
+        <FramePanel
+          frame={frameRun.frame}
+          error={frameRun.error}
+          on={frameOn}
+          onToggle={setFrameOn}
+          activeId={activeId}
+          onSelect={onSelect}
+        />
+      ) : null}
       {mode === "analytical" ? (
         <LoadPathPanel
           project={project}

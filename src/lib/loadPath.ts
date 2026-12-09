@@ -93,8 +93,23 @@ export interface LoadPathIssue {
   };
 }
 
+/** one geometric match, every placed location kept (the 3D frame model is built from these) */
+export interface RawHit {
+  src: Inst;
+  recv: Inst;
+  support: number;
+  /** the source's bearing: a point, or a line a → b and the stretch [lo, hi] along it that this receiver takes */
+  a: P2;
+  b?: P2;
+  range?: [number, number];
+  link: Omit<LinkedLoad, "id">;
+  /** the receiver carries this source's load as its own entered input */
+  covered: boolean;
+}
+
 export interface LoadPathResult {
   proposals: LinkProposal[];
+  hits: RawHit[];
   /** links already in the project that the geometry does not show */
   manualOnly: { receiverMark: string; sourceMark: string; support: number }[];
   issues: LoadPathIssue[];
@@ -158,7 +173,7 @@ function analysisLength(i: Inst, design: ProjectDesign): number {
  * The part of a member's plan line its design covers: a beam's design span (from plan.s0 along the line,
  * else centred on it); the whole line for anything else. Design x is measured from the first point.
  */
-function designSeg(i: Inst, design: ProjectDesign): { a: P2; b: P2; T: number } {
+export function designSeg(i: Inst, design: ProjectDesign): { a: P2; b: P2; T: number } {
   const L = len2(sub(i.b, i.a));
   const T = analysisLength(i, design);
   if (i.m.kind !== "beam" && i.m.kind !== "steelBeam") return { a: i.a, b: i.b, T: L };
@@ -315,7 +330,7 @@ function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectD
  * walls-above loads for a wall, entered point loads for a beam or post, gravity typed on a shear wall,
  * loads entered on a footing): a link would count it twice, so it is shown but not added.
  */
-function entered(recv: MemberSpec, src: MemberSpec): boolean {
+export function entered(recv: MemberSpec, src: MemberSpec): boolean {
   if (recv.kind === "shearWall") return Object.values(recv.top).some((v) => v > 0);
   if (recv.kind === "footing") return recv.extra.length > 0;
   const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string }[] };
@@ -325,7 +340,7 @@ function entered(recv: MemberSpec, src: MemberSpec): boolean {
 }
 
 /** a shear-wall segment inside a bearing wall drawn as its own member: the wall carries the gravity */
-const hosted = (w: Inst, all: Inst[]) =>
+export const hosted = (w: Inst, all: Inst[]) =>
   w.m.kind === "shearWall" &&
   all.some(
     (h) =>
@@ -345,6 +360,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const notes: string[] = [];
   // receiver id → location → hits
   const byRecv = new Map<string, Map<number, (Hit & { src: Inst; b: Bearing })[]>>();
+  const raw: RawHit[] = [];
   // a support truly below (a post under a beam corner) wins over flush framing at the same point; then the highest
   const rank = (r: Inst, b: Bearing) => (r.top <= b.z + FLUSH_TOL ? 1000 : 0) + r.top;
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
@@ -353,7 +369,17 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   for (const src of all) {
     for (const b of bearingsOf(src, design)) {
       const at: Vec = [r3(b.b ? (b.a[0] + b.b[0]) / 2 : b.a[0]), r3(b.b ? (b.a[1] + b.b[1]) / 2 : b.a[1]), r3(b.z)];
-      const add = (recv: Inst, link: Omit<LinkedLoad, "id">, weight: number) => {
+      const add = (recv: Inst, link: Omit<LinkedLoad, "id">, weight: number, range?: [number, number]) => {
+        raw.push({
+          src,
+          recv,
+          support: b.support,
+          a: b.a,
+          b: b.b,
+          range,
+          link: { ...link, sourceId: src.m.id },
+          covered: entered(recv.m, src.m),
+        });
         const locs = byRecv.get(recv.m.id) ?? new Map();
         byRecv.set(recv.m.id, locs);
         locs.set(recv.k, [
@@ -405,7 +431,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       for (const c of cands) {
         const [lo, hi] = c.ov!;
         const parts = free.map(([f0, f1]) => [Math.max(f0, lo), Math.min(f1, hi)]).filter(([x, y]) => y - x > 0.5);
-        for (const [x, y] of parts) add(c.r, lineOn(b, c.r, x, y, design), total(b.r.perFoot) * (y - x));
+        for (const [x, y] of parts) add(c.r, lineOn(b, c.r, x, y, design), total(b.r.perFoot) * (y - x), [x, y]);
         free = free.flatMap(([f0, f1]) =>
           [
             [f0, Math.min(f1, lo)],
@@ -492,7 +518,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         .filter((l) => placed.has(l.sourceId) && !found.has(`${m.id}|${l.sourceId}|${l.support}`))
         .map((l) => ({ receiverMark: m.mark, sourceMark: mark(l.sourceId), support: l.support })),
     );
-  return { proposals, manualOnly, issues, notes };
+  return { proposals, hits: raw, manualOnly, issues, notes };
 }
 
 /** the project with the new proposed links added (existing links are kept as they are) */

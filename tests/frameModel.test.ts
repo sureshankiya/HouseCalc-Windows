@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { designProject } from "@/engine/project/design";
+import { padenDriveProject } from "@/engine/project/padenDrive";
+import { analyseFrame } from "@/lib/frameModel";
+
+describe("3D frame model of the placed members (215 Paden Drive)", () => {
+  const p = padenDriveProject();
+  const r = analyseFrame(p, designProject(p));
+
+  it("is stable, fully supported on the footings, and in equilibrium in every load case", () => {
+    expect(r.sol.auto.filter((a) => a.dof < 3)).toEqual([]);
+    expect(r.model.supports.every((s) => s.why === "footing")).toBe(true);
+    for (const [i, c] of r.model.cases.entries()) {
+      let applied = 0;
+      for (const l of c.loads)
+        applied += l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
+      const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
+      expect(Math.abs(R - applied)).toBeLessThan(1e-6 * applied);
+    }
+  });
+
+  it("matches the member-by-member design: posts and pads within 1%, girders within 8%", () => {
+    const get = (mark: string, q: string) => r.compare.find((c) => c.mark === mark && c.quantity.startsWith(q))!;
+    for (const mark of ["P-1", "P-2", "P-3", "P-4", "PF-1", "PF-2", "PF-3", "PF-4"]) {
+      const c = get(mark, mark.startsWith("P-") ? "P axial" : "Total");
+      expect(Math.abs(c.frame - c.design) / c.design).toBeLessThan(0.01);
+    }
+    // the walls on the girders stop at the posts in plan (the hand links spread them over the full beam)
+    for (const mark of ["B-1", "B-2", "B-3", "B-4"]) {
+      const c = get(mark, "M max");
+      expect(c.frame).toBeLessThanOrEqual(c.design * 1.001);
+      expect(c.frame).toBeGreaterThan(c.design * 0.92);
+    }
+  });
+
+  it("gives frame diagrams for every beam location", () => {
+    const beams = r.model.objs.filter((o) => o.role === "beam");
+    expect(beams.length).toBeGreaterThan(0);
+    for (const o of beams) expect(r.elements.get(o.key)?.Mmax.length).toBeGreaterThan(2);
+  });
+});

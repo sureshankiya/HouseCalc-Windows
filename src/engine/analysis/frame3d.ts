@@ -470,6 +470,8 @@ export function elementForces(
   cs: CaseSolution,
   loads: FrameLoad[],
   n = 20,
+  /** extra stations, ft (other cases' load edges, so the cases can be combined station by station) */
+  extra: number[] = [],
 ): ElementForces {
   const ax = sol.axes[k];
   const lam: Vec3[] = [ax.ex, ax.ey, ax.ez];
@@ -477,7 +479,7 @@ export function elementForces(
   const ls = localLoads(loads, k, lam).map((l) => ({ ...l, x1: l.x1 / FT, x2: l.x2 / FT })); // ft, lb/in → per ft below
   const cuts = new Set<number>([0, L]);
   for (let i = 1; i < n; i++) cuts.add((L * i) / n);
-  for (const l of ls) [l.x1, l.x2].forEach((v) => v > 1e-6 && v < L - 1e-6 && cuts.add(v));
+  for (const v of [...ls.flatMap((l) => [l.x1, l.x2]), ...extra]) if (v > 1e-6 && v < L - 1e-6) cuts.add(v);
   const x = [...cuts].sort((a, b) => a - b);
   const [fi] = cs.end[k];
   // resultant (force, moment arm) of loads left of s, local components; distributed in lb/in → lb/ft ×12
