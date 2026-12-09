@@ -140,8 +140,7 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Load path",
       title: "Load-path summary — reactions carried from roof to foundation",
     },
-    ...(p.frameReport &&
-    p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2
+    ...(p.frameReport && frameAvailable(p)
       ? [
           {
             key: "frame",
@@ -315,3 +314,7 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
   }
   return out;
 }
+
+/** the 3D frame analysis needs at least two beams / posts placed on plan */
+export const frameAvailable = (p: Project) =>
+  p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2;

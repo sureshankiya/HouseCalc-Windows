@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
-import { buildPackage, validationItems } from "@/components/report/package";
+import { buildPackage, frameAvailable, validationItems } from "@/components/report/package";
 import { MemberEditor } from "@/components/editors/MemberEditor";
 import {
   AssembliesPanel,
@@ -591,6 +591,22 @@ function Index() {
                 3D model
               </button>
             </div>
+            <label
+              className={`inline-flex items-center gap-1.5 text-sm ${frameAvailable(project) ? "" : "text-muted-foreground"}`}
+              title={
+                frameAvailable(project)
+                  ? "Add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
+                  : "Place at least two beams or posts on plan (3D model tab) to include the 3D frame analysis"
+              }
+            >
+              <input
+                type="checkbox"
+                disabled={!frameAvailable(project)}
+                checked={!!project.frameReport && frameAvailable(project)}
+                onChange={(e) => set((p) => ({ ...p, frameReport: e.target.checked }))}
+              />
+              3D frame analysis in report
+            </label>
             {mode === "sheet" ? (
               <select
                 className="min-w-0 flex-1 rounded-md border border-border bg-card px-3 py-1.5 text-sm"
