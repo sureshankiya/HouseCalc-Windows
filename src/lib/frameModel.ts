@@ -95,6 +95,8 @@ export interface FrameSupport {
   mark: string;
   why: "footing" | "gap" | "covered";
   text: string;
+  /** the member it bears on (covered: the receiver that has the load entered) */
+  on?: string;
 }
 
 export interface FrameElementInfo {
@@ -318,7 +320,14 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     }
     return k;
   };
-  const supports: { key: string; memberId?: string; mark: string; why: FrameSupport["why"]; text: string }[] = [];
+  const supports: {
+    key: string;
+    memberId?: string;
+    mark: string;
+    why: FrameSupport["why"];
+    text: string;
+    on?: string;
+  }[] = [];
   const direct = new Map<string, LoadVector>();
   const srcNode = (st: Seat) =>
     st.obj.role === "post" ? node(st.obj, 0) : node(st.obj, nearest(st.obj.stations, st.s), st.bottom);
@@ -342,6 +351,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         mark: st.obj.inst.m.mark,
         why: "covered",
         text: `${st.what}: ${h.recv.m.mark} already has this load entered — supported here, not connected`,
+        on: h.recv.m.mark,
       });
       continue;
     }
@@ -485,7 +495,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (!index.has(r)) continue;
     const n = index.get(r)!;
     nodes[n].fix = [...PINNED] as Dofs;
-    out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, text: s.text });
+    out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, text: s.text, on: s.on });
   }
 
   // ---------------- loads by type ----------------

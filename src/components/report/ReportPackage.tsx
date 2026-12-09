@@ -31,6 +31,7 @@ import {
   TrussSheet,
   WallSheet,
 } from "../sheets/Phase2Sheets";
+import { FrameSheet } from "../sheets/FrameSheet";
 import { LateralSheet, LoadPathSheet } from "../sheets/LateralSheets";
 import {
   BasePlateSheet,
@@ -146,6 +147,8 @@ function SheetSwitch({
       return <LateralSheet m={meta} design={design} />;
     case "loadpath":
       return <LoadPathSheet m={meta} design={design} />;
+    case "frame":
+      return <FrameSheet m={meta} design={design} />;
     case "schedules":
       return <SchedulesSheet m={meta} design={design} />;
     case "general-notes":

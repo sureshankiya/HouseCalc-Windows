@@ -18,6 +18,7 @@ export type SheetKind =
   | "lateral"
   | "member"
   | "loadpath"
+  | "frame"
   | "schedules"
   | "general-notes"
   | "assumptions";
@@ -139,6 +140,16 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Load path",
       title: "Load-path summary — reactions carried from roof to foundation",
     },
+    ...(p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2
+      ? [
+          {
+            key: "frame",
+            kind: "frame" as const,
+            section: "3D frame analysis",
+            title: "3D frame analysis — whole structure, member design vs frame, final results",
+          },
+        ]
+      : []),
     {
       key: "schedules",
       kind: "schedules",
