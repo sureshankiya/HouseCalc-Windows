@@ -801,6 +801,65 @@ export const tieInSpecSchema = z.object({
   shearFriction: z.object({ Vu: nonneg, roughened: z.boolean(), Ac: pos }).optional(),
 });
 
+const woodPieceSchema = z.object({
+  species: speciesSchema,
+  grade: gradeSchema,
+  size: z.string(),
+  plies: z.number().int().min(1).max(4).default(1),
+  theta: z.union([z.literal(0), z.literal(90)]),
+  end: pos,
+  loadedEdge: pos.optional(),
+  nearEnd: z.boolean().optional(),
+});
+
+/** bolted / lag-screwed wood connection (NDS Ch. 12); load from a member reaction or entered */
+export const woodConnectionSpecSchema = z.object({
+  kind: z.literal("woodConnection"),
+  ...common,
+  fastener: z.object({ type: z.enum(["bolt", "lag"]), D: pos, length: pos.optional() }),
+  main: woodPieceSchema,
+  side: z.discriminatedUnion("kind", [
+    woodPieceSchema.extend({ kind: z.literal("wood") }),
+    z.object({ kind: z.literal("steel"), t: pos, w: pos, end: pos, grade: z.string() }),
+  ]),
+  shear: z.enum(["single", "double"]),
+  n: z.number().int().min(1).max(12),
+  s: pos,
+  rows: z.number().int().min(1).max(6),
+  g: pos,
+  sense: z.enum(["tension", "compression"]).default("tension"),
+  wet: z.boolean().default(false),
+  sourceId: z.string().optional(),
+  support: z.number().int().min(0).default(0),
+  R: loadVectorSchema.optional(),
+});
+
+/** steel simple shear connection (AISC 360): shear tab or all-bolted double angle */
+export const steelConnectionSpecSchema = z.object({
+  kind: z.literal("steelConnection"),
+  ...common,
+  type: z.enum(["shearTab", "doubleAngle"]),
+  method: z.enum(["LRFD", "ASD"]),
+  beam: z.object({ shape: z.string(), grade: z.string() }),
+  supporting: z.object({ label: z.string(), t: pos, Fu: pos }),
+  bolt: z.object({
+    d: pos,
+    group: z.enum(["A307", "A", "B"]),
+    threads: z.enum(["N", "X"]),
+    n: z.number().int().min(1).max(12),
+    s: pos,
+    Lev: pos,
+    Leh: pos,
+    LehBeam: pos,
+  }),
+  plate: z.object({ t: pos, grade: z.string(), a: pos }),
+  weld: z.object({ w: pos, FEXX: pos }),
+  angle: z.object({ leg: pos, t: pos, grade: z.string(), g: pos }),
+  sourceId: z.string().optional(),
+  support: z.number().int().min(0).default(0),
+  R: loadVectorSchema.optional(),
+});
+
 const trussLumberSchema = z.object({ species: speciesSchema, grade: gradeSchema, size: z.string() });
 
 export const retainingWallSpecSchema = z.object({
@@ -1059,6 +1118,8 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   masonryWallSpecSchema,
   holdownFootingSpecSchema,
   tieInSpecSchema,
+  woodConnectionSpecSchema,
+  steelConnectionSpecSchema,
   woodTrussSpecSchema,
   steelTrussSpecSchema,
   retainingWallSpecSchema,
@@ -1359,6 +1420,8 @@ export type LedgerSpec = z.infer<typeof ledgerSpecSchema>;
 export type MasonryWallSpec = z.infer<typeof masonryWallSpecSchema>;
 export type HoldownFootingSpec = z.infer<typeof holdownFootingSpecSchema>;
 export type TieInSpec = z.infer<typeof tieInSpecSchema>;
+export type WoodConnectionSpec = z.infer<typeof woodConnectionSpecSchema>;
+export type SteelConnectionSpec = z.infer<typeof steelConnectionSpecSchema>;
 export type WoodTrussSpec = z.infer<typeof woodTrussSpecSchema>;
 export type SteelTrussSpec = z.infer<typeof steelTrussSpecSchema>;
 export type RetainingWallSpec = z.infer<typeof retainingWallSpecSchema>;

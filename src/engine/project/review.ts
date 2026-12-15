@@ -143,6 +143,18 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "B", label: "Footing width (ft)", numeric: true },
         { field: "h", label: "Footing depth (in)", numeric: true },
       ];
+    case "woodConnection":
+      return [
+        ...common,
+        { field: "s", label: "Fastener spacing in a row (in)", numeric: true },
+        { field: "n", label: "Fasteners per row", numeric: true },
+      ];
+    case "steelConnection":
+      return [
+        ...common,
+        { field: "bolt.n", label: "Number of bolts", numeric: true },
+        { field: "bolt.s", label: "Bolt spacing (in)", numeric: true },
+      ];
     case "tieIn":
       return [
         ...common,

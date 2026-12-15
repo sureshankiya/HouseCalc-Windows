@@ -27,6 +27,8 @@ export type MemberKind =
   | "masonryWall"
   | "holdownFooting"
   | "tieIn"
+  | "woodConnection"
+  | "steelConnection"
   | "woodTruss"
   | "steelTruss"
   | "shearPanel"

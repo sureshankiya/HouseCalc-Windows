@@ -46,6 +46,8 @@ import { designLedger, type LedgerResult } from "../members/ledger";
 import { designMasonryWall, type MasonryWallResult } from "../members/masonryWall";
 import { designHoldownFooting, type HoldownFootingResult } from "../members/holdownFooting";
 import { designTieIn, type TieInResult } from "../members/tieIn";
+import { designWoodConnection, type WoodConnectionResult } from "../members/woodConnection";
+import { designSteelConnection, type SteelConnectionResult } from "../members/steelConnection";
 import { designWoodTruss, type WoodTrussResult } from "../members/woodTruss";
 import { designSteelTruss, type SteelTrussResult } from "../members/steelTruss";
 import { designRetainingWall, type RetainingWallResult } from "../members/retainingWall";
@@ -88,6 +90,8 @@ export type AnyResult =
   | MasonryWallResult
   | HoldownFootingResult
   | TieInResult
+  | WoodConnectionResult
+  | SteelConnectionResult
   | WoodTrussResult
   | SteelTrussResult
   | RetainingWallResult
@@ -161,6 +165,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
+  if ((m.kind === "woodConnection" || m.kind === "steelConnection") && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
   return [...ids];
 }
@@ -193,6 +198,20 @@ export function designOrder(members: MemberSpec[]): { order: string[]; circular:
 const importanceFactor = (rc: string) => ({ I: 1, II: 1, III: 1.25, IV: 1.5 })[rc] ?? 1;
 
 const markOf = (p: Project, id: string) => p.members.find((m) => m.id === id)?.mark ?? id;
+
+/** load on a connection: a member's support reaction by type, or the entered vector */
+function connectionLoad(
+  p: Project,
+  m: { sourceId?: string; support: number; R?: LoadVector },
+  outcomes: Map<string, DesignOutcome>,
+) {
+  if (!m.sourceId) return { R: m.R ?? zeroLoads(), source: "entered loads", src: undefined };
+  const src = outcomes.get(m.sourceId);
+  if (!src?.result) throw new Error(`Connection source ${markOf(p, m.sourceId)} has an error or is missing`);
+  const r = src.result.reactions[m.support];
+  if (!r) throw new Error(`${src.result.mark}: support ${m.support + 1} does not exist`);
+  return { R: r.byType, source: `${src.result.mark} reaction ${r.name}`, src: src.result };
+}
 
 function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>): ExtraLoad[] {
   const out: ExtraLoad[] = [];
@@ -486,6 +505,16 @@ function designOne(
       return designGuardPost(ctx, m);
     case "cfsWall":
       return designCfsWall(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "woodConnection": {
+      const { R, source } = connectionLoad(p, m, outcomes);
+      return designWoodConnection(ctx, { ...m, R, source });
+    }
+    case "steelConnection": {
+      const { R, source, src } = connectionLoad(p, m, outcomes);
+      // the supported steel beam's own section and grade, so the calculation matches the beam
+      const beam = src?.kind === "steelBeam" ? { shape: src.input.shape, grade: src.input.grade } : m.beam;
+      return designSteelConnection(ctx, { ...m, beam, R, source });
+    }
     case "tieIn":
       return designTieIn(ctx, {
         ...m,

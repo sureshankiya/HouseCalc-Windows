@@ -8,6 +8,7 @@ import {
   TieInSheet,
   WoodTrussSheet,
 } from "../sheets/Phase4Sheets";
+import { ConnectionSheet } from "../sheets/ConnectionSheets";
 import { CfsWallSheet, GuardPostSheet, RetainingWallSheet } from "../sheets/Phase5Sheets";
 import { metaFor } from "../sheets/common";
 import { CalcSheet } from "../sheets/CalcSheet";
@@ -216,6 +217,9 @@ function SheetSwitch({
           return <HoldownFootingSheet {...common} r={r} />;
         case "tieIn":
           return <TieInSheet {...common} r={r} />;
+        case "woodConnection":
+        case "steelConnection":
+          return <ConnectionSheet m={meta} r={r} index={index} total={members.length} />;
         case "woodTruss":
           return <WoodTrussSheet {...common} r={r} />;
         case "steelTruss":

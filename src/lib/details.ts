@@ -1,5 +1,6 @@
 import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
 import { nailDef } from "@/engine/design/dowel";
+import { steelShape } from "@/engine/data/steel";
 import type { PlyConnectionInput } from "@/engine/design/plies";
 import type { AnyResult, Project, ProjectDesign } from "@/engine/project";
 
@@ -1751,6 +1752,177 @@ function libOpening(r: R<"wall">, i: number): Detail {
 
 /* ------------------------------------------------------------------ assemble */
 
+/* ------------------------------------------------------------------ connections */
+
+/**
+ * WC-#: fastener group in elevation, load vertical: rows of fasteners run with the load; a member
+ * loaded perpendicular to grain lies horizontal, one loaded parallel to grain stands vertical.
+ */
+export function woodConnection(r: R<"woodConnection">): Detail {
+  const c = r.input;
+  const D = new Draw();
+  const { n, s, rows, g } = c;
+  const x0 = 0;
+  const xs = Array.from({ length: rows }, (_, i) => x0 + i * g);
+  const gw = (rows - 1) * g;
+  const xc = x0 + gw / 2;
+  const span = (n - 1) * s;
+  // y of the top fastener: from the main member's loaded edge (θ = 90) or end (θ = 0)
+  const m = r.mainSize;
+  const y0 = 0;
+  const ys = Array.from({ length: n }, (_, j) => y0 - j * s);
+  const yb = y0 - span;
+  const piece = (
+    p: { theta: 0 | 90; end: number; loadedEdge?: number },
+    b: { b: number; d: number },
+    hidden: boolean,
+  ) => {
+    if (p.theta === 90) {
+      const top = y0 + (p.loadedEdge ?? 0);
+      const left = x0 - p.end;
+      const len = gw + p.end + 10;
+      if (hidden) {
+        D.line([left, top], [left + len, top], true);
+        D.line([left, top - b.d], [left + len, top - b.d], true);
+        D.line([left, top], [left, top - b.d], true);
+      } else cut(D, left, top - b.d, len, b.d, "r");
+      return { top, bottom: top - b.d, left, right: left + len };
+    }
+    const top = y0 + p.end;
+    const left = xc - b.d / 2;
+    const h = span + p.end + 8;
+    if (hidden) {
+      D.line([left, top], [left, top - h], true);
+      D.line([left + b.d, top], [left + b.d, top - h], true);
+      D.line([left, top], [left + b.d, top], true);
+    } else cut(D, left, top - h, b.d, h, "b");
+    return { top, bottom: top - h, left, right: left + b.d };
+  };
+  const mm = piece(c.main, m, false);
+  const side = c.side;
+  let sideText: string;
+  if (side.kind === "steel") {
+    const top = y0 + side.end;
+    const bot = yb - side.end;
+    D.rect(xc - side.w / 2, bot, side.w, top - bot);
+    sideText = `${c.shear === "double" ? "(2) " : ""}PL ${inch(side.t)} x ${inch(side.w)} (${side.grade.replace("-PL", "")})${c.shear === "double" ? " ea. side" : ""}`;
+  } else {
+    piece(side, r.sideSize, true);
+    sideText = `${c.shear === "double" ? "(2) " : ""}${side.plies > 1 ? `(${side.plies}) ` : ""}${side.size} ${side.species} ${side.grade}${c.shear === "double" ? " ea. side" : ""}`;
+  }
+  for (const x of xs) for (const y of ys) boltEnd(D, [x, y], c.fastener.D);
+  const lag = c.fastener.type === "lag";
+  D.note(
+    `(${r.nf}) ${inch(c.fastener.D)} dia. ${lag ? `x ${inch(c.fastener.length ?? 0)} lag screws` : "A307 through-bolts w/ std. cut washers under head & nut"}`,
+    [xs[xs.length - 1], ys[0]],
+  );
+  D.note(
+    `Main member: ${c.main.plies > 1 ? `(${c.main.plies}) ` : ""}${c.main.size} ${c.main.species} ${c.main.grade}`,
+    c.main.theta === 90 ? [mm.right - 4, mm.bottom + 1] : [mm.left + 0.5, mm.bottom + 3],
+  );
+  D.note(side.kind === "steel" ? sideText : `Side member: ${sideText}`, [
+    xc + (side.kind === "steel" ? side.w / 2 : 0),
+    yb - 1.5,
+  ]);
+  // dimensions
+  // in-row spacing right of the vertical pieces (plate, post, vertical main); row spacing under the group
+  const xr = xs[rows - 1];
+  const right = Math.max(
+    xr,
+    c.main.theta === 0 ? mm.right : xr,
+    side.kind === "steel" ? xc + side.w / 2 : side.theta === 0 ? xc + r.sideSize.d / 2 : xr,
+  );
+  if (n > 1) D.dim([xr, y0], [xr, yb], right - xr + 1.5, `${n - 1} @ ${inch(s)}`);
+  if (rows > 1)
+    D.dim(
+      [x0, yb],
+      [xr, yb],
+      -((c.main.theta === 90 ? yb - mm.bottom : side.kind === "steel" ? side.end : 0) + 2),
+      `${rows - 1} @ ${inch(g)}`,
+    );
+  if (c.main.theta === 90) {
+    D.dim([mm.left, mm.top], [x0, mm.top], 2.5, inch(c.main.end));
+    D.dim([mm.left, mm.top], [mm.left, y0], -2.5, inch(c.main.loadedEdge ?? 0));
+    D.dim([mm.left, mm.top], [mm.left, mm.bottom], -5.5, inch(m.d));
+  } else {
+    D.dim([mm.left, mm.top], [mm.left, y0], -2.5, inch(c.main.end));
+    D.dim([mm.left, mm.top], [mm.right, mm.top], 2.5, inch(m.d));
+  }
+  for (const q of r.req)
+    D.footnote(
+      `${q.member}: min. end dist. ${inch(q.end)}${q.loadedEdge ? `, loaded edge ${inch(q.loadedEdge)}` : ""}, edge dist. ${inch(q.edge)} (NDS 12.5.1)`,
+    );
+  D.footnote(
+    lag
+      ? "Lag screws: lead holes per NDS 12.1.4; insert by turning, do not drive; full thread penetration into the main member"
+      : "Bolt holes 1/32 in. to 1/16 in. larger than the bolt dia. (NDS 12.1.3); snug-tighten nuts, retighten before closing in",
+  );
+  if (c.wet) D.footnote("Wet service: hot-dip galvanized (ASTM A153) or stainless fasteners and plates");
+  return D.done(lag ? "Lag-screwed connection" : "Bolted connection", r.mark);
+}
+
+/** SCN-#: beam end at the support in elevation, shear tab or double angle with the bolt row */
+export function steelConnection(r: R<"steelConnection">): Detail {
+  const c = r.input;
+  const D = new Draw();
+  const b = c.bolt;
+  const L = r.L;
+  let d = b.n * b.s + 4;
+  let tf = 0.5;
+  try {
+    ({ d, tf } = steelShape(c.beam.shape));
+  } catch {
+    // unknown section: schematic depth
+  }
+  const sb = 0.5;
+  // support face at x = 0
+  D.rect(-1.25, -d / 2 - 6, 1.25, d + 12);
+  // beam elevation from the setback, flanges as double lines, cut at the right
+  const xe = sb;
+  const len = 20;
+  cut(D, xe, -d / 2, len, d, "r");
+  D.line([xe, d / 2 - tf], [xe + len - 1.2, d / 2 - tf]);
+  D.line([xe, -d / 2 + tf], [xe + len - 1.2, -d / 2 + tf]);
+  const yTop = L / 2;
+  const ys = Array.from({ length: b.n }, (_, i) => yTop - b.Lev - i * b.s);
+  const xb = c.type === "shearTab" ? c.plate.a : c.angle.leg - b.Leh;
+  const w = c.type === "shearTab" ? c.plate.a + b.Leh : c.angle.leg;
+  D.rect(0, -L / 2, w, L);
+  for (const y of ys) boltEnd(D, [xb, y], b.d);
+  const grade = b.group === "A307" ? "A307" : b.group === "A" ? "A325" : "A490";
+  D.note(
+    `(${b.n}) ${inch(b.d)} dia. ${grade}-${b.threads} bolts${c.type === "doubleAngle" ? " thru beam web" : ""}, std. holes, snug tight`,
+    [xb, ys[0]],
+  );
+  if (c.type === "shearTab") {
+    D.note(`PL ${inch(c.plate.t)} x ${inch(w)} x ${inch(L)} ${c.plate.grade.replace("-PL", "")} shear tab`, [
+      w,
+      -L / 2 + 1,
+    ]);
+    D.note(`${inch(c.weld.w)} fillet weld both sides of PL, E${fmt(c.weld.FEXX, 0)}XX`, [0, L / 2 - 1]);
+  } else {
+    D.note(
+      `2L${fmt(c.angle.leg, 1)}x${fmt(c.angle.leg, 1)}x${inch(c.angle.t)} x ${inch(L)} ${c.angle.grade.replace("-PL", "")} w/ (${2 * b.n}) ${inch(b.d)} dia. ${grade} bolts to support @ ${inch(c.angle.g)} gage`,
+      [w, -L / 2 + 1],
+    );
+  }
+  D.note(`${c.beam.shape} beam (${c.beam.grade}), uncoped`, [xe + len - 4, d / 2 - 1]);
+  D.note(`Support: ${c.supporting.label}`, [-0.6, -d / 2 - 4]);
+  const off = w - xb + 1.5;
+  D.dim([xb, yTop], [xb, ys[0]], off, inch(b.Lev));
+  if (b.n > 1) D.dim([xb, ys[0]], [xb, ys[b.n - 1]], off, `${b.n - 1} @ ${inch(b.s)}`);
+  D.dim([xb, ys[b.n - 1]], [xb, -L / 2], off, inch(b.Lev));
+  D.dim([0, -L / 2], [0, L / 2], 3, inch(L));
+  const below = -(d / 2 - L / 2 + 1.5);
+  D.dim([0, -L / 2], [xb, -L / 2], below, inch(xb));
+  D.dim([xb, -L / 2], [w, -L / 2], below - 1.5, inch(w - xb));
+  D.footnote(`Beam setback ${inch(sb)}; bolt line to beam end ${inch(b.LehBeam)} min.`);
+  D.footnote("Bolts: ASTM F3125 / A307 per callout, snug-tightened (AISC 360 J3.1); holes per AISC 360 Table J3.3");
+  if (c.type === "shearTab")
+    D.footnote("Welds by AWS D1.1 certified welders; continuous special inspection per IBC 1705.2 / AISC 360 Ch. N");
+  return D.done(c.type === "shearTab" ? "Shear tab connection" : "Double angle connection", r.mark);
+}
+
 function calcDetails(p: Project, d: ProjectDesign): Detail[] {
   const out: Detail[] = [];
   const add = (x: Detail | undefined, cat: DetailCat) => x && out.push({ ...x, cat });
@@ -1863,6 +2035,12 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         break;
       case "steelTruss":
         add(steelTrussJoint(r), "steel");
+        break;
+      case "steelConnection":
+        add(steelConnection(r), "steel");
+        break;
+      case "woodConnection":
+        add(woodConnection(r), r.input.main.theta === 90 ? "floor" : "wall");
         break;
     }
   }

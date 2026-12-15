@@ -62,6 +62,8 @@ const KIND_ORDER: Record<string, number> = {
   masonryWall: 9.8,
   holdownFooting: 10.5,
   tieIn: 10.8,
+  woodConnection: 9.2,
+  steelConnection: 7.6,
   woodTruss: 1,
   steelTruss: 1.2,
   retainingWall: 10.9,
