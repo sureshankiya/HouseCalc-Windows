@@ -17,6 +17,7 @@ import {
 import { DetailsPanel } from "@/components/editors/DetailsPanel";
 import { WizardPanel } from "@/components/editors/WizardPanel";
 import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
+import { PlanSheets } from "@/components/drawings/PlanSheets";
 import { ModelView } from "@/components/model/ModelView";
 import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
@@ -70,7 +71,7 @@ function Index() {
   };
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
-  const [mode, setMode] = useState<"sheet" | "package" | "model">("sheet");
+  const [mode, setMode] = useState<"sheet" | "package" | "model" | "plans">("sheet");
   const [sheetKey, setSheetKey] = useState<string>("cover");
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | undefined>({
     tone: "info",
@@ -103,6 +104,20 @@ function Index() {
 
   const deferred = useDeferredValue(project);
   const design = useMemo(() => designProject(deferred), [deferred]);
+  /** title block of the drawing sheets */
+  const pi = deferred.info;
+  const info = useMemo(
+    () => ({
+      project: pi.name,
+      address: pi.address,
+      client: pi.client,
+      jobRef: pi.jobRef,
+      date: pi.date,
+      revision: pi.revision,
+      preparedBy: pi.preparedBy,
+    }),
+    [pi.name, pi.address, pi.client, pi.jobRef, pi.date, pi.revision, pi.preparedBy],
+  );
   const entries = useMemo(() => buildPackage(deferred, design), [deferred, design]);
   const validation = useMemo(() => validationItems(deferred, design), [deferred, design]);
   const cycle = getCycle(project.cycleId);
@@ -240,6 +255,19 @@ function Index() {
     }
   }
 
+  /** the framing plans drawn from the 3D model, numbered as in the permit set */
+  async function exportPlans() {
+    if (printBlocked() || exporting) return;
+    const base = reportFileName(deferred, "html").replace(/-calculations\.html$|\.html$/, "");
+    const name = `${base}-framing-plans.dxf`;
+    try {
+      const text = (await import("@/lib/dxf")).framingPlansDxf(deferred, design, info);
+      setMessage(saveMessage(name, await saveFile(name, text, "application/dxf")));
+    } catch (e) {
+      setMessage({ tone: "error", text: `Could not export ${name}: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
+
   /** one of the drawing-set DXFs; all three share the set's sheet numbers, drawing index and detail references */
   async function exportSet(what: "set" | "notes" | "details") {
     if (printBlocked() || exporting) return;
@@ -247,16 +275,6 @@ function Index() {
     let name = `${base}-permit-set.dxf`;
     try {
       const dxf = await import("@/lib/dxf");
-      const i = deferred.info;
-      const info = {
-        project: i.name,
-        address: i.address,
-        client: i.client,
-        jobRef: i.jobRef,
-        date: i.date,
-        revision: i.revision,
-        preparedBy: i.preparedBy,
-      };
       const tables = await dxf.scheduleTables(deferred, design, entries);
       const set = dxf.planPermitSet(deferred, design, tables);
       const file = (no: string) => no.replace(/[^\w.-]+/g, "");
@@ -662,6 +680,13 @@ function Index() {
               >
                 3D model
               </button>
+              <button
+                type="button"
+                className={`px-3 py-1.5 text-sm ${mode === "plans" ? "bg-primary text-primary-foreground" : "bg-card"}`}
+                onClick={() => setMode("plans")}
+              >
+                Drawings
+              </button>
             </div>
             <label
               className={`inline-flex items-center gap-1.5 text-sm ${frameAvailable(project) ? "" : "text-muted-foreground"}`}
@@ -702,6 +727,14 @@ function Index() {
                 activeId={activeId}
                 onSelect={setActiveId}
                 onProject={set}
+              />
+            ) : mode === "plans" ? (
+              <PlanSheets
+                project={deferred}
+                design={design}
+                info={info}
+                onProject={set}
+                onExport={() => void exportPlans()}
               />
             ) : mode === "package" ? (
               <ReportPackage project={deferred} design={design} entries={entries} />
