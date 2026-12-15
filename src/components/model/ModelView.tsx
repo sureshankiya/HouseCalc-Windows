@@ -100,6 +100,7 @@ const ANALYTICAL = 0x1d4ed8;
 const SUPPORT = 0x374151;
 const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment on its wall line
 
+const ROOF_FRAMING = new Set<string>(["rafter", "truss", "woodTruss"]);
 const layerOf = (m: ModelMember): Layer =>
   groupOf(m) === "walls" ? "walls" : groupOf(m) === "foundation" ? "foundation" : "framing";
 
@@ -361,6 +362,9 @@ export function ModelView({
       };
       // the lateral model's simplified shell, when no member carries real geometry
       const shell = !model.members.length;
+      // physical view: the lateral model framed (shear walls, the rest of the lines, roof framing, footing)
+      const framed = mode === "physical" ? model.framing.filter((f) => layers[layerOf(f)]) : [];
+      const roofFramed = framed.some((f) => ROOF_FRAMING.has(f.kind));
       if (floors && shell)
         for (const lv of model.levels) {
           const g = new THREE.PlaneGeometry(model.Lx, model.Ly);
@@ -388,7 +392,7 @@ export function ModelView({
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      for (const w of shell ? model.lines : []) {
+      for (const w of shell && !framed.length ? model.lines : []) {
         const g = new THREE.ShapeGeometry(wallShape(w));
         const grp = new THREE.Group();
         grp.add(new THREE.Mesh(g, lineMat));
@@ -397,7 +401,7 @@ export function ModelView({
         scene.add(grp);
         label(w.id, w.dir === "X" ? v3(-2, w.y0, w.z0) : v3(w.x0, w.y0 + w.length + 2, w.z0), "font-semibold");
       }
-      for (const w of model.shearWalls) {
+      for (const w of model.shearWalls.filter((q) => !framed.some((f) => f.id === q.memberId))) {
         const g = new THREE.ExtrudeGeometry(wallShape(w), { depth: SHEAR_T, bevelEnabled: false });
         g.translate(0, 0, -SHEAR_T / 2);
         const active = w.memberId === activeId;
@@ -416,7 +420,7 @@ export function ModelView({
             : v3(w.x0, w.y0 + w.length / 2, w.z0 + w.height);
         label(`${w.label}${w.ratio !== undefined ? `  ${fmt(w.ratio, 2)}` : ""}`, mid, active ? "border-blue-600" : "");
       }
-      if (roof && shell && model.roof && mode === "physical") {
+      if (roof && shell && model.roof && mode === "physical" && !roofFramed) {
         const { ridge, eave, rise } = model.roof;
         const X = model.Lx;
         const Y = model.Ly;
@@ -445,7 +449,10 @@ export function ModelView({
       }
 
       // ----- placed members -----
-      const members = model.members.filter(visible);
+      const members = [
+        ...model.members.filter(visible),
+        ...framed.filter((f) => roof || !(ROOF_FRAMING.has(f.kind) || f.kind === "ceilingJoist")),
+      ];
       const labelOf = (m: ModelMember, extra = "") =>
         `${m.label}${tags === "size" && m.tag ? ` ${m.tag}` : ""}${
           m.analytical.element?.typical || m.kind === "truss" || m.kind === "woodTruss" ? " (typ.)" : ""
@@ -538,7 +545,7 @@ export function ModelView({
               scene.add(mesh);
               scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.pts.map(V)), edgeMat));
             }
-          label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
+          if (m.label) label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
         }
         flush();
       } else {
@@ -1013,7 +1020,10 @@ export function ModelView({
   const elements = model.members.filter((m) => m.analytical.element);
   const basis = elements[0]?.analytical.element?.basis;
   const notDrawn = project.members.filter(
-    (m) => !model.members.some((x) => x.id === m.id) && !model.shearWalls.some((x) => x.id === m.id),
+    (m) =>
+      !model.members.some((x) => x.id === m.id) &&
+      !model.shearWalls.some((x) => x.id === m.id) &&
+      !(mode === "physical" && model.framing.some((x) => x.id === m.id)),
   );
 
   return (

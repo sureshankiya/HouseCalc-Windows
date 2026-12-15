@@ -18,6 +18,23 @@ describe("3D model from the lateral model", () => {
     expect(m.unplaced).toEqual([]);
   });
 
+  it("frames the lateral model for the physical view: shear walls, the rest of each line, roof, footing", () => {
+    const p = exampleProject();
+    const m = buildModel3D(p, designProject(p))!;
+    const f = m.framing;
+    // every shear wall on its line, framed with studs, plates, panels, hold-downs and anchor bolts
+    for (const w of m.shearWalls) {
+      const x = f.find((q) => q.id === w.memberId)!;
+      expect(x.physical.filter((q) => q.mat === "wood").length).toBeGreaterThan(5);
+      expect(x.physical.filter((q) => q.mat === "steel").length).toBeGreaterThanOrEqual(4);
+    }
+    // the rest of the lines as stud walls; rafters, ceiling joists and the perimeter strip footing
+    expect(f.some((q) => q.kind === "wall" && !q.label)).toBe(true);
+    expect(f.map((q) => q.kind)).toEqual(expect.arrayContaining(["rafter", "ceilingJoist", "footing"]));
+    // nothing here is analysed
+    expect(m.members).toEqual([]);
+  });
+
   it("is undefined without a lateral model", () => {
     expect(buildModel3D({ ...exampleProject(), lateral: undefined })).toBeUndefined();
   });
@@ -82,7 +99,9 @@ describe("3D model of a house-wizard building", () => {
     expect(truss.plan!.z).toBeCloseTo(upper.plan!.z + o.plate, 2);
     // a shear wall in a bearing wall: end posts and its panel only
     const front = m.members.find((x) => x.kind === "shearWall" && x.levelId === "L1")!;
-    expect(front.physical.length).toBeLessThan(8);
+    expect(front.physical.filter((q) => q.mat !== "steel").length).toBeLessThan(8);
+    // with its hold-downs and sill anchor bolts
+    expect(front.physical.some((q) => q.mat === "steel")).toBe(true);
     // a header member in the opening: the wall does not draw its own header as well
     const wall = byLabel(m.members.find((x) => x.kind === "wall")!.label);
     const lintels = wall.physical.filter((s) => s.a[2] === s.b[2] && s.d > 0.5 && s.mat === "wood");

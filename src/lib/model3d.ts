@@ -20,7 +20,7 @@
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
 import type { ProjectDesign } from "@/engine/project/design";
-import type { MemberSpec, Project } from "@/engine/project/schema";
+import type { MemberSpec, Project, WallSpec } from "@/engine/project/schema";
 import { steelShape, type SteelShape } from "@/engine/data/steel";
 
 export type CheckState = "PASS" | "FAIL" | "ERR";
@@ -154,6 +154,12 @@ export interface Model3D {
   bounds: { min: Vec; max: Vec };
   /** shear walls whose line is missing (listed so the engineer can fix the input) */
   unplaced: string[];
+  /**
+   * framing drawn from the lateral model and the members not placed on plan (physical view only, not
+   * analysed): shear walls framed on their lines, the rest of each line as stud walls, the roof framing
+   * from the rafter / truss member and ceiling joists over the plan, the strip footing under the perimeter
+   */
+  framing: ModelMember[];
 }
 
 export const NODE_TOL = 0.6; // ft: analytical ends closer than this are one node (eccentric seats, plate offsets)
@@ -366,6 +372,8 @@ export function buildMember(
   result: unknown,
   center: [number, number],
   ctx: PlanContext = { beams: [], walls: [] },
+  /** a shear wall drawn from its wall line: the line's openings within it */
+  opts: { openings?: WallSpec["openings"] } = {},
 ): Built | undefined {
   const pl = m.plan;
   if (!pl) return undefined;
@@ -521,7 +529,7 @@ export function buildMember(
         return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) > -0.5 && Math.max(p1.s, p2.s) < p1.len + 0.5;
       });
     if (host) physical.length = 0;
-    const openings = m.kind === "wall" ? m.openings : [];
+    const openings = m.kind === "wall" ? m.openings : (opts.openings ?? []);
     const inOpening = (s: number) => openings.some((o) => s > o.x1 + 1e-6 && s < o.x2 - 1e-6);
     const studAt = (s: number, top = zs1, bot = zs0) =>
       physical.push({ a: at(s, bot), b: at(s, top), w: P, d: t, yaw, mat: "wood" });
@@ -551,6 +559,35 @@ export function buildMember(
         const sill = z + nb * P + (o.sill ?? 0);
         physical.push({ a: at(o.x1, sill - P / 2), b: at(o.x2, sill - P / 2), w: t, d: P, mat: "wood" });
         for (let s = o.x1 + spacing; s < o.x2; s += spacing) studAt(s, sill - P, zs0);
+      }
+    }
+    if (m.kind === "shearWall") {
+      // hold-downs at the end posts (body on the inside face of the post, anchor rod into the foundation)
+      const steel = (a: Vec, b: Vec, w: number, d: number) => physical.push({ a, b, w, d, yaw, mat: "steel" });
+      const plies = m.endPost.plies;
+      if (m.holdownId || m.rod) {
+        const rd = (m.rod?.d ?? m.holdownAnchor?.d ?? 0.625) * IN;
+        const emb = (m.holdownAnchor?.hef ?? 12) * IN;
+        for (const s of [plies * P + 1.25 * IN, len - plies * P - 1.25 * IN]) {
+          if (m.rod) steel(at(s, z - emb), at(s, z + H), rd, rd);
+          else {
+            steel(at(s, zs0), at(s, zs0 + 12 * IN), 2.5 * IN, 3 * IN);
+            steel(at(s, z - emb), at(s, zs0 + 2 * IN), rd, rd);
+          }
+        }
+      }
+      // sill anchor bolts: within 12 in. of the ends, then at their spacing (none in a door opening)
+      if (m.sill.type !== "framing") {
+        const bd = m.sill.d * IN;
+        const sp = m.sill.spacing * IN;
+        const ends = [9 * IN, len - 9 * IN];
+        const n = Math.max(1, Math.ceil((ends[1] - ends[0]) / sp));
+        for (let i = 0; i <= n; i++) {
+          const s = ends[0] + ((ends[1] - ends[0]) * i) / n;
+          if (openings.some((o) => o.type === "door" && s > o.x1 && s < o.x2)) continue;
+          steel(at(s, z - m.sill.embed * IN), at(s, z + nb * P + 0.5 * IN), bd, bd);
+          steel(at(s, z + nb * P), at(s, z + nb * P + 0.25 * IN), 3 * IN, 3 * IN);
+        }
       }
     }
     // sheathing: exterior face (structural panel); a shear wall's second side as listed
@@ -1134,6 +1171,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     }
   }
   if (!members.length && !levels.length) return undefined;
+  const framing = lat?.stories.length && roof ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
 
   const nodes = mergeNodes(
     members.flatMap((m) => [...m.analytical.lines.flat(), ...m.analytical.supports.map((s) => s.at)]),
@@ -1184,8 +1222,176 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     memberLevels,
     bounds: { min, max },
     unplaced,
+    framing,
   };
 }
+
+const ROOF_KINDS = new Set<MemberSpec["kind"]>(["rafter", "truss", "woodTruss"]);
+
+/** framing for the physical view from the lateral model (see Model3D.framing) */
+function frameLateral(
+  p: Project,
+  design: ProjectDesign | undefined,
+  lines: ModelWall[],
+  shearWalls: ModelWall[],
+  roof: NonNullable<Model3D["roof"]>,
+  placed: MemberSpec[],
+  ctx: PlanContext,
+): ModelMember[] {
+  const lat = p.lateral!;
+  const center: [number, number] = [lat.Lx / 2, lat.Ly / 2];
+  const out: ModelMember[] = [];
+  const add = (m: MemberSpec, label: string, opts?: Parameters<typeof buildMember>[4]) => {
+    const o = design?.outcomes.get(m.id);
+    const built = buildMember(m, o?.result, center, ctx, opts);
+    if (!built?.physical.length && !built?.panels?.length) return;
+    const pts = [...built.physical.flatMap((q) => [q.a, q.b]), ...(built.panels ?? []).flatMap((q) => q.pts)];
+    out.push({
+      id: m.id,
+      k: 0,
+      label,
+      kind: m.kind,
+      levelId: m.levelId,
+      ...built,
+      panels: built.panels ?? [],
+      tag: sizeTag(m),
+      at: [
+        pts.reduce((q, v) => q + v[0], 0) / pts.length,
+        pts.reduce((q, v) => q + v[1], 0) / pts.length,
+        pts.reduce((q, v) => Math.max(q, v[2]), -Infinity),
+      ],
+      state: o?.error ? "ERR" : o?.result?.pass ? "PASS" : o?.result ? "FAIL" : undefined,
+      ratio: o?.result?.governing.ratio,
+      callout: o?.result?.callout,
+    });
+  };
+  const end = (w: ModelWall, s: number): [number, number] => (w.dir === "X" ? [w.x0 + s, w.y0] : [w.x0, w.y0 + s]);
+  const opening = (o: ModelOpening, from: number, label: string): WallSpec["openings"][number] => ({
+    label,
+    x1: Math.max(0, o.x - from),
+    x2: o.x + o.w - from,
+    kings: 1,
+    type: o.type,
+    head: o.sill + o.h,
+    sill: o.sill,
+  });
+
+  // shear walls on their lines: framed, with the line's openings within them
+  for (const w of shearWalls) {
+    const m = p.members.find((x) => x.id === w.memberId);
+    if (m?.kind !== "shearWall") continue;
+    const [x1, y1] = end(w, 0);
+    const [x2, y2] = end(w, w.length);
+    add({ ...m, plan: { x1, y1, x2, y2, z: w.z0 } }, `${m.mark}${w.ratio !== undefined ? `  ${fmtR(w.ratio)}` : ""}`, {
+      openings: w.openings.map((o) => opening(o, 0, m.mark)),
+    });
+  }
+
+  // the rest of each line: stud walls (stud of the shear walls on the line, else 2x4 @ 16 in.)
+  const along = (w: ModelWall, a: [number, number], b: [number, number]) => {
+    const ax = w.dir === "X" ? 0 : 1;
+    const off = Math.max(
+      Math.abs(a[1 - ax] - (w.dir === "X" ? w.y0 : w.x0)),
+      Math.abs(b[1 - ax] - (w.dir === "X" ? w.y0 : w.x0)),
+    );
+    const base = w.dir === "X" ? w.x0 : w.y0;
+    return off < 0.75
+      ? ([Math.min(a[ax], b[ax]) - base, Math.max(a[ax], b[ax]) - base] as [number, number])
+      : undefined;
+  };
+  for (const w of lines) {
+    const covered: [number, number][] = [];
+    for (const sw of shearWalls)
+      if (sw.dir === w.dir && Math.abs(sw.z0 - w.z0) < 0.1) {
+        const c = along(w, end(sw, 0), end(sw, sw.length));
+        if (c) covered.push(c);
+      }
+    for (const m of placed)
+      if (
+        (m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall") &&
+        Math.abs(m.plan!.z - w.z0) < 0.5
+      ) {
+        const c = along(w, [m.plan!.x1, m.plan!.y1], [m.plan!.x2 ?? m.plan!.x1, m.plan!.y2 ?? m.plan!.y1]);
+        if (c) covered.push(c);
+      }
+    covered.sort((a, b) => a[0] - b[0]);
+    const free: [number, number][] = [];
+    let x = 0;
+    for (const [a, b] of covered) {
+      if (a - x > 1) free.push([x, a]);
+      x = Math.max(x, b);
+    }
+    if (w.length - x > 1) free.push([x, w.length]);
+    const sw = p.members.find(
+      (m) => m.kind === "shearWall" && shearWalls.some((q) => q.memberId === m.id && q.dir === w.dir && q.z0 === w.z0),
+    );
+    const stud = sw?.kind === "shearWall" ? sw.stud : { size: "2x4", spacing: 16 };
+    free.forEach(([a, b], i) => {
+      const [x1, y1] = end(w, a);
+      const [x2, y2] = end(w, b);
+      const spec = {
+        kind: "wall",
+        id: `frame-${w.id}-${i}`,
+        mark: w.label,
+        levelId: "",
+        size: stud.size,
+        spacing: stud.spacing,
+        plateHeight: w.height,
+        topPlates: 2,
+        bottomPlates: 1,
+        sheathing: "both",
+        openings: w.openings
+          .filter((o) => o.x < b && o.x + o.w > a)
+          .map((o) => {
+            const q = opening(o, a, w.label);
+            return { ...q, x1: Math.max(0, q.x1), x2: Math.min(b - a, q.x2) };
+          }),
+        plan: { x1, y1, x2, y2, z: w.z0 },
+      } as unknown as MemberSpec;
+      add(spec, "");
+    });
+  }
+
+  // roof framing over the plan from the rafter / truss member, and the ceiling joists, when none is placed
+  const top = Math.max(...lines.map((w) => w.z0 + w.height), roof.eave);
+  const area = { x1: 0, y1: 0, x2: lat.Lx, y2: lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
+  const depth = (size: string) => (dressed(size)?.d ?? 7.25) * IN;
+  if (!placed.some((m) => ROOF_KINDS.has(m.kind))) {
+    const rf = p.members.find((m) => ROOF_KINDS.has(m.kind) && m.status !== "existing");
+    if (rf?.kind === "rafter") add({ ...rf, plan: { ...area, z: top + depth(rf.size), rise: roof.rise } }, rf.mark);
+    else if (rf) add({ ...rf, plan: { ...area, z: top, rise: roof.rise } }, rf.mark);
+  }
+  // ridge beam along the ridge, top flush with the rafters
+  const rb = p.members.find((m) => m.kind === "beam" && m.role === "ridge" && !m.plan);
+  const rr = p.members.find((m) => m.kind === "rafter");
+  if (rb?.kind === "beam" && rr?.kind === "rafter" && !placed.some((m) => m.kind === "beam" && m.role === "ridge")) {
+    const zt = top + depth(rr.size) + roof.rise;
+    const along: [number, number, number, number] =
+      roof.ridge === "X" ? [0, lat.Ly / 2, lat.Lx, lat.Ly / 2] : [lat.Lx / 2, 0, lat.Lx / 2, lat.Ly];
+    add({ ...rb, plan: { x1: along[0], y1: along[1], x2: along[2], y2: along[3], z: zt } }, rb.mark);
+  }
+  if (!placed.some((m) => m.kind === "ceilingJoist")) {
+    const cj = p.members.find((m) => m.kind === "ceilingJoist" && m.status !== "existing");
+    if (cj?.kind === "ceilingJoist") add({ ...cj, plan: { ...area, x1: 0.125, z: top + depth(cj.size) } }, cj.mark);
+  }
+
+  // strip footing under the perimeter lines of the lowest story, when no footing is placed
+  if (!placed.some((m) => m.kind === "footing")) {
+    const ft = p.members.find((m) => m.kind === "footing" && m.type === "strip" && m.status !== "existing");
+    const z0 = Math.min(...lines.map((w) => w.z0));
+    if (ft?.kind === "footing")
+      for (const w of lines.filter((q) => q.z0 === z0)) {
+        const pos = w.dir === "X" ? w.y0 : w.x0;
+        if (pos > 0.01 && pos < (w.dir === "X" ? lat.Ly : lat.Lx) - 0.01) continue;
+        const [x1, y1] = end(w, 0);
+        const [x2, y2] = end(w, w.length);
+        add({ ...ft, plan: { x1, y1, x2, y2, z: z0 } }, "");
+      }
+  }
+  return out;
+}
+
+const fmtR = (v: number) => (Math.round(v * 100) / 100).toFixed(2);
 
 /** a point along an element, x ft from its start */
 export const alongElement = (e: ElementResult, x: number): Vec => lerp(e.a, e.b, e.total > 0 ? x / e.total : 0);
