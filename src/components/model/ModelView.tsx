@@ -20,6 +20,23 @@ import { ModelTables } from "./ModelTables";
 import { analyseFrame, type FrameResult } from "@/lib/frameModel";
 import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
+import { ModelEditor, type EditState } from "./ModelEditor";
+import {
+  addLocation,
+  copyLocation,
+  DRAW_LABEL,
+  DRAW_SHAPE,
+  deleteLocation,
+  drawMember,
+  levelRows,
+  locations,
+  moveLocation,
+  shapeOfMember,
+  snapPoint,
+  type DrawKind,
+  type LocRef,
+  type P2,
+} from "@/lib/modelEdit";
 import {
   alongElement,
   buildModel3D,
@@ -163,7 +180,7 @@ export function ModelView({
   }, [project, design, frameRun]);
   const host = useRef<HTMLDivElement>(null);
   const setViewRef = useRef<(v: View) => void>(undefined);
-  const camState = useRef<{ pos: T.Vector3; target: T.Vector3; zoom: number }>(undefined);
+  const camState = useRef<{ pos: T.Vector3; target: T.Vector3; zoom: number; half: number }>(undefined);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
   const [mode, setMode] = useState<Mode>("physical");
@@ -192,10 +209,157 @@ export function ModelView({
   /** "all", "only:<level id>" or "upto:<level id>" */
   const [level, setLevel] = useState("all");
 
+  // ----- model editing (physical view): tools, work level, picked points
+  const [editing, setEditing] = useState(false);
+  const [ed, setEdState] = useState<EditState>(() => ({
+    tool: "select",
+    draw: "beam",
+    levelId: project.structures[0]?.levels[0]?.id ?? "",
+    offset: 0,
+    dir: "auto",
+    ortho: true,
+    copy: "typical",
+    dz: 0,
+  }));
+  const setEd = (patch: Partial<EditState>) => {
+    pending.current = [];
+    setNPend(0);
+    setEdState((x) => ({ ...x, ...patch }));
+  };
+  const pending = useRef<P2[]>([]);
+  const [nPend, setNPend] = useState(0);
+  const [editMsg, setEditMsg] = useState("");
+
   const presentTypes = useMemo(
     () => LOAD_TYPES.filter((t) => model?.members.some((m) => (m.analytical.element?.loads[t]?.length ?? 0) > 0)),
     [model],
   );
+
+  const lvRows = useMemo(() => levelRows(project, model?.datums), [project, model]);
+  const workRow = lvRows.find((r) => r.id === ed.levelId) ?? lvRows[0];
+  const workZ = workRow?.z ?? 0;
+  /** what the next click needs */
+  const need = (): "point" | "line" | "area" =>
+    ed.draw.startsWith("loc:") ? shapeOfMember(project, ed.draw.slice(4)) : DRAW_SHAPE[ed.draw as DrawKind];
+  const editPrompt = !editing
+    ? ""
+    : editMsg ||
+      (ed.tool === "select"
+        ? "Click a member to select it (Delete: remove the location, Esc: clear)."
+        : ed.tool === "draw"
+          ? need() === "point"
+            ? "Click the point."
+            : nPend
+              ? need() === "area"
+                ? "Click the opposite corner (Esc: cancel)."
+                : "Click the end point (Esc: cancel)."
+              : need() === "area"
+                ? "Click the first corner."
+                : "Click the start point."
+          : !ed.sel || !locations(project).some((l) => l.id === ed.sel!.id && l.k === ed.sel!.k)
+            ? "Select a member first (Select tool)."
+            : nPend
+              ? `Click the ${ed.tool === "move" ? "new" : "copy"} position of the base point.`
+              : "Click the base point.");
+  /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
+  const pick = (at: P2 | undefined, hit: LocRef | undefined) => {
+    setEditMsg("");
+    if (!onProject) return;
+    if (ed.tool === "select") {
+      setEdState((x) => ({ ...x, sel: hit }));
+      if (hit) onSelect(hit.id);
+      return;
+    }
+    if (!at) return;
+    const pts = [...pending.current, at];
+    if (ed.tool === "draw") {
+      const shape = need();
+      if (shape !== "point" && pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      pending.current = [];
+      setNPend(0);
+      const [a, b] = pts;
+      let id = "";
+      try {
+        onProject((p) => {
+          if (ed.draw.startsWith("loc:")) {
+            id = ed.draw.slice(4);
+            const m = p.members.find((x) => x.id === id);
+            const z = m?.plan ? undefined : workZ + ed.offset;
+            return addLocation(p, id, a, shape === "point" ? undefined : b, z);
+          }
+          const r = drawMember(p, ed.draw as DrawKind, workRow?.id ?? ed.levelId, a, b, {
+            z: workZ,
+            height: workRow?.height ?? 9,
+            offset: ed.offset,
+            dir: ed.dir === "auto" ? undefined : ed.dir,
+          });
+          id = r.id;
+          return r.project;
+        });
+        if (id) onSelect(id);
+        setEditMsg(
+          ed.draw.startsWith("loc:")
+            ? "Location added (same mark, one design)."
+            : `${DRAW_LABEL[ed.draw as DrawKind]} drawn — sizes from the template; set the size and loads in the editor.`,
+        );
+      } catch (e) {
+        setEditMsg(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
+    // move / copy: base point, then the new position
+    if (!ed.sel) return;
+    if (pts.length < 2) {
+      pending.current = pts;
+      setNPend(1);
+      return;
+    }
+    pending.current = [];
+    setNPend(0);
+    const d: [number, number, number] = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], ed.dz];
+    const sel = ed.sel;
+    if (ed.tool === "move") onProject((p) => moveLocation(p, sel, d));
+    else {
+      let id = sel.id;
+      let k = sel.k;
+      onProject((p) => {
+        const r = copyLocation(p, sel, d, ed.copy);
+        id = r.id;
+        const m = r.project.members.find((x) => x.id === r.id);
+        k = ed.copy === "typical" ? (m?.plan?.also?.length ?? 0) : 0;
+        return r.project;
+      });
+      setEdState((x) => ({ ...x, sel: { id, k } }));
+      if (id !== sel.id) onSelect(id);
+    }
+  };
+  const editRef = useRef({ pick, editing, ed, need, project });
+  editRef.current = { pick, editing, ed, need, project };
+  // Esc: cancel the picked points (else clear the selection); Delete: remove the selected location
+  useEffect(() => {
+    if (!editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
+      const { ed: s } = editRef.current;
+      if (e.key === "Escape") {
+        if (pending.current.length) {
+          pending.current = [];
+          setNPend(0);
+        } else setEdState((x) => ({ ...x, sel: undefined, tool: "select" }));
+      } else if ((e.key === "Delete" || e.key === "Backspace") && s.sel && onProject) {
+        const sel = s.sel;
+        onProject((p) => deleteLocation(p, sel, "unplace"));
+        setEdState((x) => ({ ...x, sel: undefined }));
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing, onProject]);
 
   useEffect(() => {
     const el = host.current;
@@ -459,8 +623,8 @@ export function ModelView({
         }${extra}`;
 
       // structural grids and level datums (drawing aids)
-      if (grids) {
-        const gz = model.datums[0]?.z ?? 0;
+      if (grids || editing) {
+        const gz = editing ? workZ : (model.datums[0]?.z ?? 0);
         const gmat = new THREE.LineDashedMaterial({ color: 0x6b7280, dashSize: R * 0.05, gapSize: R * 0.02 });
         for (const g of model.grids) {
           const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([v3(...g.a, gz), v3(...g.b, gz)]), gmat);
@@ -517,7 +681,7 @@ export function ModelView({
           ? new THREE.LineBasicMaterial({ color: 0x111111 })
           : new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
         for (const m of members) {
-          const active = m.id === activeId;
+          const active = editing && ed.sel ? m.id === ed.sel.id && m.k === ed.sel.k : m.id === activeId;
           for (const st of m.physical) {
             const spec = MAT[st.mat ?? "wood"];
             const panel = st.mat === "sheathing" || st.mat === "gypsum";
@@ -531,7 +695,7 @@ export function ModelView({
             } else if (structural && colorBy === "type") color = TYPE_COLOR[groupOf(m)];
             else if (structural && colorBy === "check") color = STATE_COLOR[m.state ?? "none"];
             if (active && structural) color = ACTIVE;
-            addStick(st, matFor(color, opacity), m.id, spec.edges || bw ? edgeMat : undefined);
+            addStick(st, matFor(color, opacity), `${m.id}#${m.k}`, spec.edges || bw ? edgeMat : undefined);
           }
           if (sheathing && !bw)
             for (const q of m.panels) {
@@ -541,6 +705,7 @@ export function ModelView({
               // one face, where a sheathing box shows two: more opaque to read the same
               const mesh = new THREE.Mesh(g, matFor(MAT[q.mat].color, Math.min(1, MAT[q.mat].opacity * 1.6)));
               mesh.userData.memberId = m.id;
+              mesh.userData.k = m.k;
               pickable.push(mesh);
               scene.add(mesh);
               scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.pts.map(V)), edgeMat));
@@ -903,7 +1068,8 @@ export function ModelView({
       const resize = () => {
         const w = el.clientWidth;
         const h = el.clientHeight;
-        const half = R * 1.25;
+        // while editing the view keeps its scale as members are added (no jump on every click)
+        const half = editing && camState.current ? camState.current.half : R * 1.25;
         const a = w / h;
         camera.left = -half * Math.max(a, 1);
         camera.right = half * Math.max(a, 1);
@@ -931,8 +1097,20 @@ export function ModelView({
         controls.target.copy(saved.target);
         controls.update();
       } else setView("iso");
+      // the frustum scale: fitted to the model, held while editing
+      camState.current = {
+        pos: camera.position.clone(),
+        target: controls.target.clone(),
+        zoom: camera.zoom,
+        half: editing && camState.current ? camState.current.half : R * 1.25,
+      };
       controls.addEventListener("change", () => {
-        camState.current = { pos: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom };
+        camState.current = {
+          pos: camera.position.clone(),
+          target: controls.target.clone(),
+          zoom: camera.zoom,
+          half: editing && camState.current ? camState.current.half : R * 1.25,
+        };
         render();
       });
       const ro = new ResizeObserver(resize);
@@ -940,32 +1118,123 @@ export function ModelView({
       resize();
       applyCut();
 
-      // click (not drag) on a member → edit it
+      // click (not drag) on a member → edit it; while editing: the tools
       const ray = new THREE.Raycaster();
       ray.params.Line = { threshold: sym * 0.8 };
+      const ndc = (e: PointerEvent) => {
+        const r = renderer.domElement.getBoundingClientRect();
+        return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      };
+      /** member and location under the pointer ("id#k" on batched pieces) */
+      const hitOf = (e: PointerEvent): LocRef | undefined => {
+        ray.setFromCamera(ndc(e), camera);
+        const raw = (h: T.Intersection) =>
+          (h.object.userData.memberId as string | undefined)
+            ? `${h.object.userData.memberId}#${h.object.userData.k ?? 0}`
+            : (h.object.userData.ids as string[] | undefined)?.[Math.floor((h.faceIndex ?? 0) / 12)];
+        const hit = ray.intersectObjects(pickable, false).map(raw).find(Boolean);
+        if (!hit) return undefined;
+        const [id, k] = hit.split("#");
+        return { id, k: Number(k) || 0 };
+      };
+      // work plane at the level datum, snap marker and rubber band (editing only)
+      const workPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -workZ);
+      const markEl = document.createElement("div");
+      markEl.className =
+        "pointer-events-none whitespace-nowrap rounded-sm border border-amber-600 bg-white/90 px-1 text-[10px] leading-tight text-black";
+      const markObj = new CSS2DObject(markEl);
+      markObj.visible = false;
+      markObj.center.set(-0.05, 1.2);
+      scene.add(markObj);
+      const dot = new THREE.Mesh(
+        new THREE.BoxGeometry(sym * 0.9, sym * 0.9, sym * 0.9),
+        // transparent pass (drawn after the see-through shell and sheathing), always on top
+        new THREE.MeshBasicMaterial({ color: 0xd97706, depthTest: false, transparent: true }),
+      );
+      dot.visible = false;
+      dot.renderOrder = 10;
+      scene.add(dot);
+      // rubber band: thin bars (a 1 px line is lost against the model)
+      const band = new THREE.Group();
+      const bandMat = new THREE.MeshBasicMaterial({ color: 0xd97706, depthTest: false, transparent: true });
+      band.visible = false;
+      band.renderOrder = 10;
+      scene.add(band);
+      const snapAt = (e: PointerEvent) => {
+        ray.setFromCamera(ndc(e), camera);
+        const v = new THREE.Vector3();
+        if (!ray.ray.intersectPlane(workPlane, v)) return undefined;
+        // 12 px in plan feet at the current zoom
+        const tol = ((camera.right - camera.left) / camera.zoom / Math.max(renderer.domElement.clientWidth, 1)) * 12;
+        const pend = pending.current;
+        const s = editRef.current;
+        return snapPoint(s.project, [v.x, -v.z], tol, {
+          from: pend[pend.length - 1],
+          // ortho keeps lines and moves square to the grid; an area's second corner is diagonal by nature
+          ortho: s.ed.ortho && !(s.ed.tool === "draw" && s.need() === "area"),
+        });
+      };
+      const GLYPH: Record<string, string> = {
+        grid: "⊕ grid",
+        end: "□ end",
+        mid: "△ mid",
+        "on grid": "× on grid",
+        increment: "+",
+      };
+      const onMove = (e: PointerEvent) => {
+        const s = editRef.current;
+        if (!s.editing || s.ed.tool === "select") {
+          if (markObj.visible || band.visible) {
+            markObj.visible = dot.visible = band.visible = false;
+            render();
+          }
+          return;
+        }
+        const sn = snapAt(e);
+        if (!sn) return;
+        const at = v3(sn.at[0], sn.at[1], workZ);
+        markObj.position.copy(at);
+        dot.position.copy(at);
+        markEl.textContent = `${GLYPH[sn.kind]}${sn.name ? ` ${sn.name}` : ""}  X ${fmt(sn.at[0], 2)}  Y ${fmt(sn.at[1], 2)}  EL ${fmtFtIn(workZ)}`;
+        markObj.visible = dot.visible = true;
+        const p0 = pending.current[pending.current.length - 1];
+        if (p0) {
+          const area = s.ed.tool === "draw" && s.need() === "area";
+          const pts: P2[] = area ? [p0, [sn.at[0], p0[1]], sn.at, [p0[0], sn.at[1]], p0] : [p0, sn.at];
+          for (const c of band.children) (c as T.Mesh).geometry.dispose();
+          band.clear();
+          const t = sym * 0.3;
+          for (let i = 1; i < pts.length; i++) {
+            const bar = stick({ a: [...pts[i - 1], workZ], b: [...pts[i], workZ], w: t, d: t }, bandMat);
+            bar.renderOrder = 10;
+            band.add(bar);
+          }
+          band.visible = true;
+        } else band.visible = false;
+        render();
+      };
       let down: { x: number; y: number } | undefined;
       const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY });
       const onUp = (e: PointerEvent) => {
-        if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
-        const r = renderer.domElement.getBoundingClientRect();
-        ray.setFromCamera(
-          new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1),
-          camera,
-        );
-        const idOf = (h: T.Intersection) =>
-          (h.object.userData.memberId as string | undefined) ??
-          (h.object.userData.ids as string[] | undefined)?.[Math.floor((h.faceIndex ?? 0) / 12)];
-        const hit = ray.intersectObjects(pickable, false).find(idOf);
-        if (hit) selectRef.current(idOf(hit)!);
+        if (e.button !== 0 || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+        const s = editRef.current;
+        if (s.editing) {
+          s.pick(s.ed.tool === "select" ? undefined : snapAt(e)?.at, s.ed.tool === "select" ? hitOf(e) : undefined);
+          return;
+        }
+        const hit = hitOf(e);
+        if (hit) selectRef.current(hit.id);
       };
       renderer.domElement.addEventListener("pointerdown", onDown);
       renderer.domElement.addEventListener("pointerup", onUp);
+      renderer.domElement.addEventListener("pointermove", onMove);
 
       cleanup = () => {
         ro.disconnect();
         controls.dispose();
         renderer.domElement.removeEventListener("pointerdown", onDown);
         renderer.domElement.removeEventListener("pointerup", onUp);
+        renderer.domElement.removeEventListener("pointermove", onMove);
         scene.traverse((o) => {
           const m = o as T.Mesh;
           m.geometry?.dispose();
@@ -1000,13 +1269,34 @@ export function ModelView({
     tags,
     presentTypes,
     level,
+    editing,
+    workZ,
+    ed.sel,
   ]);
 
+  const editor = (part: "tools" | "settings") =>
+    onProject ? (
+      <ModelEditor
+        part={part}
+        project={project}
+        design={design}
+        datums={model?.datums ?? []}
+        ed={ed}
+        setEd={setEd}
+        prompt={editPrompt}
+        onProject={onProject}
+        onSelect={onSelect}
+      />
+    ) : null;
   if (!model)
     return (
-      <div className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground">
-        No building geometry yet. Give members a plan location (Plan location in the member editor), set up the lateral
-        model (plan dimensions, stories, wall lines, shear walls), or generate a house with the House wizard.
+      <div className="space-y-2">
+        <div className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground">
+          No building geometry yet. Set up the structural grid below and draw the members in the 3D view, give members a
+          plan location (Plan location in the member editor), set up the lateral model (plan dimensions, stories, wall
+          lines, shear walls), or generate a house with the House wizard.
+        </div>
+        {editor("settings")}
       </div>
     );
 
@@ -1031,11 +1321,35 @@ export function ModelView({
       <div className="flex flex-wrap items-center gap-2">
         <div className="inline-flex overflow-hidden rounded-md border border-border">
           {(["physical", "analytical", "results"] as Mode[]).map((k) => (
-            <button key={k} type="button" className={seg(mode === k)} onClick={() => setMode(k)}>
+            <button
+              key={k}
+              type="button"
+              className={seg(mode === k)}
+              onClick={() => {
+                setMode(k);
+                if (k !== "physical") setEditing(false);
+              }}
+            >
               {{ physical: "Physical", analytical: "Analytical", results: "Results" }[k]}
             </button>
           ))}
         </div>
+        {onProject ? (
+          <button
+            type="button"
+            className={`rounded-md border px-2.5 py-1 text-xs ${editing ? "border-amber-600 bg-amber-50 font-semibold" : "border-border bg-card hover:bg-muted"}`}
+            title="Draw, move, copy and delete members on the structural grid (physical view)"
+            onClick={() => {
+              if (!editing) setMode("physical");
+              setEditing(!editing);
+              pending.current = [];
+              setNPend(0);
+              setEditMsg("");
+            }}
+          >
+            {editing ? "✎ Editing — done" : "✎ Edit model"}
+          </button>
+        ) : null}
         {(["iso", "plan", "front", "side"] as View[]).map((v) => (
           <button key={v} type="button" className={btn} onClick={() => setViewRef.current?.(v)}>
             {{ iso: "3D", plan: "Plan", front: "Front (Y−)", side: "Side (X+)" }[v]}
@@ -1086,7 +1400,7 @@ export function ModelView({
             </label>
           </>
         )}
-        {model.roof && !model.members.length ? (
+        {model.roof && (!model.members.length || editing) ? (
           <>
             <label className={chk}>
               <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} /> Roof
@@ -1099,7 +1413,7 @@ export function ModelView({
         <label className={chk}>
           <input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels
         </label>
-        {model.members.length ? (
+        {model.members.length || editing ? (
           <>
             <span className="mx-1 h-4 w-px bg-border" />
             {model.memberLevels.length > 1 ? (
@@ -1130,7 +1444,7 @@ export function ModelView({
           </>
         ) : null}
       </div>
-      {model.members.length ? (
+      {model.members.length || editing ? (
         <div className="flex flex-wrap items-center gap-2">
           <label className={chk}>
             <input type="checkbox" checked={grids} onChange={(e) => setGrids(e.target.checked)} /> Grids &amp; levels
@@ -1203,6 +1517,7 @@ export function ModelView({
         </div>
       ) : null}
 
+      {editing ? editor("tools") : null}
       <div className="relative">
         <div
           ref={host}
@@ -1311,8 +1626,12 @@ export function ModelView({
                 : ""}
           </span>
         )}
-        <span>Drag: rotate · Right-drag: pan · Wheel: zoom · Click a member to edit it.</span>
+        <span>
+          Drag: rotate · Right-drag: pan · Wheel: zoom ·{" "}
+          {editing ? "Plan view for drawing; snaps: ⊕ grid, □ end, △ mid, × on grid." : "Click a member to edit it."}
+        </span>
       </div>
+      {editing ? editor("settings") : null}
       <p className="text-xs text-muted-foreground">
         Plan {fmtFtIn(model.Lx)} × {fmtFtIn(model.Ly)}
         {model.roof

@@ -1191,7 +1191,17 @@ export const assemblySchema = z.object({
 export const structureSchema = z.object({
   id: z.string(),
   name: z.string(),
-  levels: z.array(z.object({ id: z.string(), name: z.string(), number: z.number().int().min(0) })).min(1),
+  levels: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        number: z.number().int().min(0),
+        /** 3D model datum: elevation the level's walls and posts stand on (top of slab / subfloor), ft */
+        elevation: num.optional(),
+      }),
+    )
+    .min(1),
 });
 
 export const drawingSchema = z.object({

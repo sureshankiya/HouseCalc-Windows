@@ -1170,7 +1170,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       });
     }
   }
-  if (!members.length && !levels.length) return undefined;
+  if (!members.length && !levels.length && !p.grids?.length) return undefined;
   const framing = lat?.stories.length && roof ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
 
   const nodes = mergeNodes(
@@ -1179,6 +1179,8 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
 
   const pts: Vec[] = members.flatMap((m) => m.physical.flatMap((s) => [s.a, s.b]));
   if (lat?.stories.length && roof) pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
+  // grids only (a model being set up): the grid extents, one story high
+  if (!pts.length) for (const g of p.grids ?? []) pts.push([g.x1, g.y1, 0], [g.x2, g.y2, MIN_HEIGHT]);
   const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
   const max: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.max(s, v[i]), -Infinity)) as Vec;
   const memberLevels = p.structures.flatMap((st) =>
@@ -1191,6 +1193,8 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       ? p.grids.map((g) => ({ name: g.name, a: [g.x1, g.y1] as [number, number], b: [g.x2, g.y2] as [number, number] }))
       : gridLines(placed, min, max),
     datums: memberLevels.flatMap((l) => {
+      const set = p.structures.flatMap((st) => st.levels).find((x) => x.id === l.id)?.elevation;
+      if (set !== undefined) return [{ id: l.id, name: l.name, z: set }];
       const on = placed.filter((m) => m.levelId === l.id);
       const base = on.filter((m) => STANDING.has(m.kind)).map((m) => m.plan!.z);
       // no walls or posts: the underside of the level's framing (top of plate), by its typical piece depth
@@ -1390,6 +1394,9 @@ function frameLateral(
   }
   return out;
 }
+
+/** height of the empty box drawn around a grid-only model, ft */
+const MIN_HEIGHT = 10;
 
 const fmtR = (v: number) => (Math.round(v * 100) / 100).toFixed(2);
 

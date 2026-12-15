@@ -18,6 +18,7 @@ import { DetailsPanel } from "@/components/editors/DetailsPanel";
 import { WizardPanel } from "@/components/editors/WizardPanel";
 import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
 import { ModelView } from "@/components/model/ModelView";
+import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
@@ -52,7 +53,21 @@ const primary =
   "rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90";
 
 function Index() {
-  const [project, setProject] = useState<Project>(() => exampleProject());
+  const [project, setRawProject] = useState<Project>(() => exampleProject());
+  /** undo / redo: project states before each change; a burst of changes within 600 ms is one step */
+  const hist = useRef<{ past: Project[]; future: Project[]; t: number; cur: Project }>({
+    past: [],
+    future: [],
+    t: 0,
+    cur: project,
+  });
+  const [, setHistTick] = useState(0);
+  /** a different project (new, open, example): history starts over */
+  const setProject = (p: Project) => {
+    hist.current = { past: [], future: [], t: 0, cur: p };
+    setRawProject(p);
+    setHistTick((n) => n + 1);
+  };
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
   const [mode, setMode] = useState<"sheet" | "package" | "model">("sheet");
@@ -94,7 +109,55 @@ function Index() {
   const active = project.members.find((m) => m.id === activeId);
   const entry = entries.find((e) => e.key === sheetKey) ?? entries[0];
 
-  const set = (fn: (p: Project) => Project) => setProject((p) => fn(p));
+  const set = (fn: (p: Project) => Project) => {
+    const h = hist.current;
+    const next = fn(h.cur);
+    if (next === h.cur) return;
+    const now = Date.now();
+    if (now - h.t > 600) h.past = [...h.past.slice(-99), h.cur];
+    h.t = now;
+    h.future = [];
+    h.cur = next;
+    setRawProject(next);
+    setHistTick((n) => n + 1);
+  };
+  const undo = () => {
+    const h = hist.current;
+    const prev = h.past.pop();
+    if (!prev) return;
+    h.future = [h.cur, ...h.future];
+    h.cur = prev;
+    h.t = 0;
+    setRawProject(prev);
+    setHistTick((n) => n + 1);
+  };
+  const redo = () => {
+    const h = hist.current;
+    const [next, ...rest] = h.future;
+    if (!next) return;
+    h.past = [...h.past, h.cur];
+    h.future = rest;
+    h.cur = next;
+    h.t = 0;
+    setRawProject(next);
+    setHistTick((n) => n + 1);
+  };
+  // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) outside text fields, where the field's own undo applies
+  const keys = useRef({ undo, redo });
+  keys.current = { undo, redo };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!(e.ctrlKey || e.metaKey) || t?.closest("input, textarea, select, [contenteditable=true]")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) keys.current.undo();
+      else if (k === "y" || (k === "z" && e.shiftKey)) keys.current.redo();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const selectMember = (id: string) => {
     setActiveId(id);
     setSheetKey(`m-${id}`);
@@ -530,18 +593,7 @@ function Index() {
               selectMember(c.id);
             }}
             onRemove={(id) => {
-              set((p) => ({
-                ...p,
-                members: p.members
-                  .filter((m) => m.id !== id)
-                  .map((m) => ({
-                    ...m,
-                    links: m.links.filter((l) => l.sourceId !== id),
-                    ...(m.kind === "ceilingJoist" && m.tensionFrom === id ? { tensionFrom: undefined } : {}),
-                    ...(m.kind === "shearWall" && m.upliftFrom === id ? { upliftFrom: undefined } : {}),
-                    ...(m.kind === "basePlate" && m.sourceId === id ? { sourceId: undefined } : {}),
-                  })) as MemberSpec[],
-              }));
+              set((p) => removeMember(p, id));
               if (activeId === id) setActiveId(undefined);
             }}
           />
@@ -568,6 +620,26 @@ function Index() {
 
         <main className="min-w-0">
           <div className="no-print mb-4 flex flex-wrap items-center gap-3">
+            <div className="inline-flex overflow-hidden rounded-md border border-border">
+              <button
+                type="button"
+                className="bg-card px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-40"
+                disabled={!hist.current.past.length}
+                onClick={undo}
+                title="Undo (Ctrl+Z)"
+              >
+                ↶ Undo
+              </button>
+              <button
+                type="button"
+                className="border-l border-border bg-card px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-40"
+                disabled={!hist.current.future.length}
+                onClick={redo}
+                title="Redo (Ctrl+Y)"
+              >
+                ↷ Redo
+              </button>
+            </div>
             <div className="inline-flex overflow-hidden rounded-md border border-border">
               <button
                 type="button"

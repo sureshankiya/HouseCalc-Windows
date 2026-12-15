@@ -142,13 +142,14 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const total = (v: LoadVector | undefined) => (v ? LOAD_TYPES.reduce((s, t) => s + Math.max(0, v[t]), 0) : 0);
 
-export function instances(p: Project, design: ProjectDesign): Inst[] {
+/** every placed location with its elevation range (geometry only when no design is given) */
+export function instances(p: Project, design?: ProjectDesign): Inst[] {
   const seen = new Map<string, number>();
   return placedMembers(p).map((m) => {
     const k = seen.get(m.id) ?? 0;
     seen.set(m.id, k + 1);
     const pl = m.plan!;
-    const built = buildMember(m, design.outcomes.get(m.id)?.result, [0, 0]);
+    const built = buildMember(m, design?.outcomes.get(m.id)?.result, [0, 0]);
     let top = -Infinity;
     let bottom = Infinity;
     for (const st of built?.physical ?? []) {
