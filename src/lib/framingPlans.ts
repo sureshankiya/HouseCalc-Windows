@@ -150,10 +150,17 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   for (const l of locs) {
     const i = idx.get(l.m.levelId) ?? 0;
     if (FOUNDATION.has(l.m.kind) || (l.m.kind === "masonryWall" && i === 0)) fnd.push(l);
+    // crawl-space posts (base below the first floor): foundation plan only
+    else if (POSTS.has(l.m.kind) && i === 0 && l.z < 0) fnd.push(l);
     else if (STANDING.has(l.m.kind)) {
       walls[i].push(l);
       if (i === 0 && POSTS.has(l.m.kind)) fnd.push(l);
-    } else if (i === 0) fnd.push(l);
+    }
+    // headers on the framing plan of the floor or roof they carry (walls of their story drawn below it)
+    else if (l.m.kind === "beam" && l.m.role === "header") framing[Math.min(i + 1, n - 1)].push(l);
+    // a framed first floor (over a crawl space): its own framing plan
+    else if (i === 0 && (AREAS.has(l.m.kind) || l.m.kind === "beam" || l.m.kind === "steelBeam")) framing[0].push(l);
+    else if (i === 0) fnd.push(l);
     else framing[i].push(l);
   }
   const latLines = levels.map((_, i) => model.lines.filter((w) => levelOfZ(w.z0) === i));
@@ -239,6 +246,7 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   add("foundation", "foundation", "FOUNDATION PLAN", fnd);
   levels.forEach((lv, i) => {
     const name = levelName(lv.name);
+    if (i === 0) add(`framing:${lv.id}`, "framing", `${name} FRAMING PLAN`, framing[0], { below: fnd });
     if (i > 0) {
       const roof = i === n - 1 || framing[i].some((l) => ROOF.has(l.m.kind));
       add(`framing:${lv.id}`, "framing", roof ? "ROOF FRAMING PLAN" : `${name} FRAMING PLAN`, framing[i], {
