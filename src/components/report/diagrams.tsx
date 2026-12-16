@@ -8,7 +8,6 @@
 import type React from "react";
 import type { BeamLoad } from "@/engine/analysis/beam";
 import { fmt } from "@/engine/core/fmt";
-import { LOAD_TYPE_LABEL } from "@/engine/core/loads";
 import { Dim, Hatches, INK, LW, PinSupport, T, TS } from "./drafting";
 import { DC, LOAD_COLOR, loadColor } from "./diagramColors";
 
@@ -368,5 +367,3 @@ export function ResultDiagrams({
     </>
   );
 }
-
-export const loadTypeName = (t: keyof typeof LOAD_TYPE_LABEL) => LOAD_TYPE_LABEL[t];

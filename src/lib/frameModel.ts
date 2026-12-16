@@ -592,7 +592,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         0,
         Math.min(
           o.els.length - 1,
-          st.findIndex((v, i) => i + 1 < st.length && x <= st[i + 1] + 1e-9),
+          st.findIndex((_, i) => i + 1 < st.length && x <= st[i + 1] + 1e-9),
         ),
       );
       if (!(o.els[k] >= 0)) return;
@@ -770,7 +770,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     );
   const forces = model.els.map((e, k) => {
     const cuts = cutsOf(k);
-    return model.cases.map((c, i) => elementForces(model.nodes, e, k, sol, sol.cases[i], c.loads, 12, cuts));
+    return model.cases.map((c, i) => elementForces(e, k, sol, sol.cases[i], c.loads, 12, cuts));
   });
   // station value by type → vector
   const atType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) =>

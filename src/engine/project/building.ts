@@ -45,10 +45,6 @@ function linePos(p: Project, id: string, dir: Dir, pos?: number): number | undef
   return w?.plan ? (dir === "X" ? w.plan.y1 : w.plan.x1) : undefined;
 }
 
-export function buildingAvailable(p: Project, d: ProjectDesign): boolean {
-  return !!(p.lateral?.enabled && d.lateral && p.lateral.lines.length);
-}
-
 export function analyseProjectBuilding(p: Project, d: ProjectDesign): ProjectBuilding {
   const lat = p.lateral;
   const L = d.lateral;

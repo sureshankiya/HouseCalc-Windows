@@ -34,7 +34,6 @@ import {
   SubHead,
   TextRow,
   TR,
-  VerdictLine,
   eq,
   Status,
 } from "../report/primitives";

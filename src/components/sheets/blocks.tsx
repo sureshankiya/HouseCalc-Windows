@@ -263,6 +263,4 @@ export function govDeflection(r: MemberResultBase): string {
     : "—";
 }
 
-export const verifyCount = (items: AssumptionEntry[]) => items.filter((a) => a.verify).length;
-
 export { B };

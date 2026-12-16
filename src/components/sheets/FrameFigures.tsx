@@ -462,7 +462,7 @@ export function ShearFigure({ r }: { r: FrameResult }) {
 function axialCompression(r: FrameResult): Map<number, { P: number; combo: string }> {
   const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
   const out = new Map<number, { P: number; combo: string }>();
-  r.model.els.forEach((e, k) => {
+  r.model.els.forEach((_, k) => {
     const role = r.model.info[k].role;
     if (role !== "post" && role !== "pier") return;
     for (const c of r.combos) {

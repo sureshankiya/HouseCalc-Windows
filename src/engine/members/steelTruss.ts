@@ -16,7 +16,7 @@
  * Units: geometry ft, forces lb (reported in kip on the sheet), steel checks in kip / ksi / in.
  */
 
-import { asdCombinations, combine, relevantCombinations, type Combination } from "../core/combos";
+import { asdCombinations, relevantCombinations, type Combination } from "../core/combos";
 import { fmt } from "../core/fmt";
 import { LOAD_TYPES, zeroLoads, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";

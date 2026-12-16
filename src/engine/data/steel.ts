@@ -320,13 +320,6 @@ export const HSS_NAMES: string[] = HSS_SIZES.flatMap(([H, B]) =>
 );
 export const ROUND_NAMES: string[] = Object.keys(PIPES);
 
-export const STEEL_SHAPE_NAMES = [
-  ...W_SHAPES.map((s) => s.name),
-  ...C_SHAPES.map((s) => s.name),
-  ...HSS_NAMES,
-  ...ROUND_NAMES,
-];
-
 export function steelShape(name: string): SteelShape {
   const w = W_SHAPES.find((s) => s.name === name) ?? C_SHAPES.find((s) => s.name === name);
   if (w) return w;
@@ -363,8 +356,4 @@ export const steelGrade = (id: string): SteelGrade => {
   return g;
 };
 
-export const defaultGrade = (f: ShapeFamily) =>
-  f === "W" ? "A992" : f === "C" ? "A36" : f === "HSS" ? "A500C" : "A53B";
-
 export const E_STEEL = 29000;
-export const G_STEEL = 11200;

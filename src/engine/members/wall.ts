@@ -714,5 +714,3 @@ export function designWall(ctx: DesignContext, wl: WallInput): WallResult {
     basePerFoot: ev.basePerFoot,
   };
 }
-
-export const wallTotalPerFoot = (r: WallResult) => totalOf(r.basePerFoot);

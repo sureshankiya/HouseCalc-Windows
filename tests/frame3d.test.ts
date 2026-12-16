@@ -35,7 +35,7 @@ describe("3D frame solver (direct stiffness)", () => {
     near(c.R[0][2], (w * L) / 2);
     near(c.R[2][2], (w * L) / 2);
     near(-c.d[1][2], (5 * w * (L * 12) ** 4) / 12 / (384 * EI));
-    const f = elementForces(nodes, els[0], 0, s, c, loads);
+    const f = elementForces(els[0], 0, s, c, loads);
     near(f.Mz[f.Mz.length - 1], (w * L * L) / 8);
     near(f.Vy[0], (w * L) / 2);
     // deflection at the quarter point by double integration: w x (L³ − 2Lx² + x³) / 24EI
@@ -76,7 +76,7 @@ describe("3D frame solver (direct stiffness)", () => {
     // moment over the interior support (hogging) and the trapezoid-span moment profile
     const ana = analyseBeam({ spans: [10, 8] }, EI, loadsBeam);
     const loads0 = [{ kind: "dist" as const, el: 0, x1: 2, x2: 9, w1: 200, w2: 500, dir: down }];
-    const f = elementForces(nodes, els[0], 0, s, c, loads0);
+    const f = elementForces(els[0], 0, s, c, loads0);
     near(f.Mz[f.Mz.length - 1], ref.M[findAt(ana.x, 10)], 0.002);
     // at a station both share, in the trapezoid span
     const xs = ana.x.filter((x) => x > 1.5 && x < 9.5 && f.x.some((y) => Math.abs(y - x) < 1e-6));
@@ -144,7 +144,7 @@ describe("3D frame solver (direct stiffness)", () => {
     near(c.R[3][2], 1500);
     near(c.R[0][2], 750);
     near(c.R[2][2], 750);
-    const f = elementForces(nodes, els[0], 0, s, c, []);
+    const f = elementForces(els[0], 0, s, c, []);
     near(f.Mz[f.Mz.length - 1], 1500 * 3); // P L / 4 = 1500 × 12 / 4
   });
 });

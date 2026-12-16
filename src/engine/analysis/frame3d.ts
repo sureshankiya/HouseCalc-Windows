@@ -383,7 +383,7 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
     for (const l of cs.loads)
       if (l.kind === "node") for (let d = 0; d < 6; d++) nodal[l.node][d] += d < 3 ? l.F[d] : l.F[d] * FT;
     // member loads: condensed fixed-end forces, sent to the nodes reversed
-    const fef = els.map((e, k) => {
+    const fef = els.map((_, k) => {
       const f = fefOf(localLoads(cs.loads, k, lamOf(k)), axes[k].L * FT);
       condense(
         Kloc[k].map((r) => [...r]),
@@ -463,7 +463,6 @@ export interface ElementForces {
  * free body left of the cut; deflection by double integration of M / EI matched to the end translations.
  */
 export function elementForces(
-  nodes: FrameNode[],
   e: FrameElement,
   k: number,
   sol: FrameSolution,

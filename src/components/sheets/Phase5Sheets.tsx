@@ -5,7 +5,6 @@
 
 import { RetainingRebar } from "../report/rebarDiagrams";
 import { Dim, Figure, Grade, INK, LW, TS } from "../report/drafting";
-import type React from "react";
 import type { CfsWallResult } from "@/engine/members/cfsWall";
 import type { GuardPostResult } from "@/engine/members/guardPost";
 import type { RetainingWallResult } from "@/engine/members/retainingWall";
@@ -24,9 +23,6 @@ interface SheetProps<R> {
   received: string[];
   connections?: string[];
 }
-
-const txt: React.CSSProperties = { fontFamily: "Arial, Helvetica, sans-serif", fontSize: 8, fill: "black" };
-const line = { stroke: "black", fill: "none", strokeWidth: 1 } as const;
 
 /** Section through the wall: stem, footing, retained soil, grades, earth pressure, dimensions. */
 function RetainingSection({ r }: { r: RetainingWallResult }) {

@@ -256,6 +256,3 @@ export function applyReviewItem(p: Project, item: ReviewItem): Project {
   setPath(copy, def.field, value);
   return { ...p, members: p.members.map((x) => (x.id === m.id ? (copy as unknown as MemberSpec) : x)) };
 }
-
-/** Review items feeding a member, for the member sheet's input-source rows. */
-export const reviewItemsFor = (p: Project, memberId: string) => p.review.filter((r) => r.target?.memberId === memberId);

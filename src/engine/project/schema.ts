@@ -1437,5 +1437,3 @@ export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;
 export type HardwareSpec = z.infer<typeof hardwareItemSchema>;
 export type LinkedLoad = z.infer<typeof linkedLoadSchema>;
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
-export type DrawingMeta = z.infer<typeof drawingSchema>;
-export type Structure = z.infer<typeof structureSchema>;

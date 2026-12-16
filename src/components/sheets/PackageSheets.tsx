@@ -14,7 +14,7 @@ import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { issuedNoteLine } from "@/engine/project/drawingData";
 import { STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
-import { generateNotes, hardwareSchedule, type AnyResult, type Project, type ProjectDesign } from "@/engine/project";
+import { generateNotes, hardwareSchedule, type AnyResult, type ProjectDesign } from "@/engine/project";
 import {
   B,
   DataTable,

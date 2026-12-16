@@ -11,7 +11,7 @@
  */
 
 import { getCycle } from "../core/codes";
-import { LOAD_TYPES, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
+import { LOAD_TYPES, zeroLoads, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
 import { analyseLateral, type Dir, type LateralResult } from "../lateral/analysis";
@@ -887,12 +887,3 @@ function semiRigidStory(
     per,
   };
 }
-
-/** Members that take load from the given member (for the load-path view). */
-export function supportedBy(p: Project, id: string): MemberSpec[] {
-  return p.members.filter((m) => dependencies(m).includes(id));
-}
-
-export const loadTypesOf = (v: LoadVector): LoadType[] => LOAD_TYPES.filter((t) => Math.abs(v[t]) > 1e-9);
-
-export const emptyVector = zeroLoads;

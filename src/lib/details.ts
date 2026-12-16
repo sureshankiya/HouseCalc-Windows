@@ -202,15 +202,6 @@ function deck(D: Draw, x1: number, x2: number, y: number, t = 0.75, nailAt?: num
   for (const x of nailAt ?? []) nail(D, [x, y + t + 0.3], [x, y - 1.6]);
 }
 
-/** member along a slope: bottom edge from a, run to x2, vertical depth dv, plumb ends; cut at the far end */
-function sloped(D: Draw, a: Pt, x2: number, slope: number, dv: number, cutEnd = true) {
-  const yb = (x: number) => a[1] + slope * (x - a[0]);
-  D.line(a, [x2, yb(x2)]);
-  D.line([a[0], a[1] + dv], [x2, yb(x2) + dv]);
-  D.line(a, [a[0], a[1] + dv]);
-  (cutEnd ? brk : (d: Draw, p: Pt, q: Pt) => d.line(p, q))(D, [x2, yb(x2)], [x2, yb(x2) + dv]);
-}
-
 /** joist hanger outline around the end of a member of depth h bearing at x (facing +x) */
 function hangerShape(D: Draw, x: number, y: number, h: number) {
   D.line([x, y - 0.3], [x + 2.5, y - 0.3]);

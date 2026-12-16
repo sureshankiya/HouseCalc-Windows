@@ -940,7 +940,6 @@ function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, b
   const O = "S-DETL";
   const HT = "S-DETL-HATC";
   const T = "S-ANNO-TEXT";
-  const S = "S-ANNO-SYMB";
   const NOTE = { style: "HC-NOTE" };
   const band = GRID.band;
   if (d.tpl) {
@@ -1528,7 +1527,7 @@ export class SvgPen implements Pen {
     return `stroke="${SVG_GREY.has(layer) ? "#777" : "#000"}" stroke-width="${f3(width)}" fill="none"${dash}`;
   }
   text(
-    layer: string,
+    _layer: string,
     x: number,
     y: number,
     h: number,

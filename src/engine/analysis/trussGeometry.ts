@@ -7,23 +7,6 @@
 
 export type TrussType = "fink" | "howe" | "king" | "queen" | "king-queen" | "parallel" | "custom";
 
-export const TRUSS_TYPES: Record<TrussType, { label: string; description: string }> = {
-  fink: { label: "Fink (W) truss", description: "Four top-chord panels with a W web — the common residential profile" },
-  howe: { label: "Howe truss", description: "Verticals at panel points with diagonals rising to the apex" },
-  king: { label: "King post truss", description: "Single central vertical between apex and bottom chord" },
-  queen: { label: "Queen post truss", description: "Two posts at the quarter points with central struts" },
-  "king-queen": {
-    label: "King + queen post truss",
-    description: "Central king post with two quarter-point queen posts and diagonal struts",
-  },
-  parallel: {
-    label: "Parallel chord truss",
-    description:
-      "Level top and bottom chords framing into the support column, separate end verticals, triangulated web and top-chord overhang",
-  },
-  custom: { label: "Custom truss", description: "Edit joint coordinates and member connections below" },
-};
-
 export interface CustomNode {
   x: number;
   y: number;
@@ -39,14 +22,6 @@ export interface CustomLayout {
   nodes: CustomNode[];
   members: CustomMember[];
 }
-
-export const starterLayout = (): CustomLayout => {
-  const g = buildTruss("fink", 28, 5);
-  return {
-    nodes: g.nodes.map(({ x, y, onTopChord, onBottomChord }) => ({ x, y, top: onTopChord, bottom: onBottomChord })),
-    members: g.members.map(({ a, b, group }) => ({ a, b, group })),
-  };
-};
 
 /** EV = end vertical: the post at each support where both chords frame into the column. */
 export type MemberGroup = "TC" | "BC" | "WEB" | "EV";

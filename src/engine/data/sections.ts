@@ -51,7 +51,6 @@ export const DIMENSION_SIZES = [
 ] as const;
 export const TIMBER_SIZES = ["6x6", "6x8", "6x10", "6x12", "6x14", "8x8", "8x10", "8x12"] as const;
 export const SAWN_SIZES = [...DIMENSION_SIZES, ...TIMBER_SIZES] as const;
-export type SawnSize = (typeof SAWN_SIZES)[number];
 
 export function parseNominal(size: string): { t: number; w: number } {
   const m = size.match(/^(\d+)x(\d+)$/);
@@ -75,11 +74,6 @@ export const SCL_DEPTHS = [5.5, 7.25, 7.5, 9.25, 9.5, 11.25, 11.875, 14, 16, 18,
 export const SCL_PLY_WIDTH = 1.75;
 export const PSL_WIDTHS = [3.5, 5.25, 7] as const;
 export const GLULAM_WIDTHS = [3.125, 5.125, 6.75, 8.75] as const;
-
-export const area = (s: { b: number; d: number }) => s.b * s.d;
-export const sectionModulus = (s: { b: number; d: number }) => (s.b * s.d * s.d) / 6;
-export const inertia = (s: { b: number; d: number }) => (s.b * s.d ** 3) / 12;
-export const weakInertia = (s: RectSection) => (s.d * s.b ** 3) / 12;
 
 /** NDS Supplement density formula, lb/ft³: 62.4 [G / (1 + G·0.009·m.c.)] [1 + m.c./100], m.c. = 19 %. */
 export function woodDensity(G: number, mc = 19): number {

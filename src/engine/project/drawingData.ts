@@ -317,7 +317,7 @@ export function convertDrawingData(text: string): DrawingDataResult {
     set("lateral.roofRise", String(geo.roofRise), `Roof rise: ${geo.roofRise} ft (pitch × half the width)`);
   const stories = levels
     .filter((l) => l.id !== "RF")
-    .map((l, i, all) => {
+    .map((_, i, all) => {
       const h = i === all.length - 1 && all.length > 1 ? (geo.upperStory ?? geo.story) : geo.story;
       return {
         id: `ST${i + 1}`,

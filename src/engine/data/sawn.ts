@@ -243,5 +243,3 @@ export function lumberData(
     sizeClass: "Dimension lumber, 2–4 in. thick",
   };
 }
-
-export const speciesGradeLabel = (s: Species, g: Grade) => `${s} ${g}`;

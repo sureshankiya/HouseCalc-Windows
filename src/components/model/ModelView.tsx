@@ -915,7 +915,7 @@ export function ModelView({
                 // sagging moment drawn below the member (tension face); positive shear above
                 const sign = result === "M" ? -1 : 1;
                 const base = xs.map((x) => V(alongElement(e, x)));
-                const curve = xs.map((x, i) =>
+                const curve = xs.map((_, i) =>
                   base[i].clone().add(UP.clone().multiplyScalar((sign * ys[i] * H) / sMax)),
                 );
                 const pos: number[] = [];

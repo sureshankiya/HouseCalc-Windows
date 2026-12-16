@@ -279,7 +279,7 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
   const eig = jacobiEigen(A);
   const totM = S.reduce((a, s) => a + s.W / G, 0);
   const totJ = S.reduce((a, s) => a + (s.W / G) * r2, 0);
-  const order = eig.values.map((v, i) => i).sort((a, b) => eig.values[a] - eig.values[b]);
+  const order = eig.values.map((_, i) => i).sort((a, b) => eig.values[a] - eig.values[b]);
   if (eig.values[order[0]] <= 1e-9 * Math.max(...eig.values))
     throw new Error("Building analysis: the lateral system is unstable (a story cannot resist torsion)");
   const modes: Mode[] = order.map((k, idx) => {

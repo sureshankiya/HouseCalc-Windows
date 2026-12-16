@@ -56,7 +56,6 @@ export function normaliseDrawingText(s: string): string {
     .replace(/[ \t]+/g, " ");
 }
 
-const AREA = /(MASTER SUITE|FIRST FLOOR|SECOND FLOOR|THIRD FLOOR|ROOF|CARPORT|DECK|GARAGE|FOUNDATION)/i;
 const cap = (s: string) => s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
 const AREA_WORD: Array<[RegExp, string]> = [
@@ -83,7 +82,6 @@ function areaOf(text: string): string | undefined {
 
 const SIZE_SCL = /\((\d)\)\s*(\d+(?:-\d+\/\d+)?)"?\s*x\s*(\d+(?:-\d+\/\d+)?)"?/i;
 const SIZE_SAWN = /\((\d)\)\s*(\d{1,2})\s*x\s*(\d{1,2})\b/i;
-const SIZE_ONE = /\b(\d{1,2})\s*x\s*(\d{1,2})\b(?!\s*")/i;
 const BEAM_MARK = /\b((?:RB|GB|FB|DB|B)\d{1,4}[A-Z]?)\b/;
 
 function beamSize(line: string): string | undefined {

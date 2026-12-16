@@ -185,7 +185,6 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
   }
 
   // shear
-  let Vcb = 0;
   if (dem.Vua > 0) {
     const nV = i.nShear ?? n;
     const Vsa = (i.groutPad ? 0.8 : 1) * nV * 0.6 * Ase * futa;
@@ -230,7 +229,6 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
       return { V, lines };
     };
     const rear = breakoutShear(ex2 + Lx / 2);
-    Vcb = rear.V;
     mode(
       shear,
       "Vcbg",

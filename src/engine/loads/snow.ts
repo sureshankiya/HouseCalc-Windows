@@ -273,6 +273,3 @@ export const CE_TABLE: Record<"B" | "C" | "D", Record<"fully" | "partially" | "s
   C: { fully: 0.9, partially: 1.0, sheltered: 1.1 },
   D: { fully: 0.8, partially: 0.9, sheltered: 1.0 },
 };
-
-/** ASCE 7-16 Table 1.5-2 snow importance factor. */
-export const IS_TABLE: Record<"I" | "II" | "III" | "IV", number> = { I: 0.8, II: 1.0, III: 1.1, IV: 1.2 };

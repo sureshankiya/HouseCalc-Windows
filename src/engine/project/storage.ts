@@ -60,14 +60,6 @@ export function loadLocal(): Project | undefined {
   }
 }
 
-export function clearLocal(): void {
-  try {
-    window.localStorage.removeItem(AUTOSAVE_KEY);
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 /* ---------------------------------------------------------------- office defaults and jurisdiction presets */
 
 const OFFICE_KEY = "housecalc:office:v1";

@@ -12,8 +12,6 @@
  * are not modelled.
  */
 
-import { DATA_VERSION } from "../version";
-
 export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "OR2022" | "WA2021" | "FL2023";
 
 export interface CodeCycle {
@@ -170,5 +168,4 @@ export const getCycle = (id?: string): CodeCycle =>
   CODE_CYCLES[(CYCLE_ALIASES[id ?? ""] ?? id ?? "2025") as CycleId] ?? CODE_CYCLES["2025"];
 
 /** Engine and data-library versions printed on every sheet (src/engine/version.ts). */
-export { ENGINE_VERSION } from "../version";
-export const dataLibraryVersion = (id: CycleId) => `${id}-cycle v${DATA_VERSION}`;
+export {} from "../version";
