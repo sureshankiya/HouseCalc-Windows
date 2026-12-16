@@ -16,7 +16,7 @@ const W = 470;
 const X0 = 50;
 const X1 = W - 70;
 /** filled arrowheads in each diagram colour (marker id = "ah-" + colour without #) */
-const MARKER_COLORS = [...Object.values(LOAD_COLOR), DC.shear, DC.moment, DC.defl];
+const MARKER_COLORS = [...new Set([...Object.values(LOAD_COLOR), DC.shear, DC.moment, DC.defl])];
 const mk = (c: string) => `url(#ah-${c.slice(1)})`;
 function ColorMarkers() {
   return (

@@ -1375,6 +1375,8 @@ export const projectSchema = z.object({
   lateral: lateralSchema.optional(),
   /** print the 3D frame analysis sheet in the calculation package (absent / false: the package without it) */
   frameReport: z.boolean().optional(),
+  /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */
+  buildingReport: z.boolean().optional(),
   /** add the framing plans drawn from the 3D model (foundation, wall layout, floor / roof framing) to the permit set */
   framingPlans: z.boolean().optional(),
   /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */

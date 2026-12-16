@@ -704,6 +704,22 @@ function Index() {
               />
               3D frame analysis in report
             </label>
+            <label
+              className={`inline-flex items-center gap-1.5 text-sm ${project.lateral?.enabled ? "" : "text-muted-foreground"}`}
+              title={
+                project.lateral?.enabled
+                  ? "Add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
+                  : "Enable the lateral analysis (Lateral tab) to include the building lateral analysis"
+              }
+            >
+              <input
+                type="checkbox"
+                disabled={!project.lateral?.enabled}
+                checked={!!project.buildingReport && !!project.lateral?.enabled}
+                onChange={(e) => set((p) => ({ ...p, buildingReport: e.target.checked }))}
+              />
+              3D lateral analysis in report
+            </label>
             {mode === "sheet" ? (
               <select
                 className="min-w-0 flex-1 rounded-md border border-border bg-card px-3 py-1.5 text-sm"

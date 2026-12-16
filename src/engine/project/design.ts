@@ -758,8 +758,8 @@ export function designProject(p: Project): ProjectDesign {
  * the flexible and rigid forces. Returns false when the rigid distribution
  * cannot be formed (positions or stiffness missing).
  */
-function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
-  const lat = p.lateral!;
+/** Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. */
+export function wallLineStiffness(outcomes: Map<string, DesignOutcome>): Map<string, number> {
   const k = new Map<string, number>();
   for (const o of outcomes.values()) {
     const r = o.result;
@@ -767,6 +767,12 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
     const id = (o.spec as ShearWallSpec | ShearPanelSpec).lineId;
     k.set(id, (k.get(id) ?? 0) + r.demand.QE / r.drift.dxe);
   }
+  return k;
+}
+
+function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
+  const lat = p.lateral!;
+  const k = wallLineStiffness(outcomes);
   const results: Array<RigidStoryResult & { storyId: string; storyName: string; kind: "seismic" | "wind" }> = [];
   const semi: NonNullable<LateralResult["semiRigid"]> = [];
   let applied = false;

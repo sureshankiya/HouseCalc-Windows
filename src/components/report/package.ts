@@ -19,6 +19,7 @@ export type SheetKind =
   | "member"
   | "loadpath"
   | "frame"
+  | "building"
   | "schedules"
   | "general-notes"
   | "assumptions";
@@ -118,6 +119,13 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       kind: "lateral",
       section: "Lateral analysis",
       title: "Seismic (ELF) and wind (MWFRS) story forces, wall-line distribution",
+    });
+  if (p.lateral?.enabled && p.buildingReport)
+    out.push({
+      key: "building",
+      kind: "building",
+      section: "Building lateral analysis",
+      title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
     });
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
