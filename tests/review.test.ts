@@ -698,6 +698,7 @@ describe("office defaults and jurisdiction presets", () => {
 });
 
 import { DEFAULT_HOUSE, houseInputErrors, houseWizard } from "@/engine/project";
+import { packageChecks } from "@/components/report/package";
 
 describe("house wizard", () => {
   it.each([
@@ -728,6 +729,13 @@ describe("house wizard", () => {
     }
     // every footing carries load linked from the walls above
     for (const f of p.members.filter((m) => m.kind === "footing")) expect(f.links.length).toBeGreaterThan(0);
+    // every reaction reaches a footing, the upper stud packs included (2844 Baily Ave portfolio run)
+    expect(packageChecks(p, d).find((c) => c.text.startsWith("Reactions not yet carried"))).toBeUndefined();
+    // gable-end shear walls of the first story each have a footing designed for overturning and uplift
+    const gables = p.members.filter((m) => m.kind === "shearWall" && m.levelId === "L1" && /gable/.test(m.description));
+    for (const g of gables)
+      expect(p.members.some((f) => f.kind === "holdownFooting" && f.sourceId === g.id)).toBe(true);
+    expect(gables.length).toBe(2);
   });
 
   it("rejects dimensions outside its range", () => {

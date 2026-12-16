@@ -313,6 +313,8 @@ export function sizeTag(m: MemberSpec): string {
       return `${m.sides.length > 1 ? "2 sides " : ""}${m.sides[0]?.key ?? ""} @ ${m.sides[0]?.spacing ?? ""}" edge`;
     case "footing":
       return m.type === "pad" ? `${fr(m.B)}'x${fr(m.L ?? m.B)}'x${m.h}" pad` : `${fr(m.B)}' wide x ${m.h}" strip`;
+    case "holdownFooting":
+      return `${fr(m.B)}' wide x ${m.h}" strip`;
     case "masonryWall":
       return `${m.t}" ${m.material === "cmu" ? "CMU" : "concrete"} wall`;
     case "retainingWall":
@@ -399,11 +401,11 @@ export function buildMember(
     return { physical, analytical: an };
   }
 
-  if (m.kind === "footing") {
+  if (m.kind === "footing" || m.kind === "holdownFooting") {
     const h = m.h * IN;
     const cover = 3 * IN;
-    const db = m.rebar ? barDia(m.rebar.size) * IN : 0;
-    if (m.type === "pad") {
+    if (m.kind === "footing" && m.type === "pad") {
+      const db = m.rebar ? barDia(m.rebar.size) * IN : 0;
       const B = m.B;
       const L = m.L ?? m.B;
       physical.push({ a: [x1, y1, z - h], b: [x1, y1, z], w: B, d: L, mat: "concrete" });

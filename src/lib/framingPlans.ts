@@ -56,6 +56,8 @@ function describe(m: MemberSpec): string {
   switch (m.kind) {
     case "footing":
       return m.type === "pad" ? "PAD FOOTING" : "CONT. FOOTING";
+    case "holdownFooting":
+      return "SHEAR WALL FOOTING";
     case "beam":
       return m.role === "header" ? "HEADER" : m.role === "ridge" ? "RIDGE BEAM" : "BEAM";
     case "joist":
@@ -93,6 +95,7 @@ const upper = (s: string) => s.replace(/ o\.c\./g, " O.C.").toUpperCase();
 
 /** size as scheduled: footings as width x length x depth, the others as tagged */
 function sizeText(m: MemberSpec): string {
+  if (m.kind === "holdownFooting") return `${fmtFtIn(m.B)} W X ${m.h}" D`;
   if (m.kind !== "footing") return upper(sizeTag(m));
   return m.type === "pad" ? `${fmtFtIn(m.B)} X ${fmtFtIn(m.L ?? m.B)} X ${m.h}" D` : `${fmtFtIn(m.B)} W X ${m.h}" D`;
 }
@@ -328,7 +331,7 @@ const DIM_H = 1 / 8;
 /** members tagged beside their length, on the side away from the plan centre */
 const SIDE_TAGGED = (l: Loc) =>
   (l.m.kind === "footing" && l.m.type === "strip") ||
-  ["masonryWall", "retainingWall", "wall", "cfsWall", "shearWall"].includes(l.m.kind);
+  ["holdownFooting", "masonryWall", "retainingWall", "wall", "cfsWall", "shearWall"].includes(l.m.kind);
 /** half width and half height of a tag, in */
 const tagSize = (text: string, shape: "box" | "hex"): P2 => [
   tw(text, TAG_H) / 2 + 0.06 + (shape === "hex" ? 0.08 : 0),
@@ -595,8 +598,8 @@ function drawMember(w: Pen, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean
   const m = l.m;
   const L = hidden ? "S-HIDN" : undefined;
   const mark = m.mark;
-  if (m.kind === "footing") {
-    if (m.type === "pad") {
+  if (m.kind === "footing" || m.kind === "holdownFooting") {
+    if (m.kind === "footing" && m.type === "pad") {
       const B = m.B / 2;
       const D = (m.L ?? m.B) / 2;
       const p0 = P(l.a[0] - B, l.a[1] - D);

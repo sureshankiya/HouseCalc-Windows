@@ -231,6 +231,8 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
   // ---------------------------------------------------------------- stories, top down
   /** what the story above puts on [front wall, center wall, rear wall] as line loads */
   let above: Array<Array<[string, number, string]>> = [roofOnEave(0), roofOnCenter, roofOnEave(1)];
+  /** stud-pack point loads of the story above on [front, center, rear]: [member, support, label, x] */
+  let abovePts: Array<Array<[string, number, string, number]>> = [[], [], []];
   /** upper shear wall on each line, for the uplift carried down */
   let upperShear: Record<string, string> = {};
   for (let s = stories.length - 1; s >= 0; s--) {
@@ -285,8 +287,12 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
                 ]),
                 point(header, 0, "Header", x1),
                 point(header, 1, "Header", x2),
+                ...abovePts[k].map(([id, sup, label, x]) => point(id, sup, label, x)),
               ]
-            : loads.map(([id, sup, label]) => line(id, sup, label)),
+            : [
+                ...loads.map(([id, sup, label]) => line(id, sup, label)),
+                ...abovePts[k].map(([id, sup, label, x]) => point(id, sup, label, x)),
+              ],
           packs: opening
             ? [
                 { x: x1, studs: 2, label: "Jack + king studs, opening left" },
@@ -370,6 +376,15 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
         ...(wallIds[k] ? ([[wallIds[k], 0, "Bearing wall above"]] as Array<[string, number, string]>) : []),
         [fj, k, "Floor joists"],
       ]);
+      // the jack + king stud packs of the openings above land on the packs of the same opening below
+      abovePts = [0, 1, 2].map((k): Array<[string, number, string, number]> =>
+        wallIds[k] && k !== 1 && o.opening > 0
+          ? [
+              [wallIds[k], 1, "Stud pack above", x1],
+              [wallIds[k], 2, "Stud pack above", x2],
+            ]
+          : [],
+      );
     } else {
       // footings under the first-story walls (slab on grade: no stem wall)
       (["Front", "Interior", "Rear"] as const).forEach((name, k) => {
@@ -386,6 +401,23 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
         });
         roles.set(ft, { t: "footing", k });
       });
+      // gable ends: footing along the full line, checked for the shear wall's overturning, sliding and uplift
+      (["LNA", "LNB"] as const).forEach((ln) => {
+        const hf = add<"holdownFooting">(
+          "holdownFooting",
+          "L1",
+          `${ln === "LNA" ? "Left" : "Right"} gable continuous footing under the shear wall`,
+          {
+            sourceId: shear[ln],
+            Lf: o.width,
+            B: 1.25,
+            h: 12,
+            depth: 18,
+            longitudinal: { size: "#4", top: 2, bottom: 2 },
+          },
+        );
+        roles.set(hf, { t: "gableFooting", ln });
+      });
     }
   }
 
@@ -398,7 +430,8 @@ type Role =
   | { t: "wall"; s: number; k: number }
   | { t: "header"; s: number; k: number; x1: number; x2: number }
   | { t: "shear"; s: number; ln: "LN1" | "LN2" | "LNA" | "LNB"; b: number }
-  | { t: "footing"; k: number };
+  | { t: "footing"; k: number }
+  | { t: "gableFooting"; ln: "LNA" | "LNB" };
 
 const IN = 1 / 12;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -447,6 +480,10 @@ function placed(p: Project, o: HouseWizardInput, roles: Map<string, Role>): Proj
             ? { x1: 0, y1: r.ln === "LN1" ? 0 : o.width, x2: r.b, y2: r.ln === "LN1" ? 0 : o.width, z }
             : { x1: r.ln === "LNA" ? 0 : o.length, y1: 0, x2: r.ln === "LNA" ? 0 : o.length, y2: r.b, z };
       } else if (r.t === "footing") plan = { x1: 0, y1: ys[r.k], x2: o.length, y2: ys[r.k], z: 0 };
+      else if (r.t === "gableFooting") {
+        const x = r.ln === "LNA" ? 0 : o.length;
+        plan = { x1: x, y1: 0, x2: x, y2: o.width, z: 0 };
+      }
       return plan ? { ...m, plan } : m;
     }),
   };
@@ -483,7 +520,18 @@ function sized(p: Project): Project {
         } else if (m.kind === "ijoist") {
           const depth = up(IJOIST_DEPTHS, m.depth);
           if (depth) next = { ...m, depth };
-        } else if (m.kind === "footing" && m.type === "strip" && m.B < 4) next = { ...m, B: m.B + 0.25 };
+        } else if (
+          m.kind === "holdownFooting" &&
+          fails(/uplift, (top bars|plain)/) &&
+          (m.h < 24 || (m.longitudinal && m.longitudinal.top < 4))
+        ) {
+          // flexure under the hold-down: depth first (weight and lever arm), then top bars, then width (weight)
+          next =
+            m.h < 24
+              ? { ...m, h: m.h + 6 }
+              : { ...m, longitudinal: { ...m.longitudinal!, top: m.longitudinal!.top + 1 } };
+        } else if (((m.kind === "footing" && m.type === "strip") || m.kind === "holdownFooting") && m.B < 4)
+          next = { ...m, B: m.B + 0.25 };
         else if (m.kind === "shearWall") {
           const sp = up(SILL_SPACINGS, m.sill.spacing);
           const en = up(EDGE_NAILING, m.sides[0].spacing);
