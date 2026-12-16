@@ -7,8 +7,9 @@
 import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { FrameResult } from "@/lib/frameModel";
+import { ExchangePanel } from "./ExchangePanel";
 
-type Tab = "compare" | "supports" | "notes";
+type Tab = "compare" | "supports" | "notes" | "exchange";
 
 export function FramePanel({
   frame,
@@ -19,7 +20,9 @@ export function FramePanel({
   onSelect,
   inReport,
   onReport,
+  title = "HouseCalc frame",
 }: {
+  title?: string;
   frame?: FrameResult;
   error?: string;
   on: boolean;
@@ -85,6 +88,9 @@ export function FramePanel({
           <button type="button" className={seg(tab === "notes")} onClick={() => setTab("notes")}>
             Model
           </button>
+          <button type="button" className={seg(tab === "exchange")} onClick={() => setTab("exchange")}>
+            STAAD / SAP2000
+          </button>
         </div>
         <button type="button" className={btn} onClick={() => onToggle(false)}>
           Back to member designs
@@ -113,7 +119,9 @@ export function FramePanel({
       ) : null}
       {frame ? (
         <div className="max-h-80 overflow-auto">
-          {tab === "compare" ? (
+          {tab === "exchange" ? (
+            <ExchangePanel frame={frame} title={title} />
+          ) : tab === "compare" ? (
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 bg-card">
                 <tr>

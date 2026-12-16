@@ -1645,6 +1645,7 @@ export function ModelView({
       </p>
       {mode !== "physical" ? (
         <FramePanel
+          title={project.info.name}
           frame={frameRun.frame}
           error={frameRun.error}
           on={frameOn}
