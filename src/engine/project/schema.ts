@@ -398,6 +398,12 @@ export const footingSpecSchema = z.object({
   c2: pos.optional(),
   stem: z.object({ width: pos, height: pos }).optional(),
   rebar: z.object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() }).optional(),
+  /** top bars for negative moment under uplift */
+  rebarTop: z
+    .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+    .optional(),
+  /** pad: monolithic grade beam counted as uplift dead load (length ft, weight plf) */
+  gradeBeam: z.object({ length: pos, w: pos }).optional(),
   longitudinal: z
     .object({ size: z.string(), top: z.number().int().min(0), bottom: z.number().int().min(0) })
     .optional(),
@@ -408,6 +414,35 @@ export const footingSpecSchema = z.object({
   thickened: z.boolean().optional(),
   /** project frost depth applies (absent: strip footings yes, pads no — interior crawl-space pads) */
   frost: z.boolean().optional(),
+  /** footing types (F1, F2 …) placed at the locations below; empty: the member's own geometry */
+  types: z
+    .array(
+      z.object({
+        mark: z.string().min(1),
+        B: pos,
+        L: pos.optional(),
+        h: pos,
+        rebar: z
+          .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+          .optional(),
+        rebarTop: z
+          .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+          .optional(),
+      }),
+    )
+    .optional(),
+  /** locations (column lines) each with its own links and assigned type (absent: smallest passing) */
+  locations: z
+    .array(
+      z.object({
+        label: z.string().min(1),
+        type: z.string().optional(),
+        trib: nonneg.optional(),
+        links: z.array(linkedLoadSchema).default([]),
+        extra: z.array(extraLoadSchema).default([]),
+      }),
+    )
+    .optional(),
   /** pad: concrete pier c1 × c2 on the pad */
   pier: z
     .object({

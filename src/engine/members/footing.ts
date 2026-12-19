@@ -8,7 +8,10 @@
  *  - Soil bearing, service (every ASCE 7 §2.4 ASD combination), gross pressure
  *    including footing and soil weight vs the allowable value (IBC 1806.2 or
  *    geotechnical report)
- *  - Net uplift (0.6D + 0.6W)
+ *  - Net uplift: per ASD combination, upward load vs the factored dead resistance of
+ *    footing, pier, soil over the footing and any monolithic grade beam (0.6D + 0.6W governs)
+ *  - Top reinforcement under uplift (strength): the footing hangs from the column,
+ *    M_u = q c² L / 2 with q = min(T_u, 0.9 × (footing + soil weight)) / area
  *  - Concrete, strength (ASCE 7 §2.3 combinations), net factored soil pressure:
  *      plain concrete (ACI 318-19 Ch. 14, φ = 0.60, h reduced 2 in. cast against soil) or
  *      reinforced: flexure at the face (13.2.7.1), A_s,min = 0.0018 A_g (7.6.1.1 / 24.4.3.2),
@@ -67,6 +70,10 @@ export interface FootingInput {
   cover: number;
   /** strip: transverse bars (optional — plain if omitted); pad: bars each way (optional) */
   rebar?: FootingRebar;
+  /** top bars (pad: each way; strip: transverse), for negative moment under uplift */
+  rebarTop?: FootingRebar;
+  /** pad: monolithic grade beam cast with the footing, counted as uplift dead load: length ft, weight plf */
+  gradeBeam?: { length: number; w: number };
   /** strip: continuous longitudinal bars, e.g. (2) #4 top and bottom */
   longitudinal?: { size: string; top: number; bottom: number };
   extra: ExtraLoad[];
@@ -110,11 +117,14 @@ export interface FootingResult extends MemberResultBase {
   input: FootingInput;
   /** applied loads: per ft (strip, plf) or total (pad, lb) by type */
   applied: LoadVector;
-  weights: { footing: number; stem: number; soil: number; total: number };
+  weights: { footing: number; stem: number; soil: number; gradeBeam: number; total: number };
   area: number;
   service: FootingRow[];
   serviceGov: FootingRow;
+  /** most negative net service load (footing weight included) */
   uplift?: { P: number; combo: string };
+  /** governing uplift vs dead-load resistance (ASD): upward part and resisting part of the combination */
+  upliftCheck?: { combo: string; up: number; res: number; ratio: number };
   strength: Array<{ combo: Combination; Pu: number; qu: number }>;
   quGov: { combo: Combination; Pu: number; qu: number };
   concrete: {
@@ -130,9 +140,37 @@ export interface FootingResult extends MemberResultBase {
     sMax?: number;
     oneWay: { Vu: number; phiVn: number; at: number };
     twoWay?: { Vu: number; phiVn: number; bo: number; vc?: number };
+    /** negative moment at the face under uplift (top tension) */
+    top?: {
+      combo: string;
+      Tu: number;
+      cap: number;
+      q: number;
+      Mu: number;
+      phiMn: number;
+      plain: boolean;
+      d?: number;
+      As?: number;
+    };
   };
   /** concrete pier on the pad: printed calculation rows */
   pierCalc?: CalcLine[];
+  /** footing set: one row per location (column-load table) */
+  locations?: Array<{
+    label: string;
+    type: string;
+    assigned: boolean;
+    trib?: number;
+    P: number;
+    q: number;
+    up?: number;
+    res?: number;
+    ratio: number;
+    governing: string;
+    pass: boolean;
+  }>;
+  /** footing set: type schedule */
+  schedule?: Array<{ mark: string; callout: string; locations: string[] }>;
 }
 
 /**
@@ -213,7 +251,15 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
       : 0;
   const stemFoot = f.stem ? f.stem.width / 12 : strip ? f.c1 / 12 : 0;
   const wSoil = f.soilDensity * (soilOver / 12) * Math.max(0, area - (strip ? stemFoot * L : pierArea));
-  const weights = { footing: wFooting, stem: wStem, soil: wSoil, total: wFooting + wStem + wSoil };
+  const gb = !strip ? f.gradeBeam : undefined;
+  const wGrade = gb ? gb.length * gb.w : 0;
+  const weights = {
+    footing: wFooting,
+    stem: wStem,
+    soil: wSoil,
+    gradeBeam: wGrade,
+    total: wFooting + wStem + wSoil + wGrade,
+  };
   const unit = strip ? "plf" : "lb";
   lines.push({
     type: "D",
@@ -246,6 +292,14 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
       value: wSoil,
       unit,
     });
+  if (gb)
+    lines.push({
+      type: "D",
+      label: "Monolithic grade beam",
+      expr: `${fmt(gb.length, 2)} ft × ${fmt(gb.w, 0)} plf`,
+      value: wGrade,
+      unit,
+    });
   const total = addLoads(applied, loadVector({ D: weights.total }));
   const present: Partial<Record<LoadType, boolean>> = { D: true };
   for (const t of LOAD_TYPES) if (Math.abs(applied[t]) > 1e-9) present[t] = true;
@@ -261,6 +315,20 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
   const serviceGov = service.reduce((a, b) => (b.ratio > a.ratio ? b : a));
   const minRow = service.reduce((a, b) => (b.P < a.P ? b : a));
   const uplift = minRow.P < 0 ? { P: minRow.P, combo: minRow.combo.label } : undefined;
+  // uplift: split each combination into its upward and resisting parts
+  const upRows = asd
+    .map((combo) => {
+      let up = 0;
+      let res = 0;
+      for (const t of LOAD_TYPES) {
+        const v = (combo.factors[t] ?? 0) * total[t];
+        if (v < 0) up -= v;
+        else res += v;
+      }
+      return { combo: combo.label, up, res, ratio: res > 0 ? up / res : Infinity };
+    })
+    .filter((x) => x.up > 1e-9);
+  const upliftCheck = upRows.length ? upRows.reduce((a, b) => (b.ratio > a.ratio ? b : a)) : undefined;
 
   // strength design on net factored pressure (footing and soil weight excluded)
   const lrfd = relevantCombinations(
@@ -305,14 +373,14 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
     CD: 1,
     unit: "psf",
   });
-  if (uplift)
+  if (upliftCheck)
     checks.push({
-      name: "Net uplift on footing",
-      demand: -uplift.P,
-      capacity: 0,
-      ratio: Infinity,
-      pass: false,
-      combo: uplift.combo,
+      name: "Uplift vs dead-load resistance of footing, pier, soil and grade beam (ASCE 7 §2.4)",
+      demand: upliftCheck.up,
+      capacity: upliftCheck.res,
+      ratio: upliftCheck.ratio,
+      pass: upliftCheck.ratio <= 1,
+      combo: upliftCheck.combo,
       CD: 1,
       unit: strip ? "plf" : "lb",
     });
@@ -394,7 +462,64 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
       concrete.twoWay = { Vu: Vu2, phiVn: 0.75 * tw.vc * bo * d, bo, vc: tw.vc };
     }
   }
+  // negative moment under uplift: the footing hangs from the column, loaded by its own and the soil's weight
+  const upU = strength
+    .map((x) => ({ combo: x.combo, Tu: -combine(applied, x.combo) }))
+    .filter((x) => x.Tu > 1e-9)
+    .map((x) => {
+      const cap = (x.combo.factors.D ?? 0) * (wFooting + wSoil);
+      return { ...x, cap, q: Math.min(x.Tu, cap) / area };
+    });
+  if (upU.length) {
+    const g = upU.reduce((a, b) => (b.q > a.q ? b : a));
+    const MuTop = ((g.q / 144) * Lin * cant * cant) / 2; // lb-in
+    const top = f.rebarTop;
+    if (top) {
+      const rb = bar(top.size);
+      const dTop = f.h - f.cover - rb.d / 2;
+      const AsTop = strip ? (rb.A * 12) / (top.spacing ?? 12) : rb.A * (top.count ?? 2);
+      const fl = flexure(AsTop, Lin, dTop, fc, f.fy);
+      concrete.top = {
+        combo: g.combo.label,
+        Tu: g.Tu,
+        cap: g.cap,
+        q: g.q,
+        Mu: MuTop,
+        phiMn: fl.phiMn,
+        plain: false,
+        d: dTop,
+        As: AsTop,
+      };
+    } else {
+      const phiMn = plainFlexure(fc, (Lin * hEff * hEff) / 6);
+      concrete.top = { combo: g.combo.label, Tu: g.Tu, cap: g.cap, q: g.q, Mu: MuTop, phiMn, plain: true };
+    }
+  }
+  if (f.rebarTop && concrete.As !== undefined) {
+    // R24.4.3.2: the minimum steel may be shared between the two faces
+    const min = checks.find((c) => c.name.startsWith("Minimum reinforcement"))!;
+    const t =
+      concrete.top?.As ??
+      (strip
+        ? (bar(f.rebarTop.size).A * 12) / (f.rebarTop.spacing ?? 12)
+        : bar(f.rebarTop.size).A * (f.rebarTop.count ?? 2));
+    min.name = "Minimum reinforcement A_s,min = 0.0018 A_g, top + bottom (ACI 318 7.6.1.1, R24.4.3.2)";
+    min.capacity = concrete.As + t;
+    min.ratio = min.demand / min.capacity;
+    min.pass = min.ratio <= 1;
+  }
   const per = strip ? " per ft" : "";
+  if (concrete.top)
+    checks.push({
+      name: `Top flexure under uplift at face (${concrete.top.plain ? "plain, ACI 318 14.5.2" : "ACI 318 22.2"})${per}`,
+      demand: concrete.top.Mu / 12,
+      capacity: concrete.top.phiMn / 12,
+      ratio: concrete.top.Mu / concrete.top.phiMn,
+      pass: concrete.top.Mu <= concrete.top.phiMn,
+      combo: concrete.top.combo,
+      CD: 1,
+      unit: "lb-ft",
+    });
   checks.push({
     name: `Flexure at face of ${f.stem ? "stem" : strip ? "wall" : "post base"} (${plain ? "ACI 318 14.5.2" : "ACI 318 22.2"})${per}`,
     demand: Mu / 12,
@@ -500,8 +625,8 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
       "Thickened slab: monolithic with the slab-on-grade; slab reinforcement continuous through the thickened area; bottom of thickening on undisturbed soil or compacted fill per the soils report",
     );
   const callout = strip
-    ? `${fmt(Bin, 0)} in. W × ${fmt(f.h, 0)} in. D continuous footing${f.rebar ? `, ${f.rebar.size} @ ${fmt(f.rebar.spacing ?? 12, 0)} in. transverse` : ", plain"}${f.longitudinal ? `, (${f.longitudinal.top}) ${f.longitudinal.size} T & (${f.longitudinal.bottom}) B` : ""}`
-    : `${fmt(Bin, 0)} × ${fmt(Lin, 0)} × ${fmt(f.h, 0)} in. ${f.thickened ? "thickened slab" : "pad footing"}${f.rebar ? `, (${f.rebar.count ?? 2}) ${f.rebar.size} each way` : ", plain"}`;
+    ? `${fmt(Bin, 0)} in. W × ${fmt(f.h, 0)} in. D continuous footing${f.rebar ? `, ${f.rebar.size} @ ${fmt(f.rebar.spacing ?? 12, 0)} in. transverse${f.rebarTop ? ` B & ${f.rebarTop.size} @ ${fmt(f.rebarTop.spacing ?? 12, 0)} in. T` : ""}` : ", plain"}${f.longitudinal ? `, (${f.longitudinal.top}) ${f.longitudinal.size} T & (${f.longitudinal.bottom}) B` : ""}`
+    : `${fmt(Bin, 0)} × ${fmt(Lin, 0)} × ${fmt(f.h, 0)} in. ${f.thickened ? "thickened slab" : "pad footing"}${padBars(f.rebar, f.rebarTop)}`;
   return {
     id: f.id,
     mark: f.mark,
@@ -523,11 +648,19 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
     service,
     serviceGov,
     uplift,
+    upliftCheck,
     strength,
     quGov,
     concrete,
     pierCalc,
   };
+}
+
+function padBars(b?: FootingRebar, t?: FootingRebar): string {
+  const txt = (r: FootingRebar) => `(${r.count ?? 2}) ${r.size} each way`;
+  if (!b) return t ? `, ${txt(t)} T` : ", plain";
+  if (!t) return `, ${txt(b)}`;
+  return txt(b) === txt(t) ? `, ${txt(b)} T & B` : `, ${txt(b)} B & ${txt(t)} T`;
 }
 
 /**
@@ -558,6 +691,7 @@ function pierChecks(
   const gov = top.reduce((a, b) => (b.P > a.P ? b : a));
   const govB = top.reduce((a, b) => (b.Pb > a.Pb ? b : a));
   const svc = asd.map((c) => ({ c, P: combine(applied, c) })).reduce((a, b) => (b.P > a.P ? b : a));
+  const tens = top.reduce((a, b) => (b.P < a.P ? b : a));
   const out: CalcLine[] = [
     {
       head: "Concrete pier — ACI 318-19",
@@ -663,6 +797,31 @@ function pierChecks(
       fromDefault("Pier bracing", "Top of pier braced by the floor framing (k = 1.0)", "ACI 318-19 6.2.5"),
     );
   }
+  if (tens.P < 0) {
+    const Tu = -tens.P;
+    const As = pier.bars ? bar(pier.bars.size).A * pier.bars.count : 0;
+    const phiTn = 0.9 * As * f.fy;
+    push(
+      {
+        name: pier.bars
+          ? "Pier tension under uplift, φA_s f_y (ACI 318-19 22.4.3)"
+          : "Plain pier in net tension — provide vertical bars",
+        demand: Tu,
+        capacity: phiTn,
+        ratio: phiTn > 0 ? Tu / phiTn : Infinity,
+        pass: Tu <= phiTn,
+        combo: tens.c.label,
+        CD: 1,
+        unit: "lb",
+      },
+      {
+        desc: "Tension in the pier",
+        expr: pier.bars
+          ? `T_u = ${fmt(Tu, 0)} lb (${tens.c.label}); φT_n = 0.90 A_s f_y = 0.90 × ${fmt(As, 2)} × ${fmt(f.fy, 0)} = ${fmt(phiTn, 0)} lb`
+          : `T_u = ${fmt(Tu, 0)} lb (${tens.c.label}) — plain concrete takes no axial tension`,
+      },
+    );
+  }
   if (pier.bearing) {
     const { b, l, Fcperp } = pier.bearing;
     const Cb = pier.bearing.Cb ?? 1;
@@ -706,4 +865,87 @@ function pierChecks(
     );
   }
   return out;
+}
+
+export interface FootingType {
+  mark: string;
+  B: number;
+  L?: number;
+  h: number;
+  rebar?: FootingRebar;
+  rebarTop?: FootingRebar;
+}
+
+export interface FootingLocation {
+  label: string;
+  /** assigned type mark; absent: smallest passing type */
+  type?: string;
+  /** tributary area, ft² (printed only) */
+  trib?: number;
+  extra: ExtraLoad[];
+}
+
+/**
+ * One footing member holding several types placed at several locations (S-1 column-load table):
+ * each location uses its assigned type or the smallest type (by concrete volume) that passes.
+ * Returns the governing location's full result with the schedule attached.
+ */
+export function designFootingSet(
+  ctx: DesignContext,
+  base: FootingInput,
+  types: FootingType[],
+  locations: FootingLocation[],
+): FootingResult {
+  const vol = (t: FootingType) => t.B * (t.L ?? t.B) * t.h;
+  const byVol = [...types].sort((a, b) => vol(a) - vol(b));
+  const done = locations.map((loc) => {
+    const assigned = loc.type !== undefined ? types.find((t) => t.mark === loc.type) : undefined;
+    if (loc.type !== undefined && !assigned) throw new Error(`${loc.label}: footing type ${loc.type} is not defined`);
+    const cands = assigned ? [assigned] : byVol;
+    let r: FootingResult | undefined;
+    let t: FootingType | undefined;
+    for (t of cands) {
+      r = designFooting(ctx, { ...base, ...t, mark: t.mark, extra: loc.extra });
+      if (r.pass) break;
+    }
+    return { loc, t: t!, r: r! };
+  });
+  const gov = done.reduce((a, b) =>
+    a.r.pass !== b.r.pass ? (a.r.pass ? b : a) : b.r.governing.ratio > a.r.governing.ratio ? b : a,
+  );
+  const rows = done.map(({ loc, t, r }) => ({
+    label: loc.label,
+    type: t.mark,
+    assigned: loc.type !== undefined,
+    trib: loc.trib,
+    P: r.serviceGov.P,
+    q: r.serviceGov.q,
+    up: r.upliftCheck?.up,
+    res: r.upliftCheck?.res,
+    ratio: r.governing.ratio,
+    governing: r.governing.name,
+    pass: r.pass,
+  }));
+  const schedule = types.map((t) => {
+    const r = done.find((x) => x.t === t)?.r ?? designFooting(ctx, { ...base, ...t, extra: [] });
+    return { mark: t.mark, callout: r.callout, locations: done.filter((x) => x.t === t).map((x) => x.loc.label) };
+  });
+  const failed = rows.filter((x) => !x.pass).map((x) => x.label);
+  return {
+    ...gov.r,
+    id: base.id,
+    mark: base.mark,
+    pass: !failed.length,
+    callout: schedule
+      .filter((s) => s.locations.length)
+      .map((s) => `${s.mark}: ${s.callout}`)
+      .join("; "),
+    flags: [
+      ...gov.r.flags,
+      `Calculation shown for the governing location ${gov.loc.label} (type ${gov.t.mark})`,
+      ...(failed.length ? [`No passing type at ${failed.join(", ")}`] : []),
+    ],
+    locations: rows,
+    schedule,
+  };
 }

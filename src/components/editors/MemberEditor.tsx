@@ -2268,12 +2268,204 @@ function FootingEditor({ p, m, upd }: { p: Project; m: FootingSpec; upd: Upd<Foo
           </Grid>
         ) : null}
       </Section>
+      <Section title="Uplift">
+        <Grid cols={3}>
+          <Field label={strip ? "Top transverse bars" : "Top bars each way"}>
+            <Select
+              value={m.rebarTop?.size ?? "none"}
+              options={[{ value: "none", label: "None" }, ...Object.keys(BARS).map((b) => ({ value: b, label: b }))]}
+              onChange={(v) =>
+                upd({
+                  rebarTop:
+                    v === "none"
+                      ? undefined
+                      : { size: v, spacing: m.rebarTop?.spacing ?? 12, count: m.rebarTop?.count ?? 3 },
+                })
+              }
+            />
+          </Field>
+          {m.rebarTop ? (
+            strip ? (
+              <Num
+                label="Spacing (in)"
+                value={m.rebarTop.spacing}
+                fallback={12}
+                min={3}
+                onChange={(v) => upd({ rebarTop: { ...m.rebarTop!, spacing: v } })}
+              />
+            ) : (
+              <Num
+                label="Count each way"
+                value={m.rebarTop.count}
+                fallback={3}
+                min={2}
+                onChange={(v) => upd({ rebarTop: { ...m.rebarTop!, count: Math.round(v) } })}
+              />
+            )
+          ) : (
+            <span />
+          )}
+        </Grid>
+        {!strip ? (
+          <Grid cols={3}>
+            <Field label="Monolithic grade beam">
+              <Select
+                value={m.gradeBeam ? "yes" : "no"}
+                options={[
+                  { value: "no", label: "None" },
+                  { value: "yes", label: "Counted as uplift dead load" },
+                ]}
+                onChange={(v) => upd({ gradeBeam: v === "yes" ? { length: 10, w: 150 } : undefined })}
+              />
+            </Field>
+            {m.gradeBeam ? (
+              <>
+                <Num
+                  label="Length (ft)"
+                  value={m.gradeBeam.length}
+                  fallback={10}
+                  min={0.5}
+                  onChange={(v) => upd({ gradeBeam: { ...m.gradeBeam!, length: v } })}
+                />
+                <Num
+                  label="Weight (plf)"
+                  value={m.gradeBeam.w}
+                  fallback={150}
+                  min={1}
+                  onChange={(v) => upd({ gradeBeam: { ...m.gradeBeam!, w: v } })}
+                />
+              </>
+            ) : null}
+          </Grid>
+        ) : null}
+      </Section>
+      <FootingSetEditor p={p} m={m} upd={upd} />
       <Section title="Other loads">
         <Collapsible title={`${strip ? "Line" : "Point"} loads (${m.extra.length})`} open={m.extra.length > 0}>
           <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
         </Collapsible>
       </Section>
     </>
+  );
+}
+
+/** footing types (F1, F2 …) and the locations they are placed at (S-1 column-load table) */
+function FootingSetEditor({ p, m, upd }: { p: Project; m: FootingSpec; upd: Upd<FootingSpec> }) {
+  const types = m.types ?? [];
+  const locs = m.locations ?? [];
+  const setType = (i: number, patch: Partial<(typeof types)[number]>) =>
+    upd({ types: types.map((t, k) => (k === i ? { ...t, ...patch } : t)) });
+  const setLoc = (i: number, patch: Partial<(typeof locs)[number]>) =>
+    upd({ locations: locs.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+  return (
+    <Section title="Types and locations (footing schedule)">
+      <Hint>
+        With locations entered, each location is designed with its own links: the assigned type, or the smallest passing
+        type. Without types, the geometry above is the only type.
+      </Hint>
+      <Collapsible title={`Footing types (${types.length})`} open={types.length > 0}>
+        {types.map((t, i) => (
+          <Grid key={i} cols={3}>
+            <Field label="Type mark">
+              <TextInput value={t.mark} onChange={(v) => setType(i, { mark: v })} />
+            </Field>
+            <Num label="B (ft)" value={t.B} fallback={m.B} min={0.5} onChange={(v) => setType(i, { B: v })} />
+            <Num label="L (ft)" value={t.L ?? t.B} fallback={t.B} min={0.5} onChange={(v) => setType(i, { L: v })} />
+            <Num label="Thickness (in)" value={t.h} fallback={m.h} min={4} onChange={(v) => setType(i, { h: v })} />
+            <Field label="Bars each way, B & T">
+              <Select
+                value={t.rebar?.size ?? "plain"}
+                options={[
+                  { value: "plain", label: "None (plain)" },
+                  ...Object.keys(BARS).map((b) => ({ value: b, label: b })),
+                ]}
+                onChange={(v) =>
+                  setType(i, v === "plain" ? { rebar: undefined } : { rebar: { size: v, count: t.rebar?.count ?? 3 } })
+                }
+              />
+            </Field>
+            {t.rebar ? (
+              <Num
+                label="Count each way"
+                value={t.rebar.count}
+                fallback={3}
+                min={2}
+                onChange={(v) => setType(i, { rebar: { ...t.rebar!, count: Math.round(v) } })}
+              />
+            ) : (
+              <span />
+            )}
+            <Field label="Top bars">
+              <Select
+                value={t.rebarTop ? "same" : "none"}
+                options={[
+                  { value: "none", label: "None" },
+                  { value: "same", label: "Same as bottom" },
+                ]}
+                onChange={(v) => setType(i, { rebarTop: v === "same" && t.rebar ? { ...t.rebar } : undefined })}
+              />
+            </Field>
+            <SmallButton
+              tone="danger"
+              title="Remove type"
+              onClick={() => upd({ types: types.filter((_, k) => k !== i) })}
+            >
+              Remove
+            </SmallButton>
+          </Grid>
+        ))}
+        <AddButton
+          onClick={() =>
+            upd({
+              types: [
+                ...types,
+                { mark: `F${types.length + 1}`, B: m.B, L: m.L, h: m.h, rebar: m.rebar, rebarTop: m.rebarTop },
+              ],
+            })
+          }
+        >
+          + Footing type
+        </AddButton>
+      </Collapsible>
+      <Collapsible title={`Locations (${locs.length})`} open={locs.length > 0}>
+        {locs.map((x, i) => (
+          <div key={i}>
+            <Grid cols={3}>
+              <Field label="Location">
+                <TextInput value={x.label} onChange={(v) => setLoc(i, { label: v })} />
+              </Field>
+              <Field label="Type">
+                <Select
+                  value={x.type ?? ""}
+                  options={[
+                    { value: "", label: "Smallest passing" },
+                    ...(types.length ? types : [{ mark: m.mark }]).map((t) => ({ value: t.mark, label: t.mark })),
+                  ]}
+                  onChange={(v) => setLoc(i, { type: v || undefined })}
+                />
+              </Field>
+              <Field label="Trib. area (ft²)">
+                <NumberInput value={x.trib} allowEmpty min={0} onChange={(v) => setLoc(i, { trib: v })} />
+              </Field>
+            </Grid>
+            <LinksEditor p={p} m={{ ...m, links: x.links }} onChange={(links) => setLoc(i, { links })} />
+            <ExtraLoadsEditor extra={x.extra} onChange={(e) => setLoc(i, { extra: e })} />
+            <SmallButton
+              tone="danger"
+              title="Remove location"
+              onClick={() => upd({ locations: locs.filter((_, k) => k !== i) })}
+            >
+              Remove location
+            </SmallButton>
+          </div>
+        ))}
+        <AddButton
+          onClick={() => upd({ locations: [...locs, { label: `L${locs.length + 1}`, links: [], extra: [] }] })}
+        >
+          + Location
+        </AddButton>
+      </Collapsible>
+    </Section>
   );
 }
 

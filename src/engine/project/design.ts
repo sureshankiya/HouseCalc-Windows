@@ -35,7 +35,7 @@ import {
   type RafterResult,
 } from "../members";
 import { designConnector, type ConnectorResult } from "../members/connector";
-import { designFooting, type FootingResult } from "../members/footing";
+import { designFooting, designFootingSet, type FootingResult } from "../members/footing";
 import { designPost, type PostResult } from "../members/post";
 import { designShearWall, shearWallWeight, type ShearWallDemand, type ShearWallResult } from "../members/shearWall";
 import { designShearPanel, shearPanelWeight, type ShearPanelResult } from "../members/shearPanel";
@@ -178,6 +178,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
+  if (m.kind === "footing") for (const loc of m.locations ?? []) for (const l of loc.links) ids.add(l.sourceId);
   return [...ids];
 }
 
@@ -377,8 +378,8 @@ function designOne(
         lateral: m.lateral,
       });
     }
-    case "footing":
-      return designFooting(ctx, {
+    case "footing": {
+      const base = {
         ...m,
         extra: [...m.extra, ...linked],
         fc: p.criteria.concrete.fc,
@@ -389,7 +390,19 @@ function designOne(
         qaVerify: qaNeedsVerify(p, m.qaOverride ?? p.criteria.soil.bearing, !!m.qaOverride),
         soilDensity: p.criteria.soil.density,
         frostDepth: p.criteria.soil.frostDepth,
-      });
+      };
+      if (!m.locations?.length) return designFooting(ctx, base);
+      const types = m.types?.length
+        ? m.types
+        : [{ mark: m.mark, B: m.B, L: m.L, h: m.h, rebar: m.rebar, rebarTop: m.rebarTop }];
+      const locs = m.locations.map((loc) => ({
+        label: loc.label,
+        type: loc.type,
+        trib: loc.trib,
+        extra: [...loc.extra, ...linkLoads(p, { ...m, links: loc.links }, outcomes)],
+      }));
+      return designFootingSet(ctx, base, types, locs);
+    }
     case "shearWall":
       return designShearWall(ctx, { ...m, top: shearWallTop(m, linked) }, shearWallDemand(p, m, lateral, outcomes));
     case "shearPanel":

@@ -523,6 +523,14 @@ function Index() {
                     ...(m.kind === "ceilingJoist" && m.tensionFrom === id ? { tensionFrom: undefined } : {}),
                     ...(m.kind === "shearWall" && m.upliftFrom === id ? { upliftFrom: undefined } : {}),
                     ...(m.kind === "basePlate" && m.sourceId === id ? { sourceId: undefined } : {}),
+                    ...(m.kind === "footing" && m.locations
+                      ? {
+                          locations: m.locations.map((x) => ({
+                            ...x,
+                            links: x.links.filter((l) => l.sourceId !== id),
+                          })),
+                        }
+                      : {}),
                   })) as MemberSpec[],
               }));
               if (activeId === id) setActiveId(undefined);

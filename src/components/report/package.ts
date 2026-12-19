@@ -175,6 +175,9 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
   const verify = outcomes.reduce((n, o) => n + (o.result ? o.result.assumptions.filter((a) => a.verify).length : 0), 0);
   const carried = new Set([
     ...p.members.flatMap((m) => m.links.map((l) => `${l.sourceId}:${l.support}`)),
+    ...p.members.flatMap((m) =>
+      m.kind === "footing" ? (m.locations ?? []).flatMap((x) => x.links.map((l) => `${l.sourceId}:${l.support}`)) : [],
+    ),
     ...p.members.flatMap((m) => (m.kind === "basePlate" && m.sourceId ? [`${m.sourceId}:0`, `${m.sourceId}:1`] : [])),
     ...p.members.flatMap((m) => (m.kind === "beamBearing" && m.sourceId ? [`${m.sourceId}:${m.support}`] : [])),
   ]);

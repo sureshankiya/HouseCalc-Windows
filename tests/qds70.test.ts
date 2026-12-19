@@ -280,3 +280,143 @@ describe("CFS studs with a site wind zone (fix plan 2.2)", () => {
     expect(r.input.W).toBeGreaterThan(16);
   });
 });
+
+describe("QDS New 70 — footings (fix plan 3.1–3.4)", async () => {
+  const { defaultHardware } = await import("@/engine/data/hardware");
+  const { defaultAssemblies } = await import("@/engine/loads/dead");
+  const { designFooting, designFootingSet } = await import("@/engine/members/footing");
+  const ctx = {
+    cycleId: "2025" as const,
+    liveBasis: "IBC" as const,
+    assemblies: defaultAssemblies(),
+    roofLive: { L0: 20, reduce: false },
+    snow: { pg: 0, Ce: 1, Ct: 1, Is: 1, slippery: false },
+    Kcr: 1,
+    SDS: 1,
+    hardware: defaultHardware(),
+    concrete: { fc: 3000, fy: 60000 },
+  };
+  const bars = { size: "#5", count: 6 };
+  // F2 6 × 6 × 2 ft, bottom 3 ft below grade, 16 × 16 × 24 in. pier with (4) #8, 10 ft × 150 plf grade beam
+  const base = {
+    id: "f",
+    mark: "F",
+    description: "",
+    type: "pad" as const,
+    B: 6,
+    h: 24,
+    depth: 36,
+    c1: 16,
+    fc: 3000,
+    fy: 60000,
+    cover: 3,
+    rebar: bars,
+    rebarTop: bars,
+    pier: { height: 24, bars: { size: "#8", count: 4 } },
+    gradeBeam: { length: 10, w: 150 },
+    qa: 2000,
+    qaSource: "soils report",
+    soilDensity: 110,
+    stories: 1,
+  };
+  const col = (W: number) => [
+    { kind: "point" as const, type: "D" as const, label: "Column", P: 4000 },
+    { kind: "point" as const, type: "W" as const, label: "Column", P: W },
+  ];
+  // resistance: footing 10,800 + pier 533.3 + soil 110 × 1 × (36 − 1.778) = 3,764.4 + grade beam 1,500 + column D 4,000
+  const res = 0.6 * (10800 + 150 * (256 / 144) * 2 + 110 * (36 - 256 / 144) + 1500 + 4000);
+
+  it("3.1 net uplift: 0.6W vs 0.6 × (footing + pier + soil + grade beam + D), not an automatic failure", () => {
+    const r = designFooting(ctx, { ...base, extra: col(-20000) });
+    expect(r.upliftCheck!.up).toBeCloseTo(12000, 6);
+    expect(r.upliftCheck!.res).toBeCloseTo(res, 6);
+    expect(r.upliftCheck!.ratio).toBeCloseTo(0.971, 3);
+    const c = r.checks.find((x) => x.name.startsWith("Uplift vs dead-load"))!;
+    expect(c.pass).toBe(true);
+    expect(r.checks.find((x) => x.name.startsWith("Pier tension"))!.pass).toBe(true);
+  });
+
+  it("3.2 bearing includes D + 0.6W on the compression side", () => {
+    const r = designFooting(ctx, { ...base, extra: col(20000) });
+    const row = r.service.find((x) => x.combo.factors.W === 0.6 && x.combo.factors.D === 1)!;
+    expect(row.P).toBeCloseTo(res / 0.6 + 12000, 6);
+    expect(r.serviceGov.q).toBeGreaterThanOrEqual(row.q);
+  });
+
+  it("3.3 top bars under uplift: M_u = min(T_u, γ_D (W_ftg + W_soil)) / A × L c² / 2, T & B callout, A_s,min over both faces", () => {
+    const r = designFooting(ctx, { ...base, extra: col(-20000) });
+    const t = r.concrete.top!;
+    // 0.9D + 1.0W: T_u = 16,400 lb > 0.9 × 14,564 = 13,108 lb → q = 364 psf (footing hangs);
+    // 1.2D + 1.0W: T_u = 15,200 lb < 1.2 × 14,564 lb → q = 15,200 / 36 = 422 psf governs
+    const q = 15200 / 36;
+    expect(t.combo).toMatch(/1\.2D/);
+    expect(t.Tu).toBeCloseTo(15200, 6);
+    expect(t.q).toBeCloseTo(q, 6);
+    expect(t.Mu).toBeCloseTo(((q / 144) * 72 * 28 * 28) / 2, 6);
+    expect(t.plain).toBe(false);
+    expect(r.callout).toContain("(6) #5 each way T & B");
+    const min = r.checks.find((x) => x.name.startsWith("Minimum reinforcement"))!;
+    expect(min.capacity).toBeCloseTo(2 * 6 * 0.31, 6);
+    expect(min.pass).toBe(true); // 0.0018 × 72 × 24 = 3.11 in² ≤ 3.72 in²
+  });
+
+  it("3.4 types and locations: smallest passing type, assigned type, schedule and column-load table", () => {
+    const types = [
+      { mark: "F1", B: 4, h: 18, rebar: { size: "#5", count: 4 }, rebarTop: { size: "#5", count: 4 } },
+      { mark: "F2", B: 6, h: 24, rebar: bars, rebarTop: bars },
+      { mark: "F3", B: 8, h: 24, rebar: { size: "#5", count: 8 }, rebarTop: { size: "#5", count: 8 } },
+    ];
+    const r = designFootingSet(ctx, { ...base, extra: [] }, types, [
+      { label: "E/1", extra: col(-20000), trib: 120 },
+      { label: "A/6", type: "F1", extra: col(10000) },
+    ]);
+    expect(r.locations!.map((x) => x.type)).toEqual(["F2", "F1"]); // F1 fails uplift at E/1
+    expect(r.locations![0].ratio).toBeCloseTo(0.971, 3);
+    expect(r.schedule!.find((s) => s.mark === "F3")!.locations).toEqual([]);
+    expect(r.callout).toMatch(/^F1: .*; F2: /);
+    expect(r.pass).toBe(true);
+  });
+});
+
+describe("footing schedule in the report (fix plan 3.4)", () => {
+  it("locations linked to base plates print the schedule and column-load table; .md round trip keeps them", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ReportPackage } = await import("@/components/report/ReportPackage");
+    const { buildPackage } = await import("@/components/report/package");
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject } = await import("@/engine/project/design");
+    const { applyMarkdown, projectToMarkdown } = await import("@/engine/project/markdown");
+    const { newProject } = await import("@/engine/project");
+    const p = exampleProject();
+    const pf = p.members.find((m) => m.id === "m-pf1")!;
+    if (pf.kind !== "footing") throw new Error("PF-1");
+    pf.types = [
+      { mark: "F1", B: 2, h: 12, rebar: { size: "#4", count: 3 } },
+      { mark: "F2", B: 4, h: 18, rebar: { size: "#5", count: 5 } },
+    ];
+    pf.locations = [
+      {
+        label: "E/1",
+        links: [{ id: "k1", kind: "point", sourceId: "m-bp1", support: 0, label: "", factor: 1 }],
+        extra: [],
+      },
+      { label: "A/6", type: "F2", trib: 80, links: [], extra: [{ kind: "point", type: "D", label: "Post", P: 3000 }] },
+    ];
+    const design = designProject(p);
+    const o = design.outcomes.get("m-pf1")!;
+    expect(o.error).toBeUndefined();
+    expect(o.dependsOn).toContain("m-bp1");
+    const html = renderToStaticMarkup(
+      createElement(ReportPackage, { project: p, design, entries: buildPackage(p, design) }),
+    );
+    expect(html).toContain("Footing schedule");
+    expect(html).toContain("Column loads by location");
+    const r = applyMarkdown(newProject("blank"), projectToMarkdown(p), { mode: "new" });
+    expect(r.ok && r.report.errors).toEqual([]);
+    if (r.ok) {
+      const back = r.project.members.find((m) => m.id === "m-pf1");
+      expect(JSON.parse(JSON.stringify(back))).toEqual(JSON.parse(JSON.stringify(pf)));
+    }
+  });
+});
