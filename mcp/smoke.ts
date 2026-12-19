@@ -1,6 +1,6 @@
 // Self-check: drives mcp/server.ts over stdio like Claude does. Run: bun mcp/smoke.ts
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -25,7 +25,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 };
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
-assert.equal(tools.length, 11);
+assert.equal(tools.length, 12);
 
 await call("load_project", { example: "example" });
 const d = await call("run_design");
@@ -52,5 +52,10 @@ const file = join(dir, "t.housecalc.json");
 assert.ok(!(await call("save_project", { path: file })).err);
 const back = await call("load_project", { path: file });
 assert.ok(!back.err && back.json.members > 0, back.text);
+// PDF (needs the static build: bun run build:static)
+if (existsSync(join(import.meta.dirname, "..", "dist-static", "index.html"))) {
+  const pdf = await call("export_pdf", { path: join(dir, "t.pdf") });
+  assert.ok(!pdf.err && pdf.json.pages > pdf.json.sheets && pdf.json.sheets > 0, pdf.text);
+} else console.log("export_pdf skipped: no dist-static build");
 await client.close();
 console.log("mcp smoke OK:", tools.join(", "));
