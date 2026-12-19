@@ -9,9 +9,11 @@ import type React from "react";
 import type { CfsWallResult } from "@/engine/members/cfsWall";
 import type { PurlinResult } from "@/engine/members/purlin";
 import type { CfsOpeningResult, OpeningSpanResult } from "@/engine/members/cfsOpening";
+import type { HandCalcResult } from "@/engine/members/handCalc";
+import { useContext } from "react";
 import type { GuardPostResult } from "@/engine/members/guardPost";
 import type { RetainingWallResult } from "@/engine/members/retainingWall";
-import { B, DataTable, SectionHead, SubHead, TR, VerifyRow } from "../report/primitives";
+import { B, DataTable, RefsContext, SectionHead, SubHead, TR, VerifyRow } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, rich } from "./common";
 import { AssumptionRows, ChecksSummary, FinalSummary, LimitationNotes, LoadLines, MemberResult } from "./blocks";
 import { Frame, LoadPath, verifyText } from "./Phase3Sheets";
@@ -1325,6 +1327,51 @@ export function CfsOpeningSheet({ m, r, index, total, received, connections }: S
           "Head / sill clips to the jambs and jamb-to-track connections are detailed for the reactions shown (not checked here).",
         ]}
       />
+    </Frame>
+  );
+}
+
+export function HandCalcSheet({ m, r, index, total }: SheetProps<HandCalcResult>) {
+  const ref = useContext(RefsContext);
+  const u = r.input;
+  return (
+    <Frame
+      m={m}
+      r={r}
+      title={ref(u.title || "Hand calculation")}
+      subtitle={
+        <>
+          {u.description ? `${ref(u.description)} — ` : ""}member {index} of {total}: {r.mark}
+        </>
+      }
+    >
+      {u.rows.map((x, i) =>
+        x.type === "heading" ? (
+          <SectionHead key={i} title={ref(x.text)} />
+        ) : x.type === "row" ? (
+          <TR
+            key={i}
+            desc={ref(x.label)}
+            expr={
+              <>
+                {rich(ref(x.value))}
+                {x.ratio !== undefined ? `; D/C = ${f3(x.ratio)}` : ""}
+              </>
+            }
+            pass={x.ratio !== undefined || x.pass !== undefined ? (x.pass ?? x.ratio! <= 1 + 1e-9) : undefined}
+          />
+        ) : (
+          <DataTable
+            key={i}
+            caption={x.caption ? ref(x.caption) : undefined}
+            head={x.head.map((h) => rich(ref(h)))}
+            small
+            rows={x.rows.map((row) => row.map((c) => rich(ref(c))))}
+          />
+        ),
+      )}
+      {r.checks.length ? <ChecksSummary checks={r.checks} /> : null}
+      {u.result ? <MemberResult r={r} /> : null}
     </Frame>
   );
 }

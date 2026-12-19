@@ -98,6 +98,8 @@ export function spansText(r: AnyResult): string {
       return `${r.input.spans.map((s) => fmtFtIn(s)).join(" + ")} @ ${fmtFtIn(r.input.spacing)} o.c.`;
     case "cfsOpening":
       return `${fmtFtIn(r.input.width)} opening`;
+    case "handCalc":
+      return "—";
     case "sillAnchor":
       return `bolts @ ${fmt(r.input.bolt.spacing, 0)} in.`;
     case "lintel":
@@ -223,7 +225,7 @@ export function SummarySheet({
         o?.error ?? "",
         "—",
         "—",
-        String(e.sheetNo),
+        e.label,
         <Flag key="r">ERR</Flag>,
       ]);
       continue;
@@ -236,7 +238,7 @@ export function SummarySheet({
       r.callout,
       spansText(r),
       f3(r.governing.ratio),
-      String(e.sheetNo),
+      e.label,
       <b key="p" className="italic">
         {r.pass ? "PASS" : "FAIL"}
       </b>,
@@ -250,7 +252,7 @@ export function SummarySheet({
         head={["Sheet", "Contents"]}
         align={["right", "left"]}
         small
-        rows={entries.map((e) => [String(e.sheetNo), e.group ? `${e.group}: ${e.title}` : e.title])}
+        rows={entries.map((e) => [e.label, e.group ? `${e.group}: ${e.title}` : e.title])}
       />
       <DataTable
         caption="Framing schedule — summary of member checks"

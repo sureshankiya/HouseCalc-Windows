@@ -583,7 +583,7 @@ function Index() {
               >
                 {entries.map((e) => (
                   <option key={e.key} value={e.key}>
-                    {e.sheetNo}. {e.group ? `${e.group}: ` : ""}
+                    {e.label}. {e.group ? `${e.group}: ` : ""}
                     {e.title}
                   </option>
                 ))}

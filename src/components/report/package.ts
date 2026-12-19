@@ -32,6 +32,8 @@ export interface SheetEntry {
   memberId?: string;
   group?: string;
   sheetNo: number;
+  /** printed sheet number: the sequence, or a hand-calc sheet's own label (e.g. "11A") */
+  label: string;
 }
 
 const KIND_ORDER: Record<string, number> = {
@@ -68,6 +70,7 @@ const KIND_ORDER: Record<string, number> = {
   cfsWall: 6.5,
   purlin: 1.3,
   cfsOpening: 6.6,
+  handCalc: 12,
   sillAnchor: 9.7,
   lintel: 9.9,
   crawlSpace: 11,
@@ -103,7 +106,7 @@ export function levelGroups(p: Project): Array<{ key: string; title: string; mem
 }
 
 export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
-  const out: Omit<SheetEntry, "sheetNo">[] = [
+  const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
     { key: "cover", kind: "cover", section: "Cover", title: "Cover — project, code cycle, Engineer of Record" },
     {
       key: "summary",
@@ -160,7 +163,50 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
   // the design input log prints on a working copy, and on a final issue only when switched on
   if (p.info.issue === "check" || p.info.report?.includeInputLog)
     out.push({ key: "assumptions", kind: "assumptions", section: "Design input log", title: "Design input log" });
-  return out.map((s, i) => ({ ...s, sheetNo: i + 1 }));
+  // hand-calc sheets placed after the member they follow (in their own order)
+  const follows = (k: (typeof out)[number]) => {
+    const m = k.memberId ? p.members.find((x) => x.id === k.memberId) : undefined;
+    return m?.kind === "handCalc" && m.follows && out.some((e) => e.memberId === m.follows) ? m.follows : undefined;
+  };
+  const moved = out.filter((k) => follows(k));
+  const ordered = out.filter((k) => !follows(k));
+  for (const k of moved) {
+    let at = ordered.findIndex((e) => e.memberId === follows(k));
+    while (at + 1 < ordered.length && follows(ordered[at + 1]) === follows(k)) at++;
+    ordered.splice(at + 1, 0, k);
+  }
+  // a labelled sheet keeps its label and takes no sequence number
+  let n = 0;
+  return ordered.map((s, i) => {
+    const m = s.memberId ? p.members.find((x) => x.id === s.memberId) : undefined;
+    const own = m?.kind === "handCalc" && m.sheetLabel?.trim() ? m.sheetLabel.trim() : undefined;
+    if (!own) n++;
+    return { ...s, sheetNo: i + 1, label: own ?? String(n) };
+  });
+}
+
+/**
+ * Cross-references in sheet text: {{sheet:KEY}} → the printed sheet number, {{page:KEY}} → the first
+ * page of that sheet when the layout is known (PDF export), else "sheet <n>". KEY = member mark, sheet
+ * label or entry key; an unknown KEY is left as written so it shows on the check.
+ */
+export function refResolver(p: Project, entries: SheetEntry[], pages?: Record<string, number>) {
+  const find = (k: string) => {
+    const key = k.trim().toLowerCase();
+    return entries.find(
+      (e) =>
+        e.key.toLowerCase() === key ||
+        e.label.toLowerCase() === key ||
+        (e.memberId && p.members.find((m) => m.id === e.memberId)?.mark.toLowerCase() === key),
+    );
+  };
+  return (s: string) =>
+    s.replace(/\{\{(sheet|page):([^}]+)\}\}/g, (all, what: string, k: string) => {
+      const e = find(k);
+      if (!e) return all;
+      if (what === "sheet") return e.label;
+      return pages?.[e.key] !== undefined ? String(pages[e.key]) : `sheet ${e.label}`;
+    });
 }
 
 export interface PackageCheck {

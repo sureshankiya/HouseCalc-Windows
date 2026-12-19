@@ -39,6 +39,7 @@ export type MarkKey =
   | "cfsWall"
   | "purlin"
   | "cfsOpening"
+  | "handCalc"
   | "steelTruss"
   | "shearPanel"
   | "sillAnchor"
@@ -81,6 +82,7 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   cfsWall: "CS-{n}",
   purlin: "PU-{n}",
   cfsOpening: "H{n}",
+  handCalc: "HC-{n}",
   steelTruss: "STR-{n}",
   shearPanel: "{L}SSW-{n}",
   sillAnchor: "SA-{n}",

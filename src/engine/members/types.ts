@@ -35,6 +35,7 @@ export type MemberKind =
   | "cfsWall"
   | "purlin"
   | "cfsOpening"
+  | "handCalc"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"

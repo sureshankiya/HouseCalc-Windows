@@ -16,6 +16,10 @@ export const RED: React.CSSProperties = { color: "#c00000" };
  */
 export const IssueContext = createContext<{ final: boolean }>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
+/** {{sheet:…}} / {{page:…}} cross-reference resolver for user text */
+export const RefsContext = createContext<(s: string) => string>((s) => s);
+/** member notes by result id and the note box colour (project settings) */
+export const NotesContext = createContext<{ byId: Record<string, string>; color: string }>({ byId: {}, color: "#000" });
 
 const SCRUB: Array<[RegExp, string]> = [
   [/\s*[—–-]\s*corroborated(?: by secondary sources)?;\s*VERIFY[^;)\]]*/g, ""],

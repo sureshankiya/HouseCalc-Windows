@@ -316,7 +316,18 @@ function innerBreaks(tr: HTMLElement, top: number): number[] {
 }
 
 export async function reportPdf(project: Project, design: ProjectDesign, entries: SheetEntry[]): Promise<Uint8Array> {
-  const lay = await layoutPackage(project, design, entries);
+  let lay = await layoutPackage(project, design, entries);
+  // {{page:…}} references: lay out once, take each sheet's first page, lay out again with them
+  if (JSON.stringify(project.members).includes("{{page:") && lay.sheets.length === entries.length) {
+    const pages: Record<string, number> = {};
+    let n = 1;
+    lay.sheets.forEach((s, i) => {
+      pages[entries[i].key] = n;
+      n += paginate(s).pages.length;
+    });
+    lay.done();
+    lay = await layoutPackage(project, design, entries, pages);
+  }
   try {
     const pdf = await PDFDocument.create();
     pdf.registerFontkit(fontkit);

@@ -119,6 +119,8 @@ const common = {
   /** existing lumber without a legible grade stamp: grade assumed */
   ungraded: z.boolean().optional(),
   existingNote: z.string().optional(),
+  /** note printed in a box at the member's result (colour: project info.report.noteColor) */
+  notes: z.string().optional(),
   /** inputs still to be entered (e.g. from a drawing-data conversion); each prints VERIFY */
   pendingInputs: z.array(z.string()).optional(),
   links: z.array(linkedLoadSchema).default([]),
@@ -1195,6 +1197,35 @@ export const cfsOpeningSpecSchema = z.object({
   jambDeflLimit: pos.default(600),
 });
 
+export const handCalcRowSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("heading"), text: z.string() }),
+  z.object({
+    type: z.literal("row"),
+    label: z.string(),
+    value: z.string(),
+    ratio: nonneg.optional(),
+    pass: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("table"),
+    caption: z.string().optional(),
+    head: z.array(z.string()),
+    rows: z.array(z.array(z.string())),
+  }),
+]);
+
+export const handCalcSpecSchema = z.object({
+  kind: z.literal("handCalc"),
+  ...common,
+  title: z.string().default(""),
+  /** printed sheet number, e.g. "11A" (blank = package sequence) */
+  sheetLabel: z.string().optional(),
+  /** member id this sheet follows in the package */
+  follows: z.string().optional(),
+  rows: z.array(handCalcRowSchema).default([]),
+  result: z.string().default(""),
+});
+
 export const woodTrussSpecSchema = z.object({
   kind: z.literal("woodTruss"),
   ...common,
@@ -1322,6 +1353,7 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   cfsWallSpecSchema,
   purlinSpecSchema,
   cfsOpeningSpecSchema,
+  handCalcSpecSchema,
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
@@ -1513,6 +1545,8 @@ export const projectSchema = z.object({
         hideClient: z.boolean().optional(),
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
+        /** member note box colour (CSS colour; absent = black) */
+        noteColor: z.string().optional(),
       })
       .optional(),
   }),
@@ -1645,6 +1679,7 @@ export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
 export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
+export type HandCalcSpec = z.infer<typeof handCalcSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;

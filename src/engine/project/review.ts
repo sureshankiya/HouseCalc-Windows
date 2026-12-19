@@ -159,6 +159,8 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "footing.heel", label: "Heel length (ft)", numeric: true },
         { field: "footing.h", label: "Footing thickness (in)", numeric: true },
       ];
+    case "handCalc":
+      return [...common, { field: "title", label: "Title", numeric: false }];
     case "cfsOpening":
       return [
         ...common,

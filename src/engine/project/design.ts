@@ -59,6 +59,7 @@ import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import { designPurlin, type PurlinResult } from "../members/purlin";
 import { designCfsOpening, type CfsOpeningResult } from "../members/cfsOpening";
+import { designHandCalc, type HandCalcResult } from "../members/handCalc";
 import {
   designBasePlateMember,
   designSteelBeam,
@@ -101,6 +102,7 @@ export type AnyResult =
   | CfsWallResult
   | PurlinResult
   | CfsOpeningResult
+  | HandCalcResult
   | ShearPanelResult
   | SillAnchorResult
   | LintelResult
@@ -558,6 +560,8 @@ function designOne(
       return designPurlin(ctx, m);
     case "cfsOpening":
       return designCfsOpening(ctx, m);
+    case "handCalc":
+      return designHandCalc(m);
     case "tieIn":
       return designTieIn(ctx, {
         ...m,

@@ -12,14 +12,22 @@ export interface SheetMeta {
   project: Project;
   cycle: CodeCycle;
   sheetNo: number;
+  /** printed sheet number */
+  label?: string;
   totalSheets: number;
   /** e.g. "R-1 — Rafter" */
   section: string;
   first?: boolean;
 }
 
-export function metaFor(project: Project, sheetNo: number, totalSheets: number, section: string): SheetMeta {
-  return { project, cycle: getCycle(project.cycleId), sheetNo, totalSheets, section, first: sheetNo === 1 };
+export function metaFor(
+  project: Project,
+  sheetNo: number,
+  totalSheets: number,
+  section: string,
+  label?: string,
+): SheetMeta {
+  return { project, cycle: getCycle(project.cycleId), sheetNo, label, totalSheets, section, first: sheetNo === 1 };
 }
 
 export function titleFields(m: SheetMeta): TitleFields {
@@ -29,7 +37,7 @@ export function titleFields(m: SheetMeta): TitleFields {
     projectAddress: i.address,
     section: m.section,
     jobRef: i.jobRef,
-    sheet: String(m.sheetNo),
+    sheet: m.label ?? String(m.sheetNo),
     revision: i.revision,
     preparedBy: i.preparedBy,
     date: i.date,

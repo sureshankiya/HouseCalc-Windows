@@ -35,6 +35,7 @@ import type {
   CfsWallSpec,
   PurlinSpec,
   CfsOpeningSpec,
+  HandCalcSpec,
   HoldownFootingSpec,
   TieInSpec,
   WoodTrussSpec,
@@ -78,6 +79,7 @@ export type NewMemberKind =
   | "cfsWall"
   | "purlin"
   | "cfsOpening"
+  | "handCalc"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
@@ -121,6 +123,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   cfsWall: "Cold-formed steel stud wall (CS)",
   purlin: "Cold-formed steel Z / C purlin (PU)",
   cfsOpening: "Cold-formed steel opening — head, sill, jambs for wind (H)",
+  handCalc: "Hand calculation sheet — free rows (HC)",
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
@@ -741,6 +744,14 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         headDeflLimit: 360,
         jambDeflLimit: 600,
       } satisfies CfsOpeningSpec;
+    case "handCalc":
+      return {
+        kind: "handCalc",
+        ...base,
+        title: "Hand calculation",
+        rows: [{ type: "heading", text: "Design check" }],
+        result: "",
+      } satisfies HandCalcSpec;
     case "sillAnchor":
       return {
         kind: "sillAnchor",
@@ -877,6 +888,7 @@ export function supportCount(m: MemberSpec): number {
     case "angleBrace":
     case "connection":
     case "cfsOpening":
+    case "handCalc":
       return 0;
     case "beamBearing":
       return 1;

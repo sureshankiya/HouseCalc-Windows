@@ -46,6 +46,7 @@ import {
   type CfsWallSpec,
   type PurlinSpec,
   type CfsOpeningSpec,
+  type HandCalcSpec,
   type AngleBraceSpec,
   type ConnectionSpec,
 } from "@/engine/project";
@@ -71,6 +72,7 @@ import {
   Select,
   SmallButton,
   TextInput,
+  inputCls,
 } from "./fields";
 
 type Upd<T> = (patch: Partial<T>) => void;
@@ -625,6 +627,9 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
       <Field label="Description">
         <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
       </Field>
+      <Field label="Sheet note (printed in a box at the result)">
+        <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
+      </Field>
       <Grid>
         <Field label="Status">
           <Select
@@ -1063,6 +1068,9 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "cfsOpening":
       body = <CfsOpeningEditor p={p} m={m} upd={upd as Upd<CfsOpeningSpec>} />;
+      break;
+    case "handCalc":
+      body = <HandCalcEditor p={p} m={m} upd={upd as Upd<HandCalcSpec>} />;
       break;
     case "sillAnchor":
       body = <SillAnchorEditor p={p} m={m} upd={upd as Upd<SillAnchorSpec>} />;
@@ -6295,6 +6303,122 @@ function CfsOpeningEditor({ p, m, upd }: { p: Project; m: CfsOpeningSpec; upd: U
             <NumberInput value={m.jamb.n} allowEmpty min={1} onChange={(v) => upd({ jamb: { ...m.jamb, n: v } })} />
           </Field>
         </Grid>
+      </Section>
+    </>
+  );
+}
+
+function HandCalcEditor({ p, m, upd }: { p: Project; m: HandCalcSpec; upd: Upd<HandCalcSpec> }) {
+  type Row = HandCalcSpec["rows"][number];
+  const setRow = (i: number, r: Row) => upd({ rows: m.rows.map((x, j) => (j === i ? r : x)) });
+  const blank: Record<Row["type"], Row> = {
+    heading: { type: "heading", text: "" },
+    row: { type: "row", label: "", value: "" },
+    table: { type: "table", head: ["", ""], rows: [] },
+  };
+  const btn = "rounded border border-border px-2 py-0.5 text-xs hover:bg-muted";
+  const tableText = (t: Extract<Row, { type: "table" }>) => [t.head, ...t.rows].map((r) => r.join(" | ")).join("\n");
+  const parseTable = (txt: string) => {
+    const lines = txt.split("\n").map((l) => l.split("|").map((c) => c.trim()));
+    return { head: lines[0] ?? [], rows: lines.slice(1) };
+  };
+  return (
+    <>
+      <Section title="Hand calculation sheet">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Sheet title">
+            <TextInput value={m.title} onChange={(v) => upd({ title: v })} />
+          </Field>
+          <Field label="Sheet number (blank = sequence)">
+            <TextInput value={m.sheetLabel ?? ""} onChange={(v) => upd({ sheetLabel: v || undefined })} />
+          </Field>
+          <Field label="Place after">
+            <Select
+              value={m.follows ?? ""}
+              options={[
+                { value: "", label: "Package order" },
+                ...p.members.filter((x) => x.id !== m.id).map((x) => ({ value: x.id, label: x.mark })),
+              ]}
+              onChange={(v) => upd({ follows: v || undefined })}
+            />
+          </Field>
+          <Field label="Result line (blank = none)">
+            <TextInput value={m.result} onChange={(v) => upd({ result: v })} />
+          </Field>
+        </Grid>
+        <p className="text-xs text-muted-foreground">
+          Cross-references: {"{{sheet:BP1}}"} prints the sheet number, {"{{page:BP1}}"} the page (PDF export; sheet
+          number in print).
+        </p>
+      </Section>
+      <Section title="Rows">
+        {m.rows.map((r, i) => (
+          <div key={i} className="space-y-1 border-b border-border pb-2">
+            <div className="flex items-center gap-2">
+              <Select
+                value={r.type}
+                options={[
+                  { value: "heading", label: "Heading" },
+                  { value: "row", label: "Label / value" },
+                  { value: "table", label: "Table" },
+                ]}
+                onChange={(v) => setRow(i, blank[v as Row["type"]])}
+              />
+              <button type="button" className={btn} onClick={() => upd({ rows: m.rows.filter((_, j) => j !== i) })}>
+                Remove
+              </button>
+            </div>
+            {r.type === "heading" ? (
+              <TextInput value={r.text} onChange={(v) => setRow(i, { ...r, text: v })} placeholder="Heading" />
+            ) : r.type === "row" ? (
+              <Grid cols={4}>
+                <Field label="Label">
+                  <TextInput value={r.label} onChange={(v) => setRow(i, { ...r, label: v })} />
+                </Field>
+                <Field label="Value / equation">
+                  <TextInput value={r.value} onChange={(v) => setRow(i, { ...r, value: v })} />
+                </Field>
+                <Field label="D/C (blank = none)">
+                  <NumberInput value={r.ratio} allowEmpty min={0} onChange={(v) => setRow(i, { ...r, ratio: v })} />
+                </Field>
+                <Field label="Result">
+                  <Select
+                    value={r.pass === undefined ? "auto" : r.pass ? "pass" : "fail"}
+                    options={[
+                      { value: "auto", label: "From D/C / none" },
+                      { value: "pass", label: "PASS" },
+                      { value: "fail", label: "FAIL" },
+                    ]}
+                    onChange={(v) => setRow(i, { ...r, pass: v === "auto" ? undefined : v === "pass" })}
+                  />
+                </Field>
+              </Grid>
+            ) : (
+              <>
+                <TextInput
+                  value={r.caption ?? ""}
+                  onChange={(v) => setRow(i, { ...r, caption: v || undefined })}
+                  placeholder="Caption"
+                />
+                <textarea
+                  className={inputCls}
+                  rows={4}
+                  value={tableText(r)}
+                  placeholder="Header 1 | Header 2&#10;value | value"
+                  onChange={(e) => setRow(i, { ...r, ...parseTable(e.target.value) })}
+                />
+              </>
+            )}
+          </div>
+        ))}
+        <div className="flex gap-2">
+          {(["heading", "row", "table"] as const).map((t) => (
+            <button key={t} type="button" className={btn} onClick={() => upd({ rows: [...m.rows, blank[t]] })}>
+              Add {t === "row" ? "label / value" : t}
+            </button>
+          ))}
+        </div>
       </Section>
     </>
   );

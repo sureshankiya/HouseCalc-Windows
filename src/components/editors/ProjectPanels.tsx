@@ -247,6 +247,17 @@ export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
           onChange={(v) => set((x) => ({ ...x, info: { ...x.info, issue: v as "final" | "check" } }))}
         />
       </Field>
+      <Field
+        label="Member note colour"
+        hint="Colour of the boxed notes printed at member results (CSS colour, e.g. #000 or #c00000)."
+      >
+        <TextInput
+          value={p.info.report?.noteColor ?? ""}
+          onChange={(v) =>
+            set((x) => ({ ...x, info: { ...x.info, report: { ...x.info.report, noteColor: v || undefined } } }))
+          }
+        />
+      </Field>
       <Grid>
         <Field label="Job Ref.">
           <TextInput value={p.info.jobRef} onChange={(v) => info("jobRef", v)} />
