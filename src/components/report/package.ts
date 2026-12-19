@@ -67,6 +67,7 @@ const KIND_ORDER: Record<string, number> = {
   guardPost: 4.6,
   cfsWall: 6.5,
   purlin: 1.3,
+  cfsOpening: 6.6,
   sillAnchor: 9.7,
   lintel: 9.9,
   crawlSpace: 11,

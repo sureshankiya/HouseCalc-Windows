@@ -184,7 +184,7 @@ export function generalNotesSheet(
       : []),
     ...(cmu ? [`${c.tms402} for masonry construction.`] : []),
     ...(steel ? [`ANSI/${c.aisc360} for structural steel.`] : []),
-    ...(has("cfsWall", "purlin") ? ["AISI S100 / AISI S240 for cold-formed steel framing."] : []),
+    ...(has("cfsWall", "purlin", "cfsOpening") ? ["AISI S100 / AISI S240 for cold-formed steel framing."] : []),
     "ASTM standards as referenced in these notes; ICC-ES evaluation reports (ESR) for all proprietary connectors, anchors, engineered lumber and panels.",
   ].map((s, i) => up(`${i + 1}. ${s}`));
 

@@ -44,6 +44,7 @@ import {
   type CrawlSpaceSpec,
   type CfsWallSpec,
   type PurlinSpec,
+  type CfsOpeningSpec,
   type AngleBraceSpec,
   type ConnectionSpec,
 } from "@/engine/project";
@@ -1058,6 +1059,9 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "purlin":
       body = <PurlinEditor p={p} m={m} upd={upd as Upd<PurlinSpec>} />;
+      break;
+    case "cfsOpening":
+      body = <CfsOpeningEditor p={p} m={m} upd={upd as Upd<CfsOpeningSpec>} />;
       break;
     case "sillAnchor":
       body = <SillAnchorEditor p={p} m={m} upd={upd as Upd<SillAnchorSpec>} />;
@@ -6093,6 +6097,113 @@ function PurlinEditor({ p, m, upd }: { p: Project; m: PurlinSpec; upd: Upd<Purli
             />
           </>
         ) : null}
+      </Section>
+    </>
+  );
+}
+
+function CfsOpeningEditor({ p, m, upd }: { p: Project; m: CfsOpeningSpec; upd: Upd<CfsOpeningSpec> }) {
+  const num = (v: number | undefined, d: number) => v ?? d;
+  const piece = (k: "head" | "sill", label: string) => {
+    const x = m[k];
+    const set = (y: Partial<CfsOpeningSpec["head"]>) => upd({ [k]: { ...x, ...y } } as Partial<CfsOpeningSpec>);
+    return (
+      <Grid cols={4}>
+        <Field label={`${label} stud (SSMA)`}>
+          <TextInput value={x.designation} onChange={(v) => set({ designation: v.toUpperCase() })} />
+        </Field>
+        <Field label={`${label} build`}>
+          <Select
+            value={x.build}
+            options={[
+              { value: "single", label: "Single" },
+              { value: "backToBack", label: "Back-to-back (2)" },
+              { value: "boxed", label: "Boxed (stud + track)" },
+            ]}
+            onChange={(v) => set({ build: v as CfsOpeningSpec["head"]["build"] })}
+          />
+        </Field>
+        {x.build === "boxed" ? (
+          <Field label="Track (SSMA)">
+            <TextInput value={x.track ?? ""} onChange={(v) => set({ track: v.toUpperCase() || undefined })} />
+          </Field>
+        ) : null}
+      </Grid>
+    );
+  };
+  return (
+    <>
+      <Section title="Opening (cold-formed steel, wind)">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Opening width (ft)">
+            <NumberInput value={m.width} min={0.5} onChange={(v) => upd({ width: num(v, 6) })} />
+          </Field>
+          <Field label="Head height (ft)">
+            <NumberInput value={m.headHeight} min={1} onChange={(v) => upd({ headHeight: num(v, 7) })} />
+          </Field>
+          <Field label="Sill height (ft, 0 = door)">
+            <NumberInput value={m.sillHeight} min={0} onChange={(v) => upd({ sillHeight: num(v, 0) })} />
+          </Field>
+          <Field label="Wall height (ft)">
+            <NumberInput value={m.wallHeight} min={2} onChange={(v) => upd({ wallHeight: num(v, 12) })} />
+          </Field>
+          <Field label="Stud spacing (in)">
+            <Select
+              value={String(m.spacing)}
+              options={["12", "16", "19.2", "24"]}
+              onChange={(v) => upd({ spacing: Number(v) })}
+            />
+          </Field>
+          <Field label="F_y (psi)">
+            <Select value={String(m.Fy)} options={["33000", "50000"]} onChange={(v) => upd({ Fy: Number(v) })} />
+          </Field>
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={String(m.windZone ?? "entered")}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "4", label: "Zone 4 (interior)" },
+                { value: "5", label: "Zone 5 (corner)" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (Number(v) as 4 | 5) })}
+            />
+          </Field>
+          {m.windZone ? null : (
+            <Field label="Wind W, C&C (psf)">
+              <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+            </Field>
+          )}
+          <Field label="Head / sill deflection L /">
+            <Select
+              value={String(m.headDeflLimit)}
+              options={["240", "360", "600"]}
+              onChange={(v) => upd({ headDeflLimit: Number(v) })}
+            />
+          </Field>
+          <Field label="Jamb deflection H /">
+            <Select
+              value={String(m.jambDeflLimit)}
+              options={["240", "360", "600", "720"]}
+              onChange={(v) => upd({ jambDeflLimit: Number(v) })}
+            />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Members">
+        {piece("head", "Head")}
+        {m.sillHeight > 0 ? piece("sill", "Sill") : null}
+        <Grid cols={4}>
+          <Field label="Jamb stud (SSMA)">
+            <TextInput
+              value={m.jamb.designation}
+              onChange={(v) => upd({ jamb: { ...m.jamb, designation: v.toUpperCase() } })}
+            />
+          </Field>
+          <Field label="Jamb studs each side (blank = required)">
+            <NumberInput value={m.jamb.n} allowEmpty min={1} onChange={(v) => upd({ jamb: { ...m.jamb, n: v } })} />
+          </Field>
+        </Grid>
       </Section>
     </>
   );

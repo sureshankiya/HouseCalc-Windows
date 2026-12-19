@@ -96,6 +96,8 @@ export function spansText(r: AnyResult): string {
       return `${fmtFtIn(r.input.height)} high`;
     case "purlin":
       return `${r.input.spans.map((s) => fmtFtIn(s)).join(" + ")} @ ${fmtFtIn(r.input.spacing)} o.c.`;
+    case "cfsOpening":
+      return `${fmtFtIn(r.input.width)} opening`;
     case "sillAnchor":
       return `bolts @ ${fmt(r.input.bolt.spacing, 0)} in.`;
     case "lintel":
@@ -325,6 +327,10 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
       ]);
     case "cfsWall":
       return [["Cold-formed steel", `${r.input.designation}, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
+    case "cfsOpening":
+      return [
+        ["Cold-formed steel", `${r.text.head} / ${r.text.jamb}, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`],
+      ];
     case "purlin":
       return [["Cold-formed steel", `${r.input.shape} purlin, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
     case "connector":
@@ -789,6 +795,8 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const rws = of("retainingWall");
   const gps = of("guardPost");
   const css = of("cfsWall");
+  const pus = of("purlin");
+  const ops = of("cfsOpening");
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),
     ...sws.flatMap((x) => (x.holdown ? [x.holdown.item.id] : [])),
@@ -1349,6 +1357,41 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             f1(r.input.W),
             `${f0(r.input.table.Pa)} lb / ${f0(r.Ma)} lb-in`,
             f3(r.gov.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {ops.length ? (
+        <DataTable
+          caption="Cold-formed steel opening schedule (head / sill / jambs, wind)"
+          head={["Mark", "Opening W × H", "Head", "Sill", "Jambs (each side)", "Wind (psf)", "Max D/C", "Result"]}
+          small
+          rows={ops.map((r) => [
+            r.mark,
+            `${fmtFtIn(r.input.width)} × ${fmtFtIn(r.input.headHeight - r.input.sillHeight)}`,
+            r.text.head,
+            r.text.sill ?? "— (door)",
+            r.text.jamb,
+            f1(Math.max(r.head.W, r.jamb.W)),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {pus.length ? (
+        <DataTable
+          caption="Cold-formed steel purlin schedule"
+          head={["Mark", "Section", "F_y", "Spacing", "Spans", "Sag rods / span", "Nested lap", "Max D/C", "Result"]}
+          small
+          rows={pus.map((r) => [
+            r.mark,
+            `${r.input.shape} ${f3(r.input.D)} × ${f3(r.input.B)} × ${r.input.t.toFixed(4)}"`,
+            `${f0(r.input.Fy / 1000)} ksi`,
+            fmtFtIn(r.input.spacing),
+            r.input.spans.map((s) => fmtFtIn(s)).join(" + "),
+            String(r.input.sagRods),
+            r.nested.length ? `${fmtFtIn(r.input.lap ?? 0)} each side` : "—",
+            f3(r.governing.ratio),
             pf(r),
           ])}
         />

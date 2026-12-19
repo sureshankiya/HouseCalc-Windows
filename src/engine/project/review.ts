@@ -159,6 +159,13 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "footing.heel", label: "Heel length (ft)", numeric: true },
         { field: "footing.h", label: "Footing thickness (in)", numeric: true },
       ];
+    case "cfsOpening":
+      return [
+        ...common,
+        { field: "width", label: "Opening width (ft)", numeric: true },
+        { field: "headHeight", label: "Head height (ft)", numeric: true },
+        { field: "jamb.n", label: "Jamb studs", numeric: true },
+      ];
     case "purlin":
       return [
         ...common,

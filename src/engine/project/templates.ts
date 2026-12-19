@@ -34,6 +34,7 @@ import type {
   CrawlSpaceSpec,
   CfsWallSpec,
   PurlinSpec,
+  CfsOpeningSpec,
   HoldownFootingSpec,
   TieInSpec,
   WoodTrussSpec,
@@ -76,6 +77,7 @@ export type NewMemberKind =
   | "guardPost"
   | "cfsWall"
   | "purlin"
+  | "cfsOpening"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
@@ -118,6 +120,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   guardPost: "Deck guard post (GP)",
   cfsWall: "Cold-formed steel stud wall (CS)",
   purlin: "Cold-formed steel Z / C purlin (PU)",
+  cfsOpening: "Cold-formed steel opening — head, sill, jambs for wind (H)",
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
@@ -720,6 +723,24 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         deflLimit: 180,
         Cb: 1,
       } satisfies PurlinSpec;
+    case "cfsOpening":
+      return {
+        kind: "cfsOpening",
+        ...base,
+        width: 6,
+        headHeight: 7,
+        sillHeight: 3,
+        wallHeight: 12,
+        spacing: 16,
+        Fy: 50000,
+        W: 30,
+        deflWindFactor: 0.42,
+        head: { designation: "600S162-54", build: "backToBack" },
+        sill: { designation: "600S162-54", build: "single" },
+        jamb: { designation: "600S162-54" },
+        headDeflLimit: 360,
+        jambDeflLimit: 600,
+      } satisfies CfsOpeningSpec;
     case "sillAnchor":
       return {
         kind: "sillAnchor",
@@ -855,6 +876,7 @@ export function supportCount(m: MemberSpec): number {
     case "crawlSpace":
     case "angleBrace":
     case "connection":
+    case "cfsOpening":
       return 0;
     case "beamBearing":
       return 1;

@@ -34,6 +34,7 @@ export type MemberKind =
   | "guardPost"
   | "cfsWall"
   | "purlin"
+  | "cfsOpening"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"

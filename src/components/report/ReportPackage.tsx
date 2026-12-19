@@ -8,7 +8,7 @@ import {
   TieInSheet,
   WoodTrussSheet,
 } from "../sheets/Phase4Sheets";
-import { CfsWallSheet, GuardPostSheet, PurlinSheet, RetainingWallSheet } from "../sheets/Phase5Sheets";
+import { CfsOpeningSheet, CfsWallSheet, GuardPostSheet, PurlinSheet, RetainingWallSheet } from "../sheets/Phase5Sheets";
 import { metaFor } from "../sheets/common";
 import { CalcSheet } from "../sheets/CalcSheet";
 import { IJoistSheet } from "../sheets/IJoistSheet";
@@ -229,6 +229,8 @@ function SheetSwitch({
           return <CfsWallSheet {...common} r={r} />;
         case "purlin":
           return <PurlinSheet {...common} r={r} />;
+        case "cfsOpening":
+          return <CfsOpeningSheet {...common} r={r} />;
         case "sillAnchor":
         case "lintel":
         case "crawlSpace":

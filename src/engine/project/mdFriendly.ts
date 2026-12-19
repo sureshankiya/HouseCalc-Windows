@@ -515,6 +515,7 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/concrete lintel|foundation (?:wall )?lintel|opening lintel|lintel in/i, "lintel"],
   [/guard/i, "guardPost"],
   [/purlin/i, "purlin"],
+  [/(?:cfs|metal stud|steel stud) opening|opening framing/i, "cfsOpening"],
   [/cold.?formed|cfs|metal stud/i, "cfsWall"],
   [/cmu|masonry|block wall/i, "cmuWall"],
   [/concrete wall|stem wall/i, "concreteWall"],

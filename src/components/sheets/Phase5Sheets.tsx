@@ -8,6 +8,7 @@ import { Dim, Figure, Grade, INK, LW, TS } from "../report/drafting";
 import type React from "react";
 import type { CfsWallResult } from "@/engine/members/cfsWall";
 import type { PurlinResult } from "@/engine/members/purlin";
+import type { CfsOpeningResult, OpeningSpanResult } from "@/engine/members/cfsOpening";
 import type { GuardPostResult } from "@/engine/members/guardPost";
 import type { RetainingWallResult } from "@/engine/members/retainingWall";
 import { B, DataTable, SectionHead, SubHead, TR } from "../report/primitives";
@@ -1079,6 +1080,176 @@ export function PurlinSheet({ m, r, index, total, received, connections }: Sheet
         notes={[
           "Uniform EI analysis: the lap stiffness is ignored (it attracts support moment); web crippling at the supports, anti-roll clips, sag-rod forces and the weak-axis load component are not checked.",
           "Distortional buckling is taken with no rotational restraint from the deck (k_φ = 0) — conservative for through-fastened roofs.",
+        ]}
+      />
+    </Frame>
+  );
+}
+
+function OpeningSpanRows({
+  s,
+  deflWindFactor,
+  limit,
+}: {
+  s: OpeningSpanResult;
+  deflWindFactor: number;
+  limit: number;
+}) {
+  const st = s.strength;
+  const jamb = s.role === "jamb";
+  const n = s.n ?? 1;
+  return (
+    <>
+      {st.pieces.map((p, i) => (
+        <TR
+          key={`pc${i}`}
+          desc={i ? "" : "Pieces (AISI S100)"}
+          expr={
+            <>
+              {p.designation}: M<sub>a</sub> = min(M<sub>nℓ</sub>, M<sub>nd</sub>)/1.67 = {f0(p.Ma)} lb-in; V
+              <sub>a</sub> = {f0(p.Va)} lb; I<sub>xe</sub> = {f3(p.Ixe)} in⁴
+            </>
+          }
+        />
+      ))}
+      <TR
+        desc="Load"
+        expr={
+          jamb ? (
+            <>
+              Stud-side strip {f1(s.W)} psf × s/2 over H = {f2(s.span)} ft, plus the head and sill reactions at their
+              heights (tributary width opening/2 + s/2 = {f3(s.trib)} ft)
+            </>
+          ) : (
+            <>
+              w = {f1(s.W)} psf × {f3(s.trib)} ft = {f1(s.w)} plf over L = {f2(s.span)} ft
+            </>
+          )
+        }
+      />
+      <TR
+        desc="Bending (0.6W)"
+        expr={
+          <>
+            M = {f0(s.M)} lb-in ≤ {jamb ? `${n} × ` : ""}M<sub>a</sub> = {f0(n * st.Ma)} lb-in; D/C ={" "}
+            {f3(s.M / (n * st.Ma))}
+            {jamb && s.Muniform !== undefined ? ` (uniform-tributary check 0.6 w H²/8 = ${f0(s.Muniform)} lb-in)` : ""}
+          </>
+        }
+        pass={s.M <= n * st.Ma}
+      />
+      <TR
+        desc="Shear (0.6W)"
+        expr={
+          <>
+            V = {f0(s.V)} lb ≤ {jamb ? `${n} × ` : ""}V<sub>a</sub> = {f0(n * st.Va)} lb; D/C = {f3(s.V / (n * st.Va))}
+          </>
+        }
+        pass={s.V <= n * st.Va}
+      />
+      <TR
+        desc="Deflection"
+        expr={
+          <>
+            Δ at {f2(deflWindFactor)}W = {f3(s.d)} in ≤ L / {f0(limit)} = {f3(s.allow)} in
+          </>
+        }
+        pass={s.d <= s.allow}
+      />
+      {jamb ? (
+        <TR
+          desc="Studs required"
+          expr={
+            <>
+              n = max(M / M<sub>a</sub>, V / V<sub>a</sub>, Δ<sub>1</sub> / Δ<sub>allow</sub>) rounded up = {s.nReq};
+              used <B>{n}</B>
+            </>
+          }
+          pass={n >= (s.nReq ?? 1)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+export function CfsOpeningSheet({ m, r, index, total, received, connections }: SheetProps<CfsOpeningResult>) {
+  const u = r.input;
+  return (
+    <Frame
+      m={m}
+      r={r}
+      title={`Cold-formed steel opening framing — wind (AISI S100-16, ${m.cycle.asce7} ASD)`}
+      subtitle={
+        <>
+          Head, sill and jambs — member {index} of {total}: {r.mark}
+        </>
+      }
+    >
+      <DesignBasis
+        m={m}
+        material={<>AISI S100-16 F2.3, F4, G2.1; AISI S240; ASCE 7 Ch. 30 (C&C)</>}
+        combos={<>0.6W (ASD); deflection {f2(u.deflWindFactor)} × C&C (IBC Table 1604.3 note f)</>}
+      />
+      <SectionHead title="Opening" />
+      <TR desc="Mark" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
+      <TR
+        desc="Geometry"
+        expr={
+          <>
+            Width {f2(u.width)} ft; head at {f2(u.headHeight)} ft; sill at {f2(u.sillHeight)} ft
+            {u.sillHeight ? "" : " (door)"}; wall height H = {f2(u.wallHeight)} ft; studs @ {f0(u.spacing)} in o.c.; F
+            <sub>y</sub> = {f0(u.Fy / 1000)} ksi
+          </>
+        }
+      />
+      <TR
+        desc="Tributary"
+        expr={
+          <>
+            Head (H − h<sub>head</sub>)/2 + (h<sub>head</sub> − h<sub>sill</sub>)/2 = {f3(r.head.trib)} ft
+            {r.sill ? `; sill h_sill/2 + (h_head − h_sill)/2 = ${f3(r.sill.trib)} ft` : ""}; jamb opening/2 + s/2 ={" "}
+            {f3(r.jamb.trib)} ft
+          </>
+        }
+      />
+      <LoadPath received={received} connections={connections} />
+      <LoadLines lines={r.loadLines} />
+      <SectionHead title={`Head — ${r.text.head}`} />
+      <OpeningSpanRows s={r.head} deflWindFactor={u.deflWindFactor} limit={u.headDeflLimit} />
+      {r.sill ? (
+        <>
+          <SectionHead title={`Sill — ${r.text.sill}`} />
+          <OpeningSpanRows s={r.sill} deflWindFactor={u.deflWindFactor} limit={u.headDeflLimit} />
+        </>
+      ) : null}
+      <SectionHead title={`Jambs — ${r.text.jamb} each side`} />
+      <OpeningSpanRows s={r.jamb} deflWindFactor={u.deflWindFactor} limit={u.jambDeflLimit} />
+      <TR
+        desc="Note"
+        expr={
+          <>
+            <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100 or the
+            SSMA / manufacturer table before issue.
+          </>
+        }
+        pass={false}
+      />
+      <ChecksSummary checks={r.checks} />
+      <MemberResult r={r} />
+      <FinalSummary
+        rows={[
+          ["Head", r.text.head],
+          ...(r.text.sill ? [["Sill", r.text.sill] as [string, string]] : []),
+          ["Jambs", `${r.text.jamb} each side, continuous track to track`],
+          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)}`],
+          ["Field / EOR verification", verifyText(r)],
+        ]}
+      />
+      <AssumptionRows items={r.assumptions} />
+      <LimitationNotes
+        notes={[
+          "Wind (out-of-plane) only: header gravity loads and jamb axial loads are designed separately.",
+          "Head / sill clips to the jambs and jamb-to-track connections are detailed for the reactions shown (not checked here).",
         ]}
       />
     </Frame>

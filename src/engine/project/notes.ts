@@ -201,13 +201,19 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
 
   const cfs = of("cfsWall");
   const pus = of("purlin");
-  if (cfs.length || pus.length)
+  const ops = of("cfsOpening");
+  if (cfs.length || pus.length || ops.length)
     sections.push({
       title: "Cold-formed steel framing",
       notes: [
         ...(cfs.length
           ? [
               `Cold-formed steel studs and tracks: ASTM A1003, G60 coating minimum (G90 at exterior walls), sizes and yield strength as scheduled (${cfs.map((r) => r.mark).join(", ")}); member designations per SSMA / AISI S201.`,
+            ]
+          : []),
+        ...(ops.length
+          ? [
+              `Opening framing (${ops.map((r) => r.mark).join(", ")}): heads, sills and jambs as scheduled; built-up members screwed together with No. 10 screws at 24 in. o.c. max., each flange; jamb studs continuous from track to track.`,
             ]
           : []),
         ...(pus.length

@@ -1148,6 +1148,33 @@ export const purlinSpecSchema = z.object({
     .optional(),
 });
 
+const openingMemberSchema = z.object({
+  designation: z.string(),
+  build: z.enum(["single", "backToBack", "boxed"]),
+  track: z.string().optional(),
+});
+
+export const cfsOpeningSpecSchema = z.object({
+  kind: z.literal("cfsOpening"),
+  ...common,
+  width: pos,
+  headHeight: pos,
+  /** 0 = door (no sill) */
+  sillHeight: nonneg,
+  wallHeight: pos,
+  spacing: pos,
+  Fy: pos,
+  W: nonneg,
+  windZone: z.union([z.literal(4), z.literal(5)]).optional(),
+  deflWindFactor: pos.default(0.42),
+  head: openingMemberSchema,
+  sill: openingMemberSchema,
+  /** n blank: the number of studs required */
+  jamb: z.object({ designation: z.string(), n: z.number().int().min(1).optional() }),
+  headDeflLimit: pos.default(360),
+  jambDeflLimit: pos.default(600),
+});
+
 export const woodTrussSpecSchema = z.object({
   kind: z.literal("woodTruss"),
   ...common,
@@ -1274,6 +1301,7 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   guardPostSpecSchema,
   cfsWallSpecSchema,
   purlinSpecSchema,
+  cfsOpeningSpecSchema,
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
@@ -1596,6 +1624,7 @@ export type BeamBearingSpec = z.infer<typeof beamBearingSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
+export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
