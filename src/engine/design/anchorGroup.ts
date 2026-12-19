@@ -19,7 +19,41 @@
  *  - Seismic (SDC C–F): concrete-governed tension and shear × 0.75 (17.10.5.4 / 17.10.6.4)
  */
 
-import { effectiveArea, type AnchorSteel } from "./anchors";
+import { effectiveArea, hefPrime, type AnchorSteel } from "./anchors";
+import { bar, hookedLdh, straightLd } from "./concrete";
+
+/**
+ * Anchor reinforcement (17.5.2.1): when it is developed on both sides of the breakout
+ * surface its design strength φ A_s f_y (φ = 0.75) is used in place of concrete breakout.
+ */
+export interface AnchorReinfInput {
+  fy: number;
+  /** pier / column verticals, developed above the tension breakout surface */
+  tension?: {
+    bar: string;
+    /** number of vertical bars, placed corners first, then mid-sides */
+    n: number;
+    hook: boolean;
+    /** clear cover to the ties at the sides, in */
+    clrSide: number;
+    /** clear cover over the bar ends / hooks at the top of the pier, in */
+    clrTop: number;
+    tie: string;
+    /** ties per 25.4.3.3 (A_th ≥ 0.4 A_hs) — ψ_r = 1.0 */
+    confined?: boolean;
+  };
+  /** hairpins around the anchors, legs running away from the loaded edge */
+  shear?: {
+    bar: string;
+    /** hairpins in the shear direction */
+    nPerDir: number;
+    /** legs per hairpin */
+    legs: number;
+    /** leg length beyond the anchor (the shear breakout surface starts at the anchor), in */
+    legLength: number;
+    hook: boolean;
+  };
+}
 
 export interface AnchorGroupInput {
   d: number;
@@ -47,6 +81,9 @@ export interface AnchorGroupInput {
   /** anchors taking shear (steel strength), default all */
   nShear?: number;
   lambda?: number;
+  reinf?: AnchorReinfInput;
+  /** nut / head radius for the breakout-cone position, in (default: heavy hex, (1.5d + 1/8)/2) */
+  headRadius?: number;
 }
 
 export interface AnchorDemand {
@@ -80,6 +117,8 @@ export interface AnchorGroupResult {
   phiVn: number;
   tensionGov?: AnchorMode;
   shearGov?: AnchorMode;
+  /** the check that sets `ratio` (tension mode, shear mode or the 17.8.3 interaction) */
+  governing?: AnchorMode;
   interaction: { ratio: number; limit: number; text: string };
   ratio: number;
   notes: string[];
@@ -129,17 +168,30 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
     });
   };
 
-  // tension
+  // tension: h_ef' for narrow members (17.6.2.1.2) — breakout only; pullout, blowout and l_e keep h_ef
   const hef = i.hef;
-  const Nb = hef <= 11 ? 24 * lam * sqfc * hef ** 1.5 : 16 * lam * sqfc * hef ** (5 / 3);
-  const ANco = 9 * hef * hef;
-  const breakoutArea = (nxT: number, nyT: number, cx1: number, cx2: number, cy1: number, cy2: number) => {
-    const wx = Math.min(cx1, 1.5 * hef) + (nxT - 1) * i.sx + Math.min(cx2, 1.5 * hef);
-    const wy = Math.min(cy1, 1.5 * hef) + (nyT - 1) * i.sy + Math.min(cy2, 1.5 * hef);
-    return Math.min(wx * wy, nxT * nyT * ANco);
+  const breakout = (edges: number[], sMax: number) => {
+    const b = hefPrime(hef, edges, sMax);
+    const Nb = b <= 11 ? 24 * lam * sqfc * b ** 1.5 : 16 * lam * sqfc * b ** (5 / 3);
+    const nbLine =
+      b <= 11
+        ? `N_b = k_c λ_a √f'c h_ef^1.5 = 24 × ${lam} × √${i.fc} × ${b.toFixed(2)}^1.5 = ${k(Nb)} kip (17.6.2.2.1)`
+        : `N_b = 16 λ_a √f'c h_ef^(5/3) = 16 × ${lam} × √${i.fc} × ${b.toFixed(2)}^(5/3) = ${k(Nb)} kip (17.6.2.2.3)`;
+    const pre =
+      b < hef
+        ? [
+            `Three or more edges within 1.5 h_ef: h_ef' = max(c_a,max/1.5, s_max/3) = ${b.toFixed(2)} in < h_ef = ${hef.toFixed(2)} in (17.6.2.1.2)`,
+          ]
+        : [];
+    return { b, Nb, ANco: 9 * b * b, lines: [...pre, nbLine] };
+  };
+  const breakoutArea = (b: number, nxT: number, nyT: number, cx1: number, cx2: number, cy1: number, cy2: number) => {
+    const wx = Math.min(cx1, 1.5 * b) + (nxT - 1) * i.sx + Math.min(cx2, 1.5 * b);
+    const wy = Math.min(cy1, 1.5 * b) + (nyT - 1) * i.sy + Math.min(cy2, 1.5 * b);
+    return Math.min(wx * wy, nxT * nyT * 9 * b * b);
   };
   const psiC = i.cracked ? 1.0 : 1.25;
-  const psiEdOf = (cmin: number) => (cmin >= 1.5 * hef ? 1 : 0.7 + (0.3 * cmin) / (1.5 * hef));
+  const psiEdOf = (b: number, cmin: number) => (cmin >= 1.5 * b ? 1 : 0.7 + (0.3 * cmin) / (1.5 * b));
   let Ncbg = 0;
   if (dem.Nua > 0) {
     const perAnchor = dem.Nua / dem.nTension;
@@ -148,18 +200,20 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
     const nxT = Math.max(1, Math.round(dem.nTension / i.ny));
     // edge on the side away from the tension row(s): the x− edge measured from those anchors
     const inner = c.x1 + (i.nx - nxT) * i.sx;
-    const ANc = breakoutArea(nxT, nyT, inner, c.x2, c.y1, c.y2);
+    const bo = breakout([inner, c.x2, c.y1, c.y2], Math.max((nxT - 1) * i.sx, (nyT - 1) * i.sy));
+    const ANco = bo.ANco;
+    const ANc = breakoutArea(bo.b, nxT, nyT, inner, c.x2, c.y1, c.y2);
     const cmin = Math.min(c.x2, c.y1, c.y2, inner);
-    const psiEd = psiEdOf(cmin);
+    const psiEd = psiEdOf(bo.b, cmin);
     const psiCp = 1.0;
-    Ncbg = (ANc / ANco) * psiEd * psiC * psiCp * Nb;
+    Ncbg = (ANc / ANco) * psiEd * psiC * psiCp * bo.Nb;
     mode(tension, "Nsa", "Steel strength in tension", "17.6.1", Ase * futa, 0.75, 1, perAnchor, [
       `A_se = π/4 (d_a − 0.9743/n_t)² = ${Ase.toFixed(3)} in²; f_uta = ${k(futa)} ksi`,
       `N_sa = A_se f_uta = ${k(Ase * futa)} kip per anchor`,
     ]);
     mode(tension, "Ncbg", "Concrete breakout in tension", "17.6.2", Ncbg, phiC, sf, dem.Nua, [
-      `N_b = k_c λ_a √f'c h_ef^1.5 = 24 × ${lam} × √${i.fc} × ${hef}^1.5 = ${k(Nb)} kip`,
-      `A_Nc = ${ANc.toFixed(0)} in²; A_Nco = 9 h_ef² = ${ANco.toFixed(0)} in²; c_a,min = ${cmin === Infinity ? "far" : cmin.toFixed(1) + " in"}`,
+      ...bo.lines,
+      `A_Nc = ${ANc.toFixed(0)} in²; A_Nco = 9 h_ef² = ${ANco.toFixed(0)} in²; A_Nc/A_Nco = ${(ANc / ANco).toFixed(2)}; c_a,min = ${cmin === Infinity ? "far" : cmin.toFixed(1) + " in"}`,
       `ψ_ed,N = ${psiEd.toFixed(3)}; ψ_c,N = ${psiC.toFixed(2)}; ψ_ec,N = 1.000 (concentric on the tension anchors)`,
       `N_cbg = A_Nc/A_Nco ψ_ed,N ψ_c,N ψ_cp,N N_b = ${k(Ncbg)} kip`,
     ]);
@@ -260,14 +314,110 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
     }
     // pryout: breakout area of the anchors resisting shear (rear rows when not all anchors take shear)
     const nxV = Math.min(i.nx, Math.max(1, Math.round(nV / i.ny)));
-    const ANcAll = breakoutArea(nxV, i.ny, c.x1, c.x2 + (i.nx - nxV) * i.sx, c.y1, c.y2);
-    const psiEdAll = psiEdOf(Math.min(c.x1, c.x2 + (i.nx - nxV) * i.sx, c.y1, c.y2));
+    const cxV = c.x2 + (i.nx - nxV) * i.sx;
+    const boV = breakout([c.x1, cxV, c.y1, c.y2], Math.max((nxV - 1) * i.sx, (i.ny - 1) * i.sy));
+    const ANco = boV.ANco;
+    const ANcAll = breakoutArea(boV.b, nxV, i.ny, c.x1, cxV, c.y1, c.y2);
+    const psiEdAll = psiEdOf(boV.b, Math.min(c.x1, cxV, c.y1, c.y2));
+    const Nb = boV.Nb;
     const Ncpg = (ANcAll / ANco) * psiEdAll * psiC * Nb;
     const kcp = hef < 2.5 ? 1 : 2;
     mode(shear, "Vcpg", "Pryout", "17.7.3", kcp * Ncpg, 0.7, sf, dem.Vua, [
+      ...boV.lines.slice(0, boV.b < hef ? 1 : 0),
       `N_cpg = (A_Nc/A_Nco) ψ_ed,N ψ_c,N N_b = (${ANcAll.toFixed(0)} / ${ANco.toFixed(0)}) × ${psiEdAll.toFixed(3)} × ${psiC.toFixed(2)} × ${k(Nb)} = ${k(Ncpg)} kip`,
       `V_cpg = k_cp N_cpg, k_cp = ${kcp} → ${k(kcp * Ncpg)} kip`,
     ]);
+  }
+
+  // anchor reinforcement (17.5.2.1)
+  const rf = i.reinf;
+  const rHead = i.headRadius ?? (1.5 * i.d + 0.125) / 2;
+  const f2 = (v: number) => v.toFixed(2);
+  if (rf?.tension && dem.Nua > 0 && tension.some((m) => m.key === "Ncbg")) {
+    const t = rf.tension;
+    const b = bar(t.bar);
+    const tie = bar(t.tie);
+    const off = t.clrSide + tie.d + b.d / 2;
+    const xs = [-ex1 + off, ex2 - off];
+    const ys = [-ey1 + off, ey2 - off];
+    // corners first, then mid-sides (x+ face, x− face, y+ face, y− face)
+    const spots: Array<[number, number]> = [
+      [xs[1], ys[0]],
+      [xs[1], ys[1]],
+      [xs[0], ys[0]],
+      [xs[0], ys[1]],
+      [xs[1], (ys[0] + ys[1]) / 2],
+      [xs[0], (ys[0] + ys[1]) / 2],
+      [(xs[0] + xs[1]) / 2, ys[1]],
+      [(xs[0] + xs[1]) / 2, ys[0]],
+    ].slice(0, Math.min(t.n, 8)) as Array<[number, number]>;
+    if (t.n > 8) notes.push(`Anchor reinforcement: only 8 of the ${t.n} verticals are located and counted (shortcut)`);
+    const nxT = Math.max(1, Math.round(dem.nTension / i.ny));
+    const anchorsT: Array<[number, number]> = [];
+    for (let ix = i.nx - nxT; ix < i.nx; ix++)
+      for (let iy = 0; iy < i.ny; iy++) anchorsT.push([-Lx / 2 + ix * i.sx, -Ly / 2 + iy * i.sy]);
+    const sBar = Math.min(xs[1] - xs[0], ys[1] - ys[0]) / (spots.length > 4 ? 2 : 1);
+    const hk = t.hook
+      ? hookedLdh(t.bar, rf.fy, i.fc, {
+          confinedOrSpaced: !!t.confined || sBar >= 6 * b.d,
+          sideCover: t.clrSide + tie.d,
+          lambda: lam,
+        })
+      : undefined;
+    const dev = hk ?? straightLd(t.bar, rf.fy, i.fc, { lambda: lam });
+    const rows = spots.map(([bx, by]) => {
+      const d = Math.min(...anchorsT.map(([ax, ay]) => Math.hypot(bx - ax, by - ay)));
+      const z = hef - Math.max(0, d - rHead) / 1.5;
+      return { d, z, avail: z - t.clrTop, counted: d <= 0.5 * hef };
+    });
+    const counted = rows.filter((r) => r.counted);
+    const ok = counted.filter((r) => r.avail >= dev.ld - 1e-9);
+    const worst = counted.length ? counted.reduce((a, r) => (r.avail < a.avail ? r : a)) : rows[0];
+    const As = ok.length * b.A;
+    const devLine = hk
+      ? `l_dh = f_y ψ_e ψ_r ψ_o ψ_c / (55 λ √f'c) d_b^1.5 ≥ 8d_b, 6 in = ${(rf.fy / 1000).toFixed(0)} × ${hk.psi.e.toFixed(2)} × ${hk.psi.r.toFixed(2)} × ${hk.psi.o.toFixed(2)} × ${hk.psi.c.toFixed(2)} / (55 × ${lam} × √${i.fc}) × ${b.d}^1.5 = ${f2(dev.ld)} in (25.4.3.1)`
+      : `l_d = f_y ψ_t ψ_e ψ_g / (${b.d <= 0.75 ? 25 : 20} λ √f'c) d_b ≥ 12 in = ${f2(dev.ld)} in (Table 25.4.2.3)`;
+    const lines = [
+      `(${t.n}) ${t.bar} verticals, f_y = ${(rf.fy / 1000).toFixed(0)} ksi, ${f2(t.clrSide)} in clear to ${t.tie} ties; bar centre ${f2(off)} in from the face`,
+      `Nearest tension anchor to the governing bar d = ${f2(worst.d)} in ${worst.counted ? "≤" : ">"} 0.5 h_ef = ${f2(0.5 * hef)} in (R17.5.2.1); ${counted.length} of ${spots.length} bars within 0.5 h_ef`,
+      `Breakout surface at the bar: z = h_ef − (d − r_head)/1.5 = ${f2(hef)} − (${f2(worst.d)} − ${f2(rHead)})/1.5 = ${f2(worst.z)} in; available = z − c_top = ${f2(worst.avail)} in`,
+      `${devLine} ${dev.ld <= worst.avail + 1e-9 ? "≤" : ">"} ${f2(worst.avail)} in — ${ok.length} bars developed`,
+      `φN_n = 0.75 A_s f_y = 0.75 × ${ok.length} × ${b.A.toFixed(2)} × ${(rf.fy / 1000).toFixed(0)} = ${k(0.75 * As * rf.fy)} kip (17.5.2.1, φ Table 17.5.3(a))`,
+    ];
+    const brk = tension.find((m) => m.key === "Ncbg")!;
+    if (As > 0 && 0.75 * As * rf.fy >= brk.design) {
+      tension.splice(tension.indexOf(brk), 1);
+      mode(tension, "Nrb", "Anchor reinforcement in tension", "17.5.2.1", As * rf.fy, 0.75, 1, dem.Nua, lines);
+      notes.push(
+        `Concrete breakout in tension (φN_cbg = ${k(brk.design)} kip) replaced by the anchor reinforcement (17.5.2.1)`,
+      );
+    } else
+      notes.push(
+        `Anchor reinforcement in tension not used: ${As > 0 ? `φA_s f_y = ${k(0.75 * As * rf.fy)} kip < φN_cbg` : "no bar within 0.5 h_ef is developed above the breakout surface"} — ${lines.slice(1, 4).join("; ")}`,
+      );
+  }
+  if (rf?.shear && dem.Vua > 0) {
+    const h = rf.shear;
+    const b = bar(h.bar);
+    const dev = h.hook
+      ? hookedLdh(h.bar, rf.fy, i.fc, { confinedOrSpaced: false, sideCover: 0, lambda: lam })
+      : straightLd(h.bar, rf.fy, i.fc, { lambda: lam });
+    const As = h.nPerDir * h.legs * b.A;
+    const developed = h.legLength >= dev.ld - 1e-9;
+    const brk = shear.filter((m) => m.key.startsWith("Vcbg"));
+    const brkMin = Math.min(...brk.map((m) => m.design));
+    const lines = [
+      `(${h.nPerDir}) ${h.bar} hairpins × ${h.legs} legs, A_s = ${As.toFixed(2)} in², f_y = ${(rf.fy / 1000).toFixed(0)} ksi`,
+      `Leg beyond the breakout surface (taken at the anchor) = ${f2(h.legLength)} in ${developed ? "≥" : "<"} ${h.hook ? "l_dh" : "l_d"} = ${f2(dev.ld)} in (${h.hook ? "25.4.3.1, ψ_r 1.6, ψ_o 1.25 — conservative" : "Table 25.4.2.3"})`,
+      `φV_n = 0.75 A_s f_y = ${k(0.75 * As * rf.fy)} kip (17.5.2.1)`,
+    ];
+    if (developed && brk.length && 0.75 * As * rf.fy >= brkMin) {
+      for (const m of brk) shear.splice(shear.indexOf(m), 1);
+      mode(shear, "Vrb", "Anchor reinforcement in shear", "17.5.2.1", As * rf.fy, 0.75, 1, dem.Vua, lines);
+      notes.push(
+        `Concrete breakout in shear (φV_cbg = ${k(brkMin)} kip) replaced by the anchor reinforcement (17.5.2.1)`,
+      );
+    } else notes.push(`Anchor reinforcement in shear not used — ${lines.join("; ")}`);
   }
 
   const gov = (l: AnchorMode[]) => (l.length ? l.reduce((a, b) => (b.ratio > a.ratio ? b : a)) : undefined);
@@ -288,6 +438,20 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
       text: `N_ua/φN_n + V_ua/φV_n = ${nRatio.toFixed(3)} + ${vRatio.toFixed(3)} ≤ 1.2 (17.8.3)`,
     };
   const ratio = Math.max(nRatio, vRatio, interaction.ratio / interaction.limit);
+  let governing = tg && (!vg || tg.ratio >= vg.ratio) ? tg : vg;
+  if (interaction.limit > 1 && interaction.ratio / interaction.limit > Math.max(nRatio, vRatio) + 1e-12)
+    governing = {
+      key: "NV",
+      label: "Tension–shear interaction",
+      ref: "17.8.3",
+      nominal: interaction.limit,
+      phi: 1,
+      factor: 1,
+      design: interaction.limit,
+      demand: interaction.ratio,
+      ratio: interaction.ratio / interaction.limit,
+      lines: [interaction.text],
+    };
   return {
     Ase,
     futa,
@@ -297,6 +461,7 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
     phiVn: vg?.design ?? 0,
     tensionGov: tg,
     shearGov: vg,
+    governing,
     interaction,
     ratio,
     notes,

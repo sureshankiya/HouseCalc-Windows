@@ -152,8 +152,10 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "General notes",
       title: "General structural notes and specific notes",
     },
-    { key: "assumptions", kind: "assumptions", section: "Design input log", title: "Design input log" },
   );
+  // the design input log prints on a working copy, and on a final issue only when switched on
+  if (p.info.issue === "check" || p.info.report?.includeInputLog)
+    out.push({ key: "assumptions", kind: "assumptions", section: "Design input log", title: "Design input log" });
   return out.map((s, i) => ({ ...s, sheetNo: i + 1 }));
 }
 

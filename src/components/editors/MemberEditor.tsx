@@ -3113,6 +3113,11 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
   const cols = p.members.filter((x) => x.kind === "steelColumn");
   const r = m.rod;
   const setRod = (x: Partial<BasePlateSpec["rod"]>) => upd({ rod: { ...r, ...x } });
+  const pier = m.pier;
+  const setPier = (x: Partial<NonNullable<BasePlateSpec["pier"]>>) => pier && upd({ pier: { ...pier, ...x } });
+  const hp = m.anchorReinf?.shear;
+  const setHp = (x: Partial<NonNullable<typeof hp>>) =>
+    hp && upd({ anchorReinf: { tension: !!m.anchorReinf?.tension, shear: { ...hp, ...x } } });
   return (
     <>
       <Section title="Base plate">
@@ -3276,6 +3281,123 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
           />
         </Grid>
       </Section>
+      <Collapsible title="Pier and anchor reinforcement (ACI 318 17.5.2.1)">
+        <Check
+          checked={!!pier}
+          onChange={(v) =>
+            upd({
+              pier: v
+                ? {
+                    bx: 18,
+                    by: 18,
+                    height: 36,
+                    bars: { size: "#5", n: 4 },
+                    tie: { size: "#3", s: 8 },
+                    clr: 2.25,
+                    hookTop: true,
+                    clrTop: 2,
+                  }
+                : undefined,
+              anchorReinf: v ? m.anchorReinf : undefined,
+            })
+          }
+          label="Concrete pier under the plate (sets the edges and h_a)"
+        />
+        {pier ? (
+          <>
+            <Grid cols={4}>
+              <Field label="Pier b_x (in)">
+                <NumberInput value={pier.bx} min={8} onChange={(v) => setPier({ bx: v ?? pier.bx })} />
+              </Field>
+              <Field label="Pier b_y (in)">
+                <NumberInput value={pier.by} min={8} onChange={(v) => setPier({ by: v ?? pier.by })} />
+              </Field>
+              <Field label="Height (in)">
+                <NumberInput value={pier.height} min={6} onChange={(v) => setPier({ height: v ?? pier.height })} />
+              </Field>
+              <Field label="Footing depth (in)">
+                <NumberInput
+                  value={pier.footingDepth}
+                  allowEmpty
+                  min={6}
+                  onChange={(v) => setPier({ footingDepth: v })}
+                />
+              </Field>
+            </Grid>
+            <Grid cols={4}>
+              <Field label="Verticals">
+                <Select
+                  value={pier.bars.size}
+                  options={Object.keys(BARS)}
+                  onChange={(v) => setPier({ bars: { ...pier.bars, size: v } })}
+                />
+              </Field>
+              <Field label="No. of verticals">
+                <NumberInput
+                  value={pier.bars.n}
+                  min={4}
+                  step="1"
+                  onChange={(v) => setPier({ bars: { ...pier.bars, n: v ?? 4 } })}
+                />
+              </Field>
+              <Field label="Ties">
+                <Select
+                  value={pier.tie.size}
+                  options={Object.keys(BARS)}
+                  onChange={(v) => setPier({ tie: { ...pier.tie, size: v } })}
+                />
+              </Field>
+              <Field label="Tie spacing (in)">
+                <NumberInput
+                  value={pier.tie.s}
+                  min={2}
+                  onChange={(v) => setPier({ tie: { ...pier.tie, s: v ?? 8 } })}
+                />
+              </Field>
+            </Grid>
+            <Grid cols={4}>
+              <Field label="Clear cover to ties (in)">
+                <NumberInput value={pier.clr} min={1.5} onChange={(v) => setPier({ clr: v ?? pier.clr })} />
+              </Field>
+              <Field label="Top cover over bars (in)">
+                <NumberInput value={pier.clrTop} min={0} onChange={(v) => setPier({ clrTop: v ?? pier.clrTop })} />
+              </Field>
+              <Check checked={pier.hookTop} onChange={(v) => setPier({ hookTop: v })} label="Verticals hooked at top" />
+              <Check
+                checked={!!m.anchorReinf?.tension}
+                onChange={(v) => upd({ anchorReinf: { ...m.anchorReinf, tension: v } })}
+                label="Verticals as tension anchor reinf."
+              />
+            </Grid>
+            <Check
+              checked={!!m.anchorReinf?.shear}
+              onChange={(v) =>
+                upd({
+                  anchorReinf: {
+                    tension: !!m.anchorReinf?.tension,
+                    shear: v ? { bar: "#4", nPerDir: 2, legs: 2, legLength: 15, hook: true } : undefined,
+                  },
+                })
+              }
+              label="Hairpins as shear anchor reinforcement"
+            />
+            {hp ? (
+              <Grid cols={4}>
+                <Field label="Hairpin bar">
+                  <Select value={hp.bar} options={Object.keys(BARS)} onChange={(v) => setHp({ bar: v })} />
+                </Field>
+                <Field label="Hairpins in shear direction">
+                  <NumberInput value={hp.nPerDir} min={1} step="1" onChange={(v) => setHp({ nPerDir: v ?? 1 })} />
+                </Field>
+                <Field label="Leg beyond anchor (in)">
+                  <NumberInput value={hp.legLength} min={4} onChange={(v) => setHp({ legLength: v ?? hp.legLength })} />
+                </Field>
+                <Check checked={hp.hook} onChange={(v) => setHp({ hook: v })} label="Hooked leg ends" />
+              </Grid>
+            ) : null}
+          </>
+        ) : null}
+      </Collapsible>
       <Collapsible title="Additional unfactored base forces (by load type)">
         <VectorFields label="P (lb)" v={m.P} onChange={(v) => upd({ P: v })} />
         <VectorFields label="M (lb-ft)" v={m.M} onChange={(v) => upd({ M: v })} />

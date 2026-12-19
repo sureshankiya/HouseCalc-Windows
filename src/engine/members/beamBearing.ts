@@ -313,7 +313,7 @@ export function designBeamBearing(ctx: DesignContext, i: BeamBearingInput): Beam
   }
   if (anchorResult && aGov)
     checks.push({
-      name: "Anchorage to concrete (ACI 318 Ch. 17)",
+      name: `Anchorage to concrete (ACI 318 Ch. 17${anchorResult.governing ? `, ${anchorResult.governing.label.toLowerCase()} (${anchorResult.governing.ref})` : ""})`,
       demand: anchorResult.ratio,
       capacity: 1,
       ratio: anchorResult.ratio,

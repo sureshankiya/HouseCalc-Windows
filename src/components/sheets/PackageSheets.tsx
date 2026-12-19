@@ -32,7 +32,20 @@ import {
 } from "../report/primitives";
 import { issuedAssumptions, issuedSource } from "./blocks";
 import type { PackageCheck, SheetEntry } from "../report/package";
-import { DESIGN_AID, DesignBasis, f0, f1, f2, f3, footers, rich, titleFields, type SheetMeta } from "./common";
+import {
+  DESIGN_AID,
+  DesignBasis,
+  f0,
+  f1,
+  f2,
+  f3,
+  footers,
+  materialsUsed,
+  referencedStandards,
+  rich,
+  titleFields,
+  type SheetMeta,
+} from "./common";
 
 export function spansText(r: AnyResult): string {
   switch (r.kind) {
@@ -103,7 +116,7 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first id="sheet-cover">
       <tr>
-        <td colSpan={2} className="px-3 pt-6 pb-2 text-center text-[18pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
           Structural calculations
         </td>
       </tr>
@@ -116,17 +129,16 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <DataTable
         head={["Item", "Information"]}
         rows={[
-          ["Client", p.info.client || "—"],
+          ...(final && p.info.report?.hideClient !== false ? [] : [["Client", p.info.client || "—"]]),
           ["Jurisdiction", p.info.jurisdiction || "—"],
-          ["Job reference", p.info.jobRef || "—"],
+          ...(final && p.info.report?.hideJobRef !== false ? [] : [["Job reference", p.info.jobRef || "—"]]),
           final ? ["Date", p.info.date || "—"] : ["Date / revision", `${p.info.date || "—"} / Rev. ${p.info.revision}`],
           ["Prepared by", p.info.preparedBy || "—"],
           ["Code cycle", <b key="c">{c.label}</b>],
-          ["Building / residential code", `${c.building}; ${c.residential}`],
-          [
-            "Referenced standards",
-            `${c.asce7}; ANSI/AWC ${c.nds} and ${c.ndsSupplement}; ${c.sdpws}; ${c.aci318}; ${c.aisc360}; ${c.tms402}`,
-          ],
+          p.criteria.liveBasis === "IRC"
+            ? ["Building / residential code", `${c.building}; ${c.residential}`]
+            : ["Building code", c.building],
+          ["Referenced standards", referencedStandards(p, c)],
           ["Software", softwareText(c.id, final)],
           ["Scope of this package", [...counts.entries()].map(([k, n]) => `${k} × ${n}`).join("; ") || "—"],
           ["Sheets in this package", String(entries.length)],
@@ -135,7 +147,7 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <SectionHead title="Engineer of Record" />
       <tr className="avoid-break">
         <td colSpan={2} className="px-3 pb-3">
-          <div className="grid grid-cols-[1fr_2.2in] gap-4">
+          <div className="grid grid-cols-[1fr_1.8in] gap-4">
             <div className="text-[9.5pt] leading-snug">
               {final ? (
                 <p>
@@ -151,14 +163,14 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
                   </p>
                 </>
               )}
-              <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 text-[9pt]">
+              <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 text-[9pt]">
                 <div className="border-t border-black pt-1">Engineer of Record</div>
                 <div className="border-t border-black pt-1">License no. / expiration</div>
                 <div className="border-t border-black pt-1">Signature</div>
                 <div className="border-t border-black pt-1">Date</div>
               </div>
             </div>
-            <div className="flex h-[2.2in] items-center justify-center border border-black text-[9pt]">
+            <div className="flex h-[1.8in] items-center justify-center border border-black text-[9pt]">
               Seal / stamp
             </div>
           </div>
@@ -320,6 +332,7 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
 export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const p = m.project;
   const cr = p.criteria;
+  const wood = materialsUsed(p).wood;
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -337,16 +350,21 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         title="Design criteria"
         subtitle={
           <>
-            Engineered design per {m.cycle.building}; dwellings per {m.cycle.residential}
+            Engineered design per {m.cycle.building}
+            {cr.liveBasis === "IRC" ? `; dwellings per ${m.cycle.residential}` : ""}
           </>
         }
       />
       <DesignBasis
         m={m}
         material={
-          <>
-            ANSI/AWC {m.cycle.nds} and {m.cycle.ndsSupplement}; manufacturer ESRs for SCL and I-joists
-          </>
+          wood ? (
+            <>
+              ANSI/AWC {m.cycle.nds} and {m.cycle.ndsSupplement}; manufacturer ESRs for SCL and I-joists
+            </>
+          ) : (
+            <>{referencedStandards(p, m.cycle)}</>
+          )
         }
         tables={["ibc-1607.1", "ibc-1604.3", "asce7-C3.1"]}
       />
@@ -398,6 +416,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           <>
             p<sub>g</sub>
             {eq(`${f0(cr.snow.pg)} psf`)} {cr.snow.pg === 0 ? "— no snow load at this site" : ""}
+            {cr.snow.pg > 0 && cr.snow.pgSource ? ` (${cr.snow.pgSource})` : ""}
           </>
         }
       />
@@ -471,12 +490,12 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         ))}
       <SectionHead title="Load combinations — ASCE 7 §2.4.1 and §2.4.5 (ASD)" />
       <DataTable
-        head={["Ref.", "Combination", "C_D (NDS Table 2.3.2)"]}
+        head={wood ? ["Ref.", "Combination", "C_D (NDS Table 2.3.2)"] : ["Ref.", "Combination"]}
         small
-        rows={combos.map((c) => [c.ref, c.label, f2(loadDurationFactor(c))])}
+        rows={combos.map((c) => (wood ? [c.ref, c.label, f2(loadDurationFactor(c))] : [c.ref, c.label]))}
       />
       <TextRow italic>
-        {CD_TABLE_NOTE}. Each member lists only the combinations relevant to the loads it carries.
+        {wood ? `${CD_TABLE_NOTE}. ` : ""}Each member lists only the combinations relevant to the loads it carries.
       </TextRow>
     </Sheet>
   );
@@ -584,7 +603,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
             />
           );
         })}
-      {p.assemblies.some((a) => !usedAssemblies.has(a.id)) ? (
+      {!final && p.assemblies.some((a) => !usedAssemblies.has(a.id)) ? (
         <TextRow italic>
           Assemblies defined but not used by any member:{" "}
           {p.assemblies

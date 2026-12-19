@@ -20,6 +20,7 @@ import {
   newMemberSpec,
   newProject,
   parseProject,
+  issueText,
   projectSchema,
   projectToMarkdown,
   sanMiguelProject,
@@ -67,7 +68,7 @@ function merge(base: unknown, patch: unknown): unknown {
 /** Keep the candidate only if the whole project still validates. */
 function commit(candidate: unknown): string[] | undefined {
   const r = projectSchema.safeParse(candidate);
-  if (!r.success) return r.error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
+  if (!r.success) return r.error.issues.slice(0, 10).map(issueText);
   project = r.data;
   return undefined;
 }

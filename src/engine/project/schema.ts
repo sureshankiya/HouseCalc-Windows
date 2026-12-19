@@ -584,6 +584,39 @@ export const basePlateSpecSchema = z.object({
     cracked: z.boolean(),
     condition: z.enum(["A", "B"]),
   }),
+  /** concrete pier under the plate: edges and h_a are derived from it (plate centred) */
+  pier: z
+    .object({
+      bx: pos,
+      by: pos,
+      height: pos,
+      fc: pos.optional(),
+      fy: pos.optional(),
+      bars: z.object({ size: z.string(), n: z.number().int().min(4) }),
+      tie: z.object({ size: z.string(), s: pos }),
+      clr: pos,
+      hookTop: z.boolean(),
+      clrTop: nonneg,
+      confined: z.boolean().optional(),
+      footingDepth: pos.optional(),
+      footingCover: pos.optional(),
+    })
+    .optional(),
+  /** anchor reinforcement (ACI 318 17.5.2.1): tension = pier verticals, shear = hairpins */
+  anchorReinf: z
+    .object({
+      tension: z.boolean(),
+      shear: z
+        .object({
+          bar: z.string(),
+          nPerDir: z.number().int().min(1),
+          legs: z.number().int().min(1),
+          legLength: pos,
+          hook: z.boolean(),
+        })
+        .optional(),
+    })
+    .optional(),
   weld: z.object({ w: pos, FEXX: pos }),
 });
 
@@ -1022,7 +1055,8 @@ export const steelTrussSpecSchema = z.object({
     "pitched-parallel",
   ]),
   span: pos,
-  rise: pos,
+  /** 0 allowed for a flat parallel-chord truss ("pitched-parallel" with a chord depth) */
+  rise: nonneg,
   chordDepth: nonneg,
   overhang: nonneg,
   panels: z.number().int().min(4).max(16),
@@ -1258,13 +1292,30 @@ export const projectSchema = z.object({
     constructionType: z.string().optional(),
     /** printed issue (absent = "final"): "final" = issued calculations (no VERIFY / review wording); "check" = working copy */
     issue: z.enum(["final", "check"]).optional(),
+    /** final-issue switches (absent = on: client and job ref not printed, no design input log) */
+    report: z
+      .object({
+        hideClient: z.boolean().optional(),
+        hideJobRef: z.boolean().optional(),
+        includeInputLog: z.boolean().optional(),
+      })
+      .optional(),
   }),
   cycleId: z.preprocess((v) => (typeof v === "string" && CYCLE_ALIASES[v]) || v, z.enum(CYCLE_IDS)),
   criteria: z.object({
     riskCategory: z.enum(["I", "II", "III", "IV"]),
     liveBasis: z.enum(["IRC", "IBC"]),
     roofLive: z.object({ L0: pos, reduce: z.boolean() }),
-    snow: z.object({ pg: nonneg, Ce: pos, Ct: pos, Is: pos, slippery: z.boolean(), W2: pos.optional() }),
+    snow: z.object({
+      pg: nonneg,
+      Ce: pos,
+      Ct: pos,
+      Is: pos,
+      slippery: z.boolean(),
+      W2: pos.optional(),
+      /** where p_g comes from, e.g. "ASCE Hazard Tool, 2026-12-01" (ASCE 7-22 risk-targeted value) */
+      pgSource: z.string().optional(),
+    }),
     Kcr: pos,
     seismic: z.object({ SDS: nonneg, SD1: nonneg, siteClass: z.string(), SDC: z.string() }),
     wind: z.object({ V: pos, exposure: z.enum(["B", "C", "D"]), Kzt: pos }),
@@ -1373,3 +1424,39 @@ export type LinkedLoad = z.infer<typeof linkedLoadSchema>;
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
 export type DrawingMeta = z.infer<typeof drawingSchema>;
 export type Structure = z.infer<typeof structureSchema>;
+
+/** Closest allowed value to a mistyped one (case / punctuation first, then edit distance ≤ 1/3 of its length). */
+export function closestOption(received: string, options: readonly string[]): string | undefined {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exact = options.find((o) => norm(o) === norm(received));
+  if (exact) return exact;
+  const dist = (a: string, b: string) => {
+    const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = d[0];
+      d[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const t = d[j];
+        d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = t;
+      }
+    }
+    return d[b.length];
+  };
+  const best = options
+    .map((o) => ({ o, d: dist(norm(received), norm(o)) }))
+    .reduce((a, b) => (b.d < a.d ? b : a), { o: "", d: Infinity });
+  return best.d <= Math.max(1, norm(received).length / 3) ? best.o : undefined;
+}
+
+/** One validation issue as text; bad enum values list the allowed values and the closest match. */
+export function issueText(i: z.ZodIssue): string {
+  const at = i.path.join(".") || "(root)";
+  if (i.code === "invalid_enum_value" || i.code === "invalid_union_discriminator") {
+    const opts = i.options.map(String);
+    const got = i.code === "invalid_enum_value" ? String(i.received) : undefined;
+    const near = got !== undefined ? closestOption(got, opts) : undefined;
+    return `${at}: ${got !== undefined ? `"${got}" is not allowed` : "invalid value"}${near ? ` — did you mean "${near}"?` : ""} Allowed: ${opts.join(", ")}`;
+  }
+  return `${at}: ${i.message}`;
+}

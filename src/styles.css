@@ -121,6 +121,25 @@
     break-after: avoid;
     page-break-after: avoid;
   }
+  /* nothing wider than the 7.3 in. text block; the cover on one page */
+  .report-root svg {
+    max-width: 100%;
+    height: auto;
+  }
+  .report-root td,
+  .report-root th {
+    overflow-wrap: break-word;
+  }
+  .report-root img,
+  .report-root canvas {
+    max-width: 100%;
+  }
+  #sheet-cover {
+    break-after: page;
+  }
+  #sheet-cover .avoid-break {
+    break-inside: avoid;
+  }
 }
 
 /* Off-screen layout for the PDF / Word export: sheets at the printed text width. */

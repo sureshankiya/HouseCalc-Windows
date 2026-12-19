@@ -35,7 +35,69 @@ export function titleFields(m: SheetMeta): TitleFields {
     date: i.date,
     checkedBy: i.checkedBy,
     approvedBy: i.approvedBy,
+    hideJobRef: i.report?.hideJobRef !== false,
   };
+}
+
+const NON_WOOD = new Set([
+  "steelBeam",
+  "steelColumn",
+  "basePlate",
+  "steelTruss",
+  "beamBearing",
+  "cfsWall",
+  "footing",
+  "holdownFooting",
+  "retainingWall",
+  "masonryWall",
+  "tieIn",
+  "lintel",
+]);
+
+/** Material families present in the package (drives the standards line and the wood-only items). */
+export function materialsUsed(p: Project) {
+  const k = new Set<string>(p.members.map((x) => x.kind));
+  const has = (...xs: string[]) => xs.some((x) => k.has(x));
+  return {
+    wood: p.members.some((x) => !NON_WOOD.has(x.kind)),
+    steel: has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing"),
+    cfs: has("cfsWall"),
+    concrete: has(
+      "footing",
+      "holdownFooting",
+      "retainingWall",
+      "masonryWall",
+      "tieIn",
+      "lintel",
+      "basePlate",
+      "beamBearing",
+      "shearWall",
+      "sillAnchor",
+      "crawlSpace",
+    ),
+    masonry: p.members.some(
+      (x) =>
+        (x.kind === "masonryWall" && x.material === "cmu") || (x.kind === "retainingWall" && x.stem.material === "cmu"),
+    ),
+  };
+}
+
+/** Referenced standards actually used by the members in the package. */
+export function referencedStandards(p: Project, c: CodeCycle): string {
+  const u = materialsUsed(p);
+  return [
+    c.asce7,
+    u.wood ? `ANSI/AWC ${c.nds} and ${c.ndsSupplement}` : "",
+    u.wood && p.members.some((x) => ["shearWall", "diaphragm", "transfer", "shearPanel"].includes(x.kind))
+      ? c.sdpws
+      : "",
+    u.concrete ? c.aci318 : "",
+    u.steel ? c.aisc360 : "",
+    u.cfs ? "AISI S100-16 (2020) / AISI S240-20" : "",
+    u.masonry ? c.tms402 : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 export function footers(m: SheetMeta) {

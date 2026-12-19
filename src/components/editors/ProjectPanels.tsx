@@ -453,6 +453,12 @@ export function CriteriaPanel({ p, set }: { p: Project; set: SetProject }) {
           <NumberInput value={c.snow.Ct} min={0.85} onChange={(v) => crit({ snow: { ...c.snow, Ct: v ?? 1 } })} />
         </Field>
       </Grid>
+      <Field label="p_g source (e.g. ASCE Hazard Tool, 2026-12-01)">
+        <TextInput
+          value={c.snow.pgSource ?? ""}
+          onChange={(v) => crit({ snow: { ...c.snow, pgSource: v || undefined } })}
+        />
+      </Field>
       <Grid cols={3}>
         <Field label="I_s (ASCE 7-16 only)">
           <NumberInput value={c.snow.Is} min={0.8} onChange={(v) => crit({ snow: { ...c.snow, Is: v ?? 1 } })} />

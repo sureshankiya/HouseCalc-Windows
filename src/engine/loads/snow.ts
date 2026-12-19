@@ -39,6 +39,8 @@ export interface SnowInput {
   gable: boolean;
   /** ASCE 7-22 winter wind parameter W2 (Fig. 7.6-1 / ASCE Hazard Tool) */
   W2?: number;
+  /** source of p_g (ASCE Hazard Tool, value, date); without it ASCE 7-22 sites flag p_g for confirmation */
+  pgSource?: string;
 }
 
 /** ASCE 7-22 default W2 where none is entered: upper end of the Fig. 7.6-1 contours (conservative). */
@@ -239,7 +241,8 @@ export function snowLoads(i: SnowInput): SnowResult {
   if (pmApplies) cands.push([pm, "Minimum pm"]);
   if (unbalanced.applies) cands.push([unbalanced.leeward, "Unbalanced, leeward side"]);
   const gov = cands.reduce((a, b) => (b[0] > a[0] ? b : a));
-  if (!is716) flags.push("ASCE 7-22: confirm pg (risk-targeted, ASCE Hazard Tool) and Ct from Table 7.3-2");
+  if (!is716 && i.pg > 0 && !i.pgSource?.trim())
+    flags.push("ASCE 7-22: confirm pg (risk-targeted, ASCE Hazard Tool) and Ct from Table 7.3-2");
   if (!is716 && unbalanced.surcharge && i.W2 === undefined)
     flags.push(`ASCE 7-22 winter wind parameter W2 not entered — ${W2_DEFAULT} used — VERIFY (Fig. 7.6-1)`);
 

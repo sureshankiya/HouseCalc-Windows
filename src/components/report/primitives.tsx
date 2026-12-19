@@ -103,6 +103,8 @@ export interface TitleFields {
   date: string;
   checkedBy: string;
   approvedBy: string;
+  /** final issue without the Job Ref. cell (Project widens to fill it) */
+  hideJobRef?: boolean;
 }
 
 export function TitleBlock({ f }: { f: TitleFields }) {
@@ -117,17 +119,19 @@ export function TitleBlock({ f }: { f: TitleFields }) {
           <td rowSpan={3} className={`${cellBase} w-[110px] text-center`}>
             <div className="text-[9pt] font-bold">CALC</div>
           </td>
-          <td className={cellBase} colSpan={4}>
+          <td className={cellBase} colSpan={final && f.hideJobRef ? 6 : 4}>
             <div className={label}>Project</div>
             <div className={value}>
               {f.projectName}
               {f.projectAddress ? `, ${f.projectAddress}` : ""}
             </div>
           </td>
-          <td className={cellBase} colSpan={2}>
-            <div className={label}>Job Ref.</div>
-            <div className={value}>{f.jobRef || " "}</div>
-          </td>
+          {final && f.hideJobRef ? null : (
+            <td className={cellBase} colSpan={2}>
+              <div className={label}>Job Ref.</div>
+              <div className={value}>{f.jobRef || " "}</div>
+            </td>
+          )}
         </tr>
         <tr>
           <td className={cellBase} colSpan={4}>

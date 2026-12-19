@@ -23,6 +23,8 @@ export interface SiteSnow {
   slippery: boolean;
   /** ASCE 7-22 winter wind parameter W2 (drifts) */
   W2?: number;
+  /** source of p_g (ASCE Hazard Tool, value, date) */
+  pgSource?: string;
 }
 
 export interface DesignContext {
@@ -141,6 +143,7 @@ export function resolveSnow(ctx: DesignContext, rise: number, W: number, gable: 
     W,
     gable,
     W2: ctx.snow.W2,
+    pgSource: ctx.snow.pgSource,
   });
 }
 

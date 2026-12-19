@@ -388,6 +388,9 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
   for (const g of pat.required)
     if (!t.sections[g]) throw new Error(`${pat.label} truss requires ${STEEL_TRUSS_GROUPS[g].toLowerCase()} members`);
   if (t.pattern === "pitched-parallel" && t.chordDepth <= 0) throw new Error("Chord spacing must be greater than zero");
+  if (t.rise < 0) throw new Error("Rise must not be negative");
+  if (t.rise === 0 && t.pattern !== "pitched-parallel")
+    throw new Error("Rise = 0 is a flat truss: use the parallel-chord pattern with a chord depth");
   const { g, groups, panels } = buildSteelTruss(t);
   const E = E_STEEL;
   const mats: SteelTrussResult["mats"] = {};

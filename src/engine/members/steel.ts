@@ -33,6 +33,7 @@ import { E_STEEL, steelGrade, steelShape, type SteelShape } from "../data/steel"
 import { ANCHOR_STEELS } from "../design/anchors";
 import { designAnchorGroup, type AnchorGroupResult } from "../design/anchorGroup";
 import { designBasePlate, type BasePlateResult } from "../design/basePlate";
+import { bar, hookedLdh } from "../design/concrete";
 import {
   PHI,
   amplifierB1,
@@ -919,9 +920,38 @@ export interface BasePlateMemberInput {
     nShear?: number;
   };
   foundation: { edges: [number, number, number, number]; ha: number; cracked: boolean; condition: "A" | "B" };
+  /** concrete pier under the plate: sets the edges and h_a (plate centred), carries the anchor tension */
+  pier?: BasePlatePier;
+  /** anchor reinforcement (ACI 318 17.5.2.1): tension = the pier verticals, shear = hairpins */
+  anchorReinf?: {
+    tension: boolean;
+    shear?: { bar: string; nPerDir: number; legs: number; legLength: number; hook: boolean };
+  };
   weld: { w: number; FEXX: number };
   fc: number;
   seismic: boolean;
+}
+
+export interface BasePlatePier {
+  /** plan size, in (b_x in the moment / shear direction) */
+  bx: number;
+  by: number;
+  /** pier height above the footing, in */
+  height: number;
+  fc?: number;
+  fy?: number;
+  bars: { size: string; n: number };
+  tie: { size: string; s: number };
+  /** clear cover to the ties, in */
+  clr: number;
+  /** verticals hooked at the top, and clear cover over them, in */
+  hookTop: boolean;
+  clrTop: number;
+  /** ties per ACI 318 25.4.3.3 around the hooks */
+  confined?: boolean;
+  /** footing depth and bottom clear cover, in (development of the verticals into the footing) */
+  footingDepth?: number;
+  footingCover?: number;
 }
 
 export interface BasePlateRow {
@@ -951,7 +981,35 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
   const pg = steelGrade(i.plate.grade);
   const rodSteel = ANCHOR_STEELS[i.rod.steel] ?? ANCHOR_STEELS[0];
   const { N, B } = i.plate;
-  const [x1, x2, y1, y2] = i.foundation.edges;
+  const pier = i.pier;
+  const fc = pier?.fc ?? i.fc;
+  const edges: [number, number, number, number] = pier
+    ? [pier.bx / 2, pier.bx / 2, pier.by / 2, pier.by / 2]
+    : i.foundation.edges;
+  const ha = pier ? pier.height : i.foundation.ha;
+  const fyR = pier?.fy ?? 60000;
+  const reinf =
+    i.anchorReinf && (i.anchorReinf.tension || i.anchorReinf.shear)
+      ? {
+          fy: fyR,
+          tension:
+            i.anchorReinf.tension && pier
+              ? {
+                  bar: pier.bars.size,
+                  n: pier.bars.n,
+                  hook: pier.hookTop,
+                  clrSide: pier.clr,
+                  clrTop: pier.clrTop,
+                  tie: pier.tie.size,
+                  confined: pier.confined,
+                }
+              : undefined,
+          shear: i.anchorReinf.shear,
+        }
+      : undefined;
+  if (i.anchorReinf?.tension && !pier)
+    throw new Error("Anchor reinforcement in tension needs the pier (bars, ties, cover)");
+  const [x1, x2, y1, y2] = edges;
   const lmin = Math.max(0, Math.min(x1 - N / 2, x2 - N / 2, y1 - B / 2, y2 - B / 2));
   const A2 = (N + 2 * lmin) * (B + 2 * lmin);
   const present: Partial<Record<LoadType, boolean>> = { D: true };
@@ -970,7 +1028,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
         B,
         tp: i.plate.tp,
         Fy: pg.Fy,
-        fc: i.fc / 1000,
+        fc: fc / 1000,
         A2,
         rod: {
           d: i.rod.d,
@@ -998,14 +1056,15 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
         ny: i.rod.ny,
         sx: i.rod.sx,
         sy: i.rod.sy,
-        edges: i.foundation.edges,
-        ha: i.foundation.ha,
-        fc: i.fc,
+        edges,
+        ha,
+        fc,
         cracked: i.foundation.cracked,
         condition: i.foundation.condition,
         seismic: i.seismic && !!present.E,
         groutPad: i.rod.groutPad,
         nShear: i.rod.nShear,
+        reinf,
       },
       { Nua: plate.T * 1000, nTension: nT, Vua: V * 1000 },
     );
@@ -1050,7 +1109,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       unit: "",
     },
     {
-      name: `Anchorage to concrete (ACI 318 Ch. 17${govAnchor.anchors.tensionGov || govAnchor.anchors.shearGov ? ", " + (govAnchor.anchors.ratio === govAnchor.anchors.tensionGov?.ratio ? govAnchor.anchors.tensionGov.label.toLowerCase() : (govAnchor.anchors.shearGov?.label.toLowerCase() ?? "interaction")) : ""})`,
+      name: `Anchorage to concrete (ACI 318 Ch. 17${govAnchor.anchors.governing ? `, ${govAnchor.anchors.governing.label.toLowerCase()} (${govAnchor.anchors.governing.ref})` : ""})`,
       demand: govAnchor.anchors.ratio,
       capacity: 1,
       ratio: govAnchor.anchors.ratio,
@@ -1070,6 +1129,51 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       unit: "",
     },
   ];
+  const flags: string[] = [];
+  if (pier) {
+    const vb = bar(pier.bars.size);
+    const tb = bar(pier.tie.size);
+    const asd = i.method === "ASD" ? 1.5 : 1;
+    const Nu = Math.max(...rows.map((r) => r.plate.T)) * 1000 * asd;
+    const govT = rows.reduce((a, r) => (r.plate.T > a.plate.T ? r : a), rows[0]);
+    const phiNt = 0.9 * pier.bars.n * vb.A * fyR;
+    checks.push({
+      name: `Pier tension, (${pier.bars.n}) ${pier.bars.size} verticals φA_s f_y (ACI 318 22.4)`,
+      demand: Nu,
+      capacity: phiNt,
+      ratio: Nu / phiNt,
+      pass: Nu <= phiNt + 1e-9,
+      combo: govT.combo.label,
+      CD: 1,
+      unit: "lb",
+    });
+    const sMax = Math.min(16 * vb.d, 48 * tb.d, Math.min(pier.bx, pier.by));
+    checks.push({
+      name: `Pier ties ${pier.tie.size} @ ${pier.tie.s} in., s ≤ min(16d_b, 48d_tie, least dimension) (ACI 318 25.7.2.1)`,
+      demand: pier.tie.s,
+      capacity: sMax,
+      ratio: pier.tie.s / sMax,
+      pass: pier.tie.s <= sMax + 1e-9,
+      combo: "—",
+      CD: 1,
+      unit: "in",
+    });
+    if (pier.footingDepth) {
+      const sBar = pier.bx - 2 * (pier.clr + tb.d) - vb.d;
+      const dev = hookedLdh(pier.bars.size, fyR, fc, { confinedOrSpaced: sBar >= 6 * vb.d, sideCover: 3 });
+      const avail = pier.footingDepth - (pier.footingCover ?? 3);
+      checks.push({
+        name: `Pier verticals hooked into the footing, l_dh ≤ h_ftg − cover (ACI 318 25.4.3.1)`,
+        demand: dev.ld,
+        capacity: avail,
+        ratio: dev.ld / avail,
+        pass: dev.ld <= avail + 1e-9,
+        combo: "—",
+        CD: 1,
+        unit: "in",
+      });
+    } else flags.push("Pier verticals: development into the footing not checked (enter the footing depth)");
+  }
   const assumptions: AssumptionEntry[] = [
     fromDefault("Base plate", `${N} × ${B} × ${i.plate.tp} in. ${pg.label}`, "engineer"),
     fromDefault(
@@ -1079,10 +1183,18 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
     ),
     fromDefault(
       "Concrete",
-      `f'c = ${i.fc} psi, ${i.foundation.cracked ? "cracked" : "uncracked"}, Condition ${i.foundation.condition} (φ ${i.foundation.condition === "A" ? "0.75" : "0.70"})`,
+      `f'c = ${fc} psi, ${i.foundation.cracked ? "cracked" : "uncracked"}, Condition ${i.foundation.condition} (φ ${i.foundation.condition === "A" ? "0.75" : "0.70"})`,
       "ACI 318 Table 17.5.3",
     ),
   ];
+  if (pier)
+    assumptions.push(
+      fromDefault(
+        "Pier",
+        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centred — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
+        "engineer",
+      ),
+    );
   if (i.method === "ASD")
     assumptions.push(
       fromDefault(
@@ -1135,7 +1247,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       return out;
     }),
     assumptions,
-    flags: [],
+    flags,
     input: i,
     col,
     rows,
