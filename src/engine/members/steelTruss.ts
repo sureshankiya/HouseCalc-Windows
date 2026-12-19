@@ -127,7 +127,48 @@ export interface SteelTrussInput {
   /** tension members: A_n / A_g and shear-lag factor U (AISC D3, Table D3.1) */
   netArea: number;
   U: number;
+  /** tension end connection by group (absent: the entered A_n / A_g and U) */
+  tensionConn?: { chord: TrussTension; web: TrussTension };
   deflection: DeflectionInput;
+}
+
+/** welded all around (Table D3.1 case 1), concentric gusset through a slot (cases 5 / 6), or entered */
+export type TrussTension = { kind: "welded" } | { kind: "gusset"; l: number; slot: number } | { kind: "entered" };
+
+/** A_n / A_g, U and the printed basis for a tension member end */
+export function trussNet(
+  s: { name: string; family: string; A: number; d: number; bf: number; tw: number },
+  c: TrussTension,
+  entered: { netArea: number; U: number },
+): { net: number; U: number; text: string } {
+  if (c.kind === "entered")
+    return {
+      net: entered.netArea,
+      U: entered.U,
+      text: `entered A_n = ${fmt(entered.netArea, 2)} A_g, U = ${fmt(entered.U, 2)}`,
+    };
+  if (c.kind === "welded") return { net: 1, U: 1, text: "welded all around: A_n = A_g, U = 1.0 (Table D3.1 case 1)" };
+  const An = s.A - 2 * s.tw * c.slot;
+  if (s.family === "HSSR") {
+    const D = s.d;
+    if (c.l < D) throw new Error(`${s.name}: gusset weld length ${fmt(c.l, 2)} in. < D — outside Table D3.1 case 5`);
+    const U = c.l >= 1.3 * D ? 1 : 1 - D / Math.PI / c.l;
+    return {
+      net: An / s.A,
+      U,
+      text: `slotted for a concentric gusset: A_n = A_g − 2 t w_slot = ${fmt(An, 3)} in²; U = ${c.l >= 1.3 * D ? "1.0 (l ≥ 1.3D)" : `1 − (D/π)/l = ${fmt(U, 3)}`} (Table D3.1 case 5)`,
+    };
+  }
+  const H = s.d;
+  const B = s.bf;
+  if (c.l < H) throw new Error(`${s.name}: gusset weld length ${fmt(c.l, 2)} in. < H — outside Table D3.1 case 6`);
+  const xbar = (B * B + 2 * B * H) / (4 * (B + H));
+  const U = 1 - xbar / c.l;
+  return {
+    net: An / s.A,
+    U,
+    text: `slotted for a concentric gusset: A_n = A_g − 2 t w_slot = ${fmt(An, 3)} in²; U = 1 − x̄/l, x̄ = (B² + 2BH)/(4(B + H)) = ${fmt(xbar, 3)} in, U = ${fmt(U, 3)} (Table D3.1 case 6)`,
+  };
 }
 
 export interface SteelTrussRow {
@@ -151,6 +192,8 @@ export interface SteelTrussRow {
   combo: string;
   mode: "tension" | "compression" | "zero";
   slender: number;
+  /** tension end: A_n / A_g, U and basis */
+  net: { net: number; U: number; text: string };
 }
 
 export interface SteelTrussResult extends MemberResultBase {
@@ -601,7 +644,9 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       if (-F > Cmax) [Cmax, Ccombo] = [-F, cs.label];
     }
     const Ag = s.A;
-    const Ae = t.U * t.netArea * Ag;
+    const conn = t.tensionConn ? (grp === "TC" || grp === "BC" ? t.tensionConn.chord : t.tensionConn.web) : undefined;
+    const net = trussNet(s, conn ?? { kind: "entered" }, t);
+    const Ae = net.U * net.net * Ag;
     const PtY = available(mt.Fy * Ag, tY, t.method);
     const PtR = available(mt.Fu * Ae, tR, t.method);
     const Pt = Math.min(PtY, PtR);
@@ -637,6 +682,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       combo: mode === "compression" ? Ccombo : Tcombo,
       mode,
       slender: mode === "compression" ? Math.max(L / s.rx, Lcy / s.ry) : L / Math.min(s.rx, s.ry),
+      net,
     };
   });
 
@@ -798,12 +844,19 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       "engineer",
       true,
     ),
-    fromDefault(
-      "Tension net section",
-      `A_n = ${fmt(t.netArea, 2)} A_g, U = ${fmt(t.U, 2)} (AISC D3, Table D3.1) — set from the connection detail`,
-      "engineer",
-      true,
-    ),
+    t.tensionConn
+      ? fromDefault(
+          "Tension net section",
+          `Chords: ${rows.find((r) => r.group === "TC" || r.group === "BC")?.net.text ?? "—"}; webs: ${rows.find((r) => r.group !== "TC" && r.group !== "BC")?.net.text ?? "—"}`,
+          "AISC 360 D3, Table D3.1",
+          t.tensionConn.chord.kind === "entered" || t.tensionConn.web.kind === "entered",
+        )
+      : fromDefault(
+          "Tension net section",
+          `A_n = ${fmt(t.netArea, 2)} A_g, U = ${fmt(t.U, 2)} (AISC D3, Table D3.1) — set from the connection detail`,
+          "engineer",
+          true,
+        ),
     fromDefault(
       "Wind",
       "Entered pressures are strength-level net vertical pressures on the horizontal projection; components normal to the roof resolved by the engineer",

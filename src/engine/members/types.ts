@@ -36,7 +36,9 @@ export type MemberKind =
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
-  | "beamBearing";
+  | "beamBearing"
+  | "angleBrace"
+  | "connection";
 
 export interface MemberReaction {
   support: number;

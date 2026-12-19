@@ -368,3 +368,87 @@ export const defaultGrade = (f: ShapeFamily) =>
 
 export const E_STEEL = 29000;
 export const G_STEEL = 11200;
+
+/* ---------------- angles ---------------- */
+
+export interface AngleShape {
+  name: string;
+  /** leg lengths (b1 ≥ b2) and thickness, in */
+  b1: number;
+  b2: number;
+  t: number;
+  A: number;
+  wt: number;
+  /** centroid from the back of leg b1 (x̄, measured along b2) and of leg b2 (ȳ, along b1), in */
+  xbar: number;
+  ybar: number;
+  rx: number;
+  ry: number;
+  /** least (principal) radius of gyration, in */
+  rz: number;
+  source: string;
+  checked: boolean;
+}
+
+const ANGLE_SRC = "Computed from b1, b2, t (fillet and toe radii ignored) — VERIFY against AISC Manual Table 1-7";
+
+/** single angle "L3x3x1/4", "L4x3x3/8" (legs in., thickness a fraction) */
+export function angleShape(name: string): AngleShape {
+  const leg = "(\\d+(?:\\.\\d+)?(?:-\\d+\\/\\d+)?)";
+  const m = new RegExp(`^L${leg}x${leg}x(\\d+)\\/(\\d+)$`).exec(name);
+  if (!m) throw new Error(`Unrecognised angle designation ${name}`);
+  const num = (x: string) => {
+    const [w, f] = x.split("-");
+    return Number(w) + (f ? Number(f.split("/")[0]) / Number(f.split("/")[1]) : 0);
+  };
+  const b1 = Math.max(num(m[1]), num(m[2]));
+  const b2 = Math.min(num(m[1]), num(m[2]));
+  const t = Number(m[3]) / Number(m[4]);
+  // leg b1 along y at x ∈ [0, t]; leg b2 along x at y ∈ [0, t] (overlap counted once)
+  const r1 = { A: b1 * t, x: t / 2, y: b1 / 2, Ix: (t * b1 ** 3) / 12, Iy: (b1 * t ** 3) / 12 };
+  const w2 = b2 - t;
+  const r2 = { A: w2 * t, x: t + w2 / 2, y: t / 2, Ix: (w2 * t ** 3) / 12, Iy: (t * w2 ** 3) / 12 };
+  const A = r1.A + r2.A;
+  const xbar = (r1.A * r1.x + r2.A * r2.x) / A;
+  const ybar = (r1.A * r1.y + r2.A * r2.y) / A;
+  const Ix = r1.Ix + r1.A * (r1.y - ybar) ** 2 + r2.Ix + r2.A * (r2.y - ybar) ** 2;
+  const Iy = r1.Iy + r1.A * (r1.x - xbar) ** 2 + r2.Iy + r2.A * (r2.x - xbar) ** 2;
+  const Ixy = r1.A * (r1.x - xbar) * (r1.y - ybar) + r2.A * (r2.x - xbar) * (r2.y - ybar);
+  const Iz = (Ix + Iy) / 2 - Math.sqrt(((Ix - Iy) / 2) ** 2 + Ixy ** 2);
+  return {
+    name,
+    b1,
+    b2,
+    t,
+    A,
+    wt: A * 3.4,
+    xbar,
+    ybar,
+    rx: Math.sqrt(Ix / A),
+    ry: Math.sqrt(Iy / A),
+    rz: Math.sqrt(Iz / A),
+    source: ANGLE_SRC,
+    checked: false,
+  };
+}
+
+export const ANGLE_NAMES = [
+  "L2x2x3/16",
+  "L2x2x1/4",
+  "L2-1/2x2-1/2x1/4",
+  "L3x3x1/4",
+  "L3x3x5/16",
+  "L3x3x3/8",
+  "L3-1/2x3-1/2x1/4",
+  "L3-1/2x3-1/2x3/8",
+  "L4x4x1/4",
+  "L4x4x5/16",
+  "L4x4x3/8",
+  "L4x4x1/2",
+  "L4x3x1/4",
+  "L4x3x3/8",
+  "L5x5x3/8",
+  "L5x5x1/2",
+  "L6x6x3/8",
+  "L6x6x1/2",
+];

@@ -1013,6 +1013,68 @@ export const crawlSpaceSpecSchema = z.object({
   treated: z.boolean().default(false),
 });
 
+export const angleBraceSpecSchema = z.object({
+  kind: z.literal("angleBrace"),
+  ...common,
+  shape: z.string(),
+  grade: z.string(),
+  method: steelMethodSchema,
+  length: pos,
+  crossing: z.boolean(),
+  leg: z.enum(["long", "short"]),
+  /** entered brace tension by load type, lb */
+  T: loadVectorSchema,
+  /** braced bay of a lateral line: adds the bay tension T = V_bay L / b (W, E) */
+  brace: z.object({ lineId: z.string() }).optional(),
+  bolts: z.object({
+    d: pos,
+    group: z.enum(["A", "B", "A307"]),
+    threads: z.enum(["N", "X"]),
+    n: z.number().int().min(2),
+    s: pos,
+    le: pos,
+    g: pos,
+  }),
+  gusset: z.object({
+    t: pos,
+    grade: z.string(),
+    le: pos,
+    et: pos,
+    weld: z.object({ w: pos, L: pos, FEXX: pos, theta: nonneg }).optional(),
+  }),
+});
+
+export const connectionSpecSchema = z.object({
+  kind: z.literal("connection"),
+  ...common,
+  type: z.enum(["shearTab", "knifePlate", "gusset", "splice"]),
+  method: steelMethodSchema,
+  /** entered force by load type, lb (shear tab: shear; others: axial, + tension); links add to it */
+  F: loadVectorSchema,
+  extra: z.array(extraLoadSchema).default([]),
+  bolts: z.object({
+    d: pos,
+    group: z.enum(["A", "B", "A307"]),
+    threads: z.enum(["N", "X"]),
+    nLines: z.number().int().min(1),
+    nPerLine: z.number().int().min(1),
+    s: pos,
+    sg: nonneg,
+  }),
+  plate: z.object({
+    t: pos,
+    grade: z.string(),
+    w: pos,
+    le: pos,
+    et: pos,
+    n: z.number().int().min(1).max(2).optional(),
+    l: nonneg.optional(),
+    K: pos.optional(),
+  }),
+  member: z.object({ name: z.string(), t: pos, plies: z.number().int().min(1).max(2), Fu: pos, le: pos }),
+  weld: z.object({ w: pos, L: pos, FEXX: pos, theta: nonneg }).optional(),
+});
+
 export const cfsWallSpecSchema = z.object({
   kind: z.literal("cfsWall"),
   ...common,
@@ -1081,6 +1143,12 @@ export const woodTrussSpecSchema = z.object({
 
 const steelTrussSectionSchema = z.object({ shape: z.string(), grade: z.string() });
 
+const trussTensionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("welded") }),
+  z.object({ kind: z.literal("gusset"), l: pos, slot: pos }),
+  z.object({ kind: z.literal("entered") }),
+]);
+
 export const steelTrussSpecSchema = z.object({
   kind: z.literal("steelTruss"),
   ...common,
@@ -1125,6 +1193,8 @@ export const steelTrussSpecSchema = z.object({
   selfWeight: z.boolean(),
   netArea: pos.max(1),
   U: pos.max(1),
+  /** tension end connection of chords and webs (absent: the entered A_n / A_g and U) */
+  tensionConn: z.object({ chord: trussTensionSchema, web: trussTensionSchema }).optional(),
   deflection: deflectionSchema,
 });
 
@@ -1160,6 +1230,8 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   lintelSpecSchema,
   crawlSpaceSpecSchema,
   beamBearingSpecSchema,
+  angleBraceSpecSchema,
+  connectionSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1475,6 +1547,8 @@ export type LintelSpec = z.infer<typeof lintelSpecSchema>;
 export type BeamBearingSpec = z.infer<typeof beamBearingSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
+export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
+export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
 export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;
 export type HardwareSpec = z.infer<typeof hardwareItemSchema>;

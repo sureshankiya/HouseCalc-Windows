@@ -1,6 +1,6 @@
 /** Member editors — one form per member kind, plus the shared load, link and support sub-editors. */
 
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
@@ -43,8 +43,10 @@ import {
   type BeamBearingSpec,
   type CrawlSpaceSpec,
   type CfsWallSpec,
+  type AngleBraceSpec,
+  type ConnectionSpec,
 } from "@/engine/project";
-import { C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
+import { ANGLE_NAMES, C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
 import { customLayoutError } from "@/engine/members/woodTruss";
 import { minJacks, minKings } from "@/engine/members/wall";
@@ -1064,6 +1066,12 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "beamBearing":
       body = <BeamBearingEditor p={p} m={m} upd={upd as Upd<BeamBearingSpec>} />;
+      break;
+    case "angleBrace":
+      body = <AngleBraceEditor p={p} m={m} upd={upd as Upd<AngleBraceSpec>} />;
+      break;
+    case "connection":
+      body = <ConnectionEditor p={p} m={m} upd={upd as Upd<ConnectionSpec>} />;
       break;
   }
   return (
@@ -5093,6 +5101,59 @@ function SteelTrussEditor({ p, m, upd }: { p: Project; m: SteelTrussSpec; upd: U
             <NumberInput value={m.U} min={0.4} max={1} onChange={(v) => upd({ U: v ?? 1 })} />
           </Field>
         </Grid>
+        <Grid cols={4}>
+          {(["chord", "web"] as const).map((g) => {
+            const c = m.tensionConn?.[g] ?? { kind: "entered" as const };
+            const set = (x: NonNullable<SteelTrussSpec["tensionConn"]>["chord"]) =>
+              upd({
+                tensionConn: {
+                  chord: m.tensionConn?.chord ?? { kind: "entered" },
+                  web: m.tensionConn?.web ?? { kind: "entered" },
+                  [g]: x,
+                },
+              });
+            return (
+              <Fragment key={g}>
+                <Field label={`${g === "chord" ? "Chord" : "Web"} tension end (Table D3.1)`}>
+                  <Select
+                    value={c.kind}
+                    options={[
+                      { value: "entered", label: "Entered A_n / A_g, U" },
+                      { value: "welded", label: "Welded all around (case 1)" },
+                      { value: "gusset", label: "Slotted concentric gusset (case 5 / 6)" },
+                    ]}
+                    onChange={(v) =>
+                      set(v === "gusset" ? { kind: "gusset", l: 6, slot: 0.5 } : { kind: v as "welded" | "entered" })
+                    }
+                  />
+                </Field>
+                {c.kind === "gusset" ? (
+                  <>
+                    <Num
+                      label="Weld length l (in)"
+                      value={c.l}
+                      fallback={6}
+                      min={1}
+                      onChange={(v) => set({ ...c, l: v })}
+                    />
+                    <Num
+                      label="Slot width (in)"
+                      value={c.slot}
+                      fallback={0.5}
+                      min={0.125}
+                      onChange={(v) => set({ ...c, slot: v })}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span />
+                    <span />
+                  </>
+                )}
+              </Fragment>
+            );
+          })}
+        </Grid>
       </Section>
       <Section title="Loads">
         <DeadField
@@ -6066,5 +6127,374 @@ function CrawlSpaceEditor({ p, m, upd }: { p: Project; m: CrawlSpaceSpec; upd: U
         />
       </Grid>
     </Section>
+  );
+}
+
+type BoltFields = { d: number; group: "A" | "B" | "A307"; threads: "N" | "X" };
+
+function BoltSpecFields<T extends BoltFields>({ b, set }: { b: T; set: (x: Partial<T>) => void }) {
+  return (
+    <Grid cols={3}>
+      <Num
+        label="Bolt diameter (in)"
+        value={b.d}
+        fallback={0.75}
+        min={0.375}
+        onChange={(v) => set({ d: v } as Partial<T>)}
+      />
+      <Field label="Bolt group (Table J3.2)">
+        <Select
+          value={b.group}
+          options={[
+            { value: "A", label: "Group A (A325)" },
+            { value: "B", label: "Group B (A490)" },
+            { value: "A307", label: "A307" },
+          ]}
+          onChange={(v) => set({ group: v as T["group"] } as Partial<T>)}
+        />
+      </Field>
+      <Field label="Threads">
+        <Select
+          value={b.threads}
+          options={[
+            { value: "N", label: "N — included in shear plane" },
+            { value: "X", label: "X — excluded" },
+          ]}
+          onChange={(v) => set({ threads: v as T["threads"] } as Partial<T>)}
+        />
+      </Field>
+    </Grid>
+  );
+}
+
+const PLATE_GRADES = STEEL_GRADES.filter((g) => g.families === "plate" || (g.families as string[]).includes("W")).map(
+  (g) => ({ value: g.id, label: g.label }),
+);
+
+function AngleBraceEditor({ p, m, upd }: { p: Project; m: AngleBraceSpec; upd: Upd<AngleBraceSpec> }) {
+  const lines = p.lateral?.lines ?? [];
+  const setB = (x: Partial<AngleBraceSpec["bolts"]>) => upd({ bolts: { ...m.bolts, ...x } });
+  const setG = (x: Partial<AngleBraceSpec["gusset"]>) => upd({ gusset: { ...m.gusset, ...x } });
+  return (
+    <>
+      <Section title="Single-angle tension brace">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Angle">
+            <Select
+              value={m.shape}
+              options={ANGLE_NAMES.map((n) => ({ value: n, label: n }))}
+              onChange={(v) => upd({ shape: v })}
+            />
+          </Field>
+          <Field label="Grade">
+            <Select value={m.grade} options={PLATE_GRADES} onChange={(v) => upd({ grade: v })} />
+          </Field>
+          <Field label="Method">
+            <Select
+              value={m.method}
+              options={[
+                { value: "LRFD", label: "LRFD" },
+                { value: "ASD", label: "ASD" },
+              ]}
+              onChange={(v) => upd({ method: v as AngleBraceSpec["method"] })}
+            />
+          </Field>
+          <Num
+            label="Work-point length (ft)"
+            value={m.length}
+            fallback={15}
+            min={1}
+            onChange={(v) => upd({ length: v })}
+          />
+          <Field label="Connected leg">
+            <Select
+              value={m.leg}
+              options={[
+                { value: "long", label: "Long leg" },
+                { value: "short", label: "Short leg" },
+              ]}
+              onChange={(v) => upd({ leg: v as AngleBraceSpec["leg"] })}
+            />
+          </Field>
+          <Field label="Braced bay (lateral line)">
+            <Select
+              value={m.brace?.lineId ?? ""}
+              options={[
+                { value: "", label: "None — entered force" },
+                ...lines.map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              onChange={(v) => upd({ brace: v ? { lineId: v } : undefined })}
+            />
+          </Field>
+        </Grid>
+        <Check
+          checked={m.crossing}
+          onChange={(v) => upd({ crossing: v })}
+          label="X-brace bolted at the crossing (slenderness on L/2)"
+        />
+        <VectorFields label="T (lb)" v={m.T} onChange={(v) => upd({ T: v })} />
+      </Section>
+      <Section title="Bolts and gusset">
+        <BoltSpecFields b={m.bolts} set={setB} />
+        <Grid cols={3}>
+          <Num
+            label="Bolts in the line"
+            value={m.bolts.n}
+            fallback={2}
+            min={2}
+            onChange={(v) => setB({ n: Math.round(v) })}
+          />
+          <Num label="Spacing s (in)" value={m.bolts.s} fallback={3} min={1} onChange={(v) => setB({ s: v })} />
+          <Num
+            label="End distance on angle (in)"
+            value={m.bolts.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setB({ le: v })}
+          />
+          <Num
+            label="Gage from heel g (in)"
+            value={m.bolts.g}
+            fallback={1.75}
+            min={0.5}
+            onChange={(v) => setB({ g: v })}
+          />
+          <Num
+            label="Gusset thickness (in)"
+            value={m.gusset.t}
+            fallback={0.375}
+            min={0.125}
+            onChange={(v) => setG({ t: v })}
+          />
+          <Field label="Gusset grade">
+            <Select value={m.gusset.grade} options={PLATE_GRADES} onChange={(v) => setG({ grade: v })} />
+          </Field>
+          <Num
+            label="End distance on gusset (in)"
+            value={m.gusset.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setG({ le: v })}
+          />
+          <Num
+            label="Bolt line to gusset edge (in)"
+            value={m.gusset.et}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setG({ et: v })}
+          />
+        </Grid>
+        <WeldFields weld={m.gusset.weld} onChange={(w) => setG({ weld: w })} label="Gusset-to-frame fillet weld" />
+      </Section>
+    </>
+  );
+}
+
+function WeldFields({
+  weld,
+  onChange,
+  label,
+}: {
+  weld?: { w: number; L: number; FEXX: number; theta: number };
+  onChange: (w: { w: number; L: number; FEXX: number; theta: number } | undefined) => void;
+  label: string;
+}) {
+  return (
+    <>
+      <Check
+        checked={!!weld}
+        onChange={(v) => onChange(v ? { w: 0.25, L: 12, FEXX: 70, theta: 0 } : undefined)}
+        label={label}
+      />
+      {weld ? (
+        <Grid cols={3}>
+          <Num
+            label="Fillet size w (in)"
+            value={weld.w}
+            fallback={0.25}
+            min={0.125}
+            onChange={(v) => onChange({ ...weld, w: v })}
+          />
+          <Num
+            label="Total length L (in)"
+            value={weld.L}
+            fallback={12}
+            min={1}
+            onChange={(v) => onChange({ ...weld, L: v })}
+          />
+          <Num
+            label="F_EXX (ksi)"
+            value={weld.FEXX}
+            fallback={70}
+            min={60}
+            onChange={(v) => onChange({ ...weld, FEXX: v })}
+          />
+          <Num
+            label="Load angle θ (deg)"
+            value={weld.theta}
+            fallback={0}
+            min={0}
+            onChange={(v) => onChange({ ...weld, theta: v })}
+          />
+        </Grid>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: Upd<ConnectionSpec> }) {
+  const setB = (x: Partial<ConnectionSpec["bolts"]>) => upd({ bolts: { ...m.bolts, ...x } });
+  const setP = (x: Partial<ConnectionSpec["plate"]>) => upd({ plate: { ...m.plate, ...x } });
+  const setM = (x: Partial<ConnectionSpec["member"]>) => upd({ member: { ...m.member, ...x } });
+  const axial = m.type !== "shearTab";
+  return (
+    <>
+      <Section title="Steel connection">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Type">
+            <Select
+              value={m.type}
+              options={[
+                { value: "shearTab", label: "Shear tab" },
+                { value: "knifePlate", label: "Knife plate, through-bolts (HSS)" },
+                { value: "gusset", label: "Brace gusset" },
+                { value: "splice", label: "Truss chord splice" },
+              ]}
+              onChange={(v) => upd({ type: v as ConnectionSpec["type"] })}
+            />
+          </Field>
+          <Field label="Method">
+            <Select
+              value={m.method}
+              options={[
+                { value: "LRFD", label: "LRFD" },
+                { value: "ASD", label: "ASD" },
+              ]}
+              onChange={(v) => upd({ method: v as ConnectionSpec["method"] })}
+            />
+          </Field>
+        </Grid>
+        <Hint>
+          {axial ? "Axial force, + tension" : "Shear"} by load type; reactions linked in the load path below are added.
+        </Hint>
+        <VectorFields label={axial ? "P (lb)" : "V (lb)"} v={m.F} onChange={(v) => upd({ F: v })} />
+        <Collapsible title={`Entered point loads (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+        </Collapsible>
+      </Section>
+      <Section title="Bolts">
+        <BoltSpecFields b={m.bolts} set={setB} />
+        <Grid cols={3}>
+          <Num
+            label="Lines across the force"
+            value={m.bolts.nLines}
+            fallback={1}
+            min={1}
+            onChange={(v) => setB({ nLines: Math.round(v) })}
+          />
+          <Num
+            label="Bolts per line"
+            value={m.bolts.nPerLine}
+            fallback={3}
+            min={1}
+            onChange={(v) => setB({ nPerLine: Math.round(v) })}
+          />
+          <Num label="Spacing s (in)" value={m.bolts.s} fallback={3} min={1} onChange={(v) => setB({ s: v })} />
+          {m.bolts.nLines > 1 ? (
+            <Num
+              label="Gage between lines (in)"
+              value={m.bolts.sg}
+              fallback={3}
+              min={1}
+              onChange={(v) => setB({ sg: v })}
+            />
+          ) : null}
+        </Grid>
+      </Section>
+      <Section title="Plate and connected member">
+        <Grid cols={3}>
+          <Num
+            label="Plate thickness (in)"
+            value={m.plate.t}
+            fallback={0.375}
+            min={0.125}
+            onChange={(v) => setP({ t: v })}
+          />
+          <Field label="Plate grade">
+            <Select value={m.plate.grade} options={PLATE_GRADES} onChange={(v) => setP({ grade: v })} />
+          </Field>
+          <Num
+            label={axial ? "Plate width (in)" : "Tab depth h (in)"}
+            value={m.plate.w}
+            fallback={9}
+            min={1}
+            onChange={(v) => setP({ w: v })}
+          />
+          <Num
+            label="End distance l_e (in)"
+            value={m.plate.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setP({ le: v })}
+          />
+          <Num
+            label="Edge distance (in)"
+            value={m.plate.et}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setP({ et: v })}
+          />
+          {m.type === "splice" ? (
+            <Num
+              label="Splice plates"
+              value={m.plate.n ?? 2}
+              fallback={2}
+              min={1}
+              onChange={(v) => setP({ n: Math.min(2, Math.round(v)) })}
+            />
+          ) : null}
+          {axial ? (
+            <>
+              <Num
+                label="Unbraced length l (in)"
+                value={m.plate.l ?? 0}
+                fallback={0}
+                min={0}
+                onChange={(v) => setP({ l: v })}
+              />
+              <Num label="K" value={m.plate.K ?? 0.65} fallback={0.65} min={0.5} onChange={(v) => setP({ K: v })} />
+            </>
+          ) : null}
+          <Field label="Connected member">
+            <TextInput value={m.member.name} onChange={(v) => setM({ name: v })} />
+          </Field>
+          <Num
+            label="Member ply thickness (in)"
+            value={m.member.t}
+            fallback={0.25}
+            min={0.1}
+            onChange={(v) => setM({ t: v })}
+          />
+          <Num
+            label="Plies (HSS walls)"
+            value={m.member.plies}
+            fallback={1}
+            min={1}
+            onChange={(v) => setM({ plies: Math.min(2, Math.round(v)) })}
+          />
+          <Num label="Member F_u (ksi)" value={m.member.Fu} fallback={65} min={36} onChange={(v) => setM({ Fu: v })} />
+          <Num
+            label="Member end distance (in)"
+            value={m.member.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setM({ le: v })}
+          />
+        </Grid>
+        <WeldFields weld={m.weld} onChange={(w) => upd({ weld: w })} label="Plate-to-support fillet weld" />
+      </Section>
+    </>
   );
 }

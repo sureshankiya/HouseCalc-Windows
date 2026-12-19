@@ -231,6 +231,8 @@ function SheetSwitch({
         case "lintel":
         case "crawlSpace":
         case "beamBearing":
+        case "angleBrace":
+        case "connection":
           return <CalcSheet {...common} r={r} />;
         default:
           return (

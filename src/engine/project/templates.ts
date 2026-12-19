@@ -29,6 +29,8 @@ import type {
   SillAnchorSpec,
   LintelSpec,
   BeamBearingSpec,
+  AngleBraceSpec,
+  ConnectionSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
   HoldownFootingSpec,
@@ -75,7 +77,9 @@ export type NewMemberKind =
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
-  | "beamBearing";
+  | "beamBearing"
+  | "angleBrace"
+  | "connection";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -115,6 +119,8 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
   beamBearing: "Steel beam bearing plate on concrete / CMU wall (BB)",
+  angleBrace: "Single-angle tension brace + gusset (BR)",
+  connection: "Steel connection — shear tab / knife plate / gusset / splice (CX)",
 };
 
 let counter = 0;
@@ -756,6 +762,33 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
           condition: "B",
         },
       } satisfies BeamBearingSpec;
+    case "angleBrace":
+      return {
+        kind: "angleBrace",
+        ...base,
+        shape: "L3x3x1/4",
+        grade: "A36",
+        method: "LRFD",
+        length: 15,
+        crossing: true,
+        leg: "long",
+        T: zeroLoads(),
+        bolts: { d: 0.75, group: "A", threads: "N", n: 2, s: 3, le: 1.5, g: 1.75 },
+        gusset: { t: 0.375, grade: "A36-PL", le: 1.5, et: 1.5 },
+      } satisfies AngleBraceSpec;
+    case "connection":
+      return {
+        kind: "connection",
+        ...base,
+        type: "shearTab",
+        method: "LRFD",
+        F: zeroLoads(),
+        extra: [],
+        bolts: { d: 0.75, group: "A", threads: "N", nLines: 1, nPerLine: 3, s: 3, sg: 0 },
+        plate: { t: 0.375, grade: "A36-PL", w: 9, le: 1.5, et: 1.5 },
+        member: { name: "beam web", t: 0.25, plies: 1, Fu: 65, le: 1.5 },
+        weld: { w: 0.25, L: 18, FEXX: 70, theta: 0 },
+      } satisfies ConnectionSpec;
   }
 }
 
@@ -792,6 +825,8 @@ export function supportCount(m: MemberSpec): number {
     case "sillAnchor":
     case "lintel":
     case "crawlSpace":
+    case "angleBrace":
+    case "connection":
       return 0;
     case "beamBearing":
       return 1;

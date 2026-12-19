@@ -1436,7 +1436,8 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
         if (!x) return null;
         const s = r.mats[grp]!;
         const PnY = s.Fy * s.shape.A;
-        const PnR = s.Fu * t.U * t.netArea * s.shape.A;
+        const Ae = x.net.U * x.net.net * s.shape.A;
+        const PnR = s.Fu * Ae;
         return (
           <TR
             key={`t${grp}`}
@@ -1444,8 +1445,8 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
             expr={
               <>
                 P<sub>n</sub> = F<sub>y</sub>A<sub>g</sub> = {f0(s.Fy)} × {f3(s.shape.A)} = {f2(PnY)} kip (D2-1); P
-                <sub>n</sub> = F<sub>u</sub>A<sub>e</sub> = {f0(s.Fu)} × {f3(t.U * t.netArea * s.shape.A)} = {f2(PnR)}{" "}
-                kip (D2-2); {rich(av)} = {f2(x.Pt)} kip, {x.tLimit}; P<sub>r</sub> = {k(x.Tmax)} kip ({x.Tcombo}); D/C ={" "}
+                <sub>n</sub> = F<sub>u</sub>A<sub>e</sub> = {f0(s.Fu)} × {f3(Ae)} = {f2(PnR)} kip (D2-2; {x.net.text});{" "}
+                {rich(av)} = {f2(x.Pt)} kip, {x.tLimit}; P<sub>r</sub> = {k(x.Tmax)} kip ({x.Tcombo}); D/C ={" "}
                 {f3(x.Tmax / 1000 / x.Pt)}
               </>
             }

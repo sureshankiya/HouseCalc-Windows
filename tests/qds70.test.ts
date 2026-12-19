@@ -500,3 +500,149 @@ describe("steel beam collector from a diaphragm line (fix plan 4.1)", () => {
     expect(r.checks.some((c) => c.name.startsWith("Combined axial and flexure"))).toBe(true);
   });
 });
+
+describe("QDS New 70 — angle brace and connections (fix plan 4.2, 4.3)", async () => {
+  const { defaultHardware } = await import("@/engine/data/hardware");
+  const { defaultAssemblies } = await import("@/engine/loads/dead");
+  const { loadVector } = await import("@/engine/core/loads");
+  const { designAngleBrace } = await import("@/engine/members/angleBrace");
+  const { designConnection } = await import("@/engine/members/connection");
+  const ctx = {
+    cycleId: "2025" as const,
+    liveBasis: "IBC" as const,
+    assemblies: defaultAssemblies(),
+    roofLive: { L0: 20, reduce: false },
+    snow: { pg: 0, Ce: 1, Ct: 1, Is: 1, slippery: false },
+    Kcr: 1,
+    SDS: 1,
+    hardware: defaultHardware(),
+    concrete: { fc: 3000, fy: 60000 },
+  };
+
+  it("4.3 L3x3x1/4 A36, (2) 3/4 in. A325-N @ 3 in., T = 21.8 k: block shear 27.1 k governs, 0.806", () => {
+    const r = designAngleBrace(ctx, {
+      id: "br",
+      mark: "BR-1",
+      description: "",
+      shape: "L3x3x1/4",
+      grade: "A36",
+      method: "LRFD",
+      length: 15,
+      crossing: true,
+      leg: "long",
+      T: loadVector({ W: 21800 }),
+      bolts: { d: 0.75, group: "A", threads: "N", n: 2, s: 3, le: 1.5, g: 1.75 },
+      gusset: { t: 0.375, grade: "A36-PL", le: 1.5, et: 1.5 },
+    });
+    expect(r.Tu).toBeCloseTo(21.8, 6);
+    const bs = r.limitStates.find((x) => x.key === "bs-angle")!;
+    // A_gv = 4.5 × 0.25 = 1.125; A_nv = (4.5 − 1.5 × 7/8) × 0.25 = 0.797; A_nt = (1.25 − 0.5 × 7/8) × 0.25 = 0.203
+    const Rn = 0.6 * 36 * 1.125 + 58 * (1.25 - 0.4375) * 0.25;
+    expect(bs.nominal).toBeCloseTo(Rn, 6);
+    expect(bs.design).toBeCloseTo(27.1, 1);
+    expect(r.governing.name).toContain("Block shear, angle");
+    expect(r.governing.ratio).toBeCloseTo(0.806, 3);
+    const rup = r.limitStates.find((x) => x.key === "tr-angle net section")!;
+    expect(rup.lines[0]).toContain("U = max(1 − x̄/l = 1 − 0.842 / 3.00 = 0.719 (case 2))");
+    expect(r.pass).toBe(true);
+  });
+
+  it("4.2 shear tab: bolt shear, bearing, tab shear yield / rupture against hand values", () => {
+    const r = designConnection(ctx, {
+      id: "cx",
+      mark: "CX-1",
+      description: "",
+      type: "shearTab",
+      method: "LRFD",
+      F: loadVector({ D: 10000, L: 10000 }),
+      extra: [],
+      bolts: { d: 0.75, group: "A", threads: "N", nLines: 1, nPerLine: 3, s: 3, sg: 0 },
+      plate: { t: 0.375, grade: "A36-PL", w: 9, le: 1.5, et: 1.5 },
+      member: { name: "beam web", t: 0.25, plies: 1, Fu: 65, le: 1.5 },
+      weld: { w: 0.25, L: 18, FEXX: 70, theta: 0 },
+    });
+    const ls = (k: string) => r.limitStates.find((x) => x.key === k)!;
+    expect(ls("bolt-shear").demand).toBeCloseTo(1.2 * 10 + 1.6 * 10, 6);
+    expect(ls("bolt-shear").design).toBeCloseTo(0.75 * 3 * 54 * ((Math.PI * 0.75 ** 2) / 4), 6);
+    expect(ls("vy-tab gross section").design).toBeCloseTo(1.0 * 0.6 * 36 * 9 * 0.375, 6);
+    expect(ls("vr-tab net section").design).toBeCloseTo(0.75 * 0.6 * 58 * (9 - 3 * 0.875) * 0.375, 6);
+    // web bearing: end l_c = 1.5 − 13/32, inner 3 − 13/16; each ≤ 2.4 d t F_u
+    const br = 2.4 * 0.75 * 0.25 * 65;
+    const end = Math.min(1.2 * (1.5 - 0.8125 / 2) * 0.25 * 65, br);
+    const inner = Math.min(1.2 * (3 - 0.8125) * 0.25 * 65, br);
+    expect(ls("bearing-beam web").design).toBeCloseTo(0.75 * (end + 2 * inner), 6);
+    expect(ls("weld-plate to support").design).toBeCloseTo(0.75 * 0.6 * 70 * 0.707 * 0.25 * 18, 6);
+  });
+
+  it("brace from a lateral line and a connection design and print through the project", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ReportPackage } = await import("@/components/report/ReportPackage");
+    const { buildPackage } = await import("@/components/report/package");
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject } = await import("@/engine/project/design");
+    const { newMemberSpec } = await import("@/engine/project/templates");
+    const { bayForces } = await import("@/engine/lateral/analysis");
+    const p = exampleProject();
+    p.lateral!.lines[0].bays = { n: 1, width: 10, height: 9 };
+    const s = p.structures[0];
+    const br = newMemberSpec(p, "angleBrace", s.id, s.levels[0].id);
+    if (br.kind !== "angleBrace") throw new Error("kind");
+    br.brace = { lineId: p.lateral!.lines[0].id };
+    const cx = newMemberSpec(p, "connection", s.id, s.levels[0].id);
+    cx.links = [{ id: "k", kind: "point", sourceId: "m-sb1", support: 0, label: "", factor: 1 }];
+    p.members.push(br, cx);
+    const d = designProject(p);
+    const ob = d.outcomes.get(br.id)!;
+    expect(ob.error).toBeUndefined();
+    const rb = ob.result!;
+    if (rb.kind !== "angleBrace") throw new Error("kind");
+    const bf = bayForces(d.lateral!.lines.find((l) => l.line.id === p.lateral!.lines[0].id)!)!;
+    expect(rb.input.T.W).toBeCloseTo(bf.W.T, 6);
+    expect(d.outcomes.get(cx.id)!.error).toBeUndefined();
+    const html = renderToStaticMarkup(
+      createElement(ReportPackage, { project: p, design: d, entries: buildPackage(p, d) }),
+    );
+    expect(html).toContain("Single-angle tension brace and gusset");
+    expect(html).toContain("Shear tab (");
+  });
+});
+
+describe("steel truss tension net section from the end connection (fix plan 4.4)", () => {
+  it("Table D3.1 cases 1, 5 and 6 replace the fixed A_n = A_g, U = 1.0", async () => {
+    const { trussNet } = await import("@/engine/members/steelTruss");
+    const { steelShape } = await import("@/engine/data/steel");
+    const rect = steelShape("HSS3x3x3/16");
+    const g = trussNet(rect, { kind: "gusset", l: 6, slot: 0.5 }, { netArea: 1, U: 1 });
+    // x̄ = (B² + 2BH) / 4(B + H) = 27 / 24 = 1.125 in → U = 1 − 1.125 / 6
+    expect(g.U).toBeCloseTo(1 - 1.125 / 6, 6);
+    expect(g.net * rect.A).toBeCloseTo(rect.A - 2 * rect.tw * 0.5, 6);
+    expect(() => trussNet(rect, { kind: "gusset", l: 2, slot: 0.5 }, { netArea: 1, U: 1 })).toThrow(/case 6/);
+    const pipe = steelShape("Pipe3STD");
+    expect(trussNet(pipe, { kind: "gusset", l: 1.3 * 3.5, slot: 0.5 }, { netArea: 1, U: 1 }).U).toBe(1);
+    expect(trussNet(pipe, { kind: "gusset", l: 3.5, slot: 0.5 }, { netArea: 1, U: 1 }).U).toBeCloseTo(
+      1 - 1 / Math.PI,
+      6,
+    );
+    expect(trussNet(rect, { kind: "welded" }, { netArea: 0.8, U: 0.9 })).toMatchObject({ net: 1, U: 1 });
+  });
+
+  it("the project truss uses the per-group connection", async () => {
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject } = await import("@/engine/project/design");
+    const { newMemberSpec } = await import("@/engine/project/templates");
+    const p = exampleProject();
+    const s = p.structures[0];
+    const str = newMemberSpec(p, "steelTruss", s.id, s.levels[s.levels.length - 1].id);
+    if (str.kind !== "steelTruss") throw new Error("kind");
+    str.tensionConn = { chord: { kind: "welded" }, web: { kind: "gusset", l: 8, slot: 0.5 } };
+    p.members.push(str);
+    const o = designProject(p).outcomes.get(str.id)!;
+    expect(o.error).toBeUndefined();
+    const r = o.result!;
+    if (r.kind !== "steelTruss") throw new Error("kind");
+    expect(r.rows.find((x) => x.group === "BC")!.net.U).toBe(1);
+    expect(r.rows.find((x) => x.group === "D")!.net.text).toContain("case");
+    expect(r.assumptions.find((a) => a.item === "Tension net section")!.verify).toBe(false);
+  });
+});

@@ -53,6 +53,8 @@ import { designGuardPost, type GuardPostResult } from "../members/guardPost";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
 import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
+import { designAngleBrace, type AngleBraceResult } from "../members/angleBrace";
+import { designConnection, type ConnectionResult } from "../members/connection";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import {
@@ -99,7 +101,9 @@ export type AnyResult =
   | SillAnchorResult
   | LintelResult
   | BeamBearingResult
-  | CrawlSpaceResult;
+  | CrawlSpaceResult
+  | AngleBraceResult
+  | ConnectionResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -568,6 +572,21 @@ function designOne(
       });
     case "crawlSpace":
       return designCrawlSpace(ctx, m);
+    case "angleBrace": {
+      const T = { ...m.T };
+      let source: string | undefined;
+      if (m.brace) {
+        const lf = lateral?.lines.find((x) => x.line.id === m.brace!.lineId);
+        const bf = lf && bayForces(lf);
+        if (!bf) throw new Error(`Brace line ${m.brace.lineId} has no lateral result or no braced bays`);
+        T.W += bf.W.T;
+        T.E += bf.E.T;
+        source = `${lf!.line.name}, braced bay (T = V_bay L / b)`;
+      }
+      return designAngleBrace(ctx, { ...m, T, source });
+    }
+    case "connection":
+      return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "beamBearing": {
       const R = { ...m.R };
       let beam = m.beam;

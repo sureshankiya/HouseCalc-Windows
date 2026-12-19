@@ -70,6 +70,8 @@ const KIND_ORDER: Record<string, number> = {
   lintel: 9.9,
   crawlSpace: 11,
   beamBearing: 9.95,
+  angleBrace: 7.2,
+  connection: 7.3,
 };
 
 function orderKey(m: MemberSpec): number {

@@ -102,6 +102,10 @@ export function spansText(r: AnyResult): string {
       return `${r.input.wall.material === "cmu" ? "CMU" : "concrete"} wall`;
     case "crawlSpace":
       return `${fmt(r.input.area, 0)} ft²`;
+    case "angleBrace":
+      return `${fmtFtIn(r.input.length)} long`;
+    case "connection":
+      return r.title;
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
