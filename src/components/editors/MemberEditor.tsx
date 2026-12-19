@@ -3221,6 +3221,46 @@ function SteelBeamCombinedFields({ p, m, upd }: { p: Project; m: SteelBeamSpec; 
   return (
     <Section title="Axial load and weak-axis bending (collector / wall-top beam)">
       <Grid>
+        <Field label="Girt / storefront head wind (site C&C)">
+          <Select
+            value={m.girt ? String(m.girt.zone) : ""}
+            options={[
+              { value: "", label: "None" },
+              { value: "4", label: "Wall zone 4 (interior)" },
+              { value: "5", label: "Wall zone 5 (corner)" },
+            ]}
+            onChange={(v) =>
+              upd({
+                girt: v
+                  ? { trib: m.girt?.trib ?? 5, axis: m.girt?.axis ?? "strong", zone: Number(v) as 4 | 5 }
+                  : undefined,
+              })
+            }
+          />
+        </Field>
+        {m.girt ? (
+          <>
+            <Num
+              label="Tributary height (ft)"
+              value={m.girt.trib}
+              fallback={5}
+              min={0.5}
+              onChange={(v) => upd({ girt: { ...m.girt!, trib: v } })}
+            />
+            <Field label="Wind bends the member about">
+              <Select
+                value={m.girt.axis}
+                options={[
+                  { value: "strong", label: "Strong axis (x)" },
+                  { value: "weak", label: "Weak axis (y)" },
+                ]}
+                onChange={(v) => upd({ girt: { ...m.girt!, axis: v as "strong" | "weak" } })}
+              />
+            </Field>
+          </>
+        ) : null}
+      </Grid>
+      <Grid>
         <Field label="Collector force from diaphragm">
           <Select
             value={m.collector?.diaphragmId ?? ""}

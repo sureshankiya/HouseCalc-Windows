@@ -646,3 +646,28 @@ describe("steel truss tension net section from the end connection (fix plan 4.4)
     expect(r.assumptions.find((a) => a.item === "Tension net section")!.verify).toBe(false);
   });
 });
+
+describe("girt / storefront head (fix plan 4.6)", () => {
+  it("C&C on A = L × max(trib, L/3), strong-axis W load, L/175 ≤ 3/4 in. under 0.6W", async () => {
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject, contextOf } = await import("@/engine/project");
+    const { ccPressure } = await import("@/engine/loads/wind");
+    const p = exampleProject();
+    const sb = p.members.find((m) => m.id === "m-sb1")!;
+    if (sb.kind !== "steelBeam") throw new Error("SB-1");
+    sb.girt = { trib: 4, zone: 5, axis: "strong" };
+    const ctx = contextOf(p);
+    const L = Math.max(...sb.spans);
+    const A = L * Math.max(4, L / 3);
+    const cc = ccPressure(ctx.windCC!.qEff, A, 5, ctx.windCC!.thetaDeg, ctx.windCC!.GCpi);
+    const r = designProject(p).outcomes.get("m-sb1")!.result!;
+    if (r.kind !== "steelBeam") throw new Error("kind");
+    const g = r.girtResult!;
+    expect(g.A).toBeCloseTo(A, 6);
+    expect(g.w).toBeCloseTo(cc.p * 4, 6);
+    expect(g.defl).toBeCloseTo((5 * ((0.6 * g.w) / 12) * (L * 12) ** 4) / (384 * 29e6 * r.shape.Ix), 6);
+    expect(g.limit).toBeCloseTo(Math.min((L * 12) / 175, 0.75), 6);
+    expect(r.loadLines.some((l) => l.type === "W" && /zone 5/.test(l.label))).toBe(true);
+    expect(r.checks.some((c) => c.name.includes("IBC 2403.3"))).toBe(true);
+  });
+});

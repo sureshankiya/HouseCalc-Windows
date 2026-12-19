@@ -571,6 +571,10 @@ export const steelBeamSpecSchema = z.object({
     .optional(),
   /** axial load from a diaphragm collector line: W = F_W, E = Ω0 F_E where required */
   collector: z.object({ diaphragmId: z.string(), line: z.string() }).optional(),
+  /** girt / storefront head: site C&C wind over a tributary height (ft), wall zone, bending axis */
+  girt: z
+    .object({ trib: pos, zone: z.union([z.literal(4), z.literal(5)]), axis: z.enum(["strong", "weak"]) })
+    .optional(),
 });
 
 export const steelColumnSpecSchema = z.object({

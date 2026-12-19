@@ -62,6 +62,7 @@ import {
   type LoadLine,
   asce7Of,
 } from "./common";
+import { ccPressure } from "../loads/wind";
 import { areaWallLoads, type AreaLoad, type WallAbove } from "./distributed";
 import { supportName, type MemberReaction, type MemberResultBase } from "./types";
 
@@ -121,6 +122,8 @@ export interface SteelBeamInput {
   bearing: SteelBearing[];
   /** collector / wall-top beam: axial load (lb, + compression) and weak-axis line load (plf) */
   combined?: SteelBeamCombined;
+  /** girt / storefront head: site C&C wind over a tributary height, bending about the given axis */
+  girt?: { trib: number; zone: 4 | 5; axis: "strong" | "weak" };
 }
 
 export interface SteelBeamCombined {
@@ -205,6 +208,7 @@ export interface SteelBeamResult extends MemberResultBase {
   totalLength: number;
   supports: number[];
   diagram: { x: number[]; M: number[]; V: number[] };
+  girtResult?: { A: number; p: number; w: number; L: number; I: number; defl: number; limit: number };
   combinedResult?: {
     comp: CompressionResult;
     Pc: number;
@@ -270,6 +274,42 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
   const ex = extraToBeamLoads(b.extra, total, ctx);
   loads.push(...ex.loads);
   lines.push(...ex.lines);
+  // girt / storefront head: C&C on A = L × max(trib, L/3) (ASCE 7 §26.2 effective wind area)
+  let girtResult: SteelBeamResult["girtResult"];
+  const girtAssumptions: AssumptionEntry[] = [];
+  const gt = b.girt;
+  if (gt) {
+    if (!ctx.windCC) throw new Error(`${b.mark}: girt wind needs the site wind (criteria) set up`);
+    const Lsp = Math.max(...b.spans);
+    const A = Lsp * Math.max(gt.trib, Lsp / 3);
+    const cc = ccPressure(ctx.windCC.qEff, A, gt.zone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
+    const w = cc.p * gt.trib;
+    const label = `Wind C&C zone ${gt.zone}, ${fmt(cc.p, 1)} psf × ${fmt(gt.trib, 2)} ft (${gt.axis} axis)`;
+    if (gt.axis === "strong") {
+      loads.push({ type: "W", kind: "udl", x1: 0, x2: total, w1: w, label });
+      lines.push({ type: "W", label, expr: `${fmt(w, 1)} plf`, value: w, unit: "plf" });
+    } else {
+      const c0 = b.combined ?? { P: zeroLoads(), wy: zeroLoads() };
+      b = { ...b, combined: { ...c0, wy: { ...c0.wy, W: c0.wy.W + w } } };
+      lines.push({ type: "W", label, expr: `${fmt(w, 1)} plf (weak axis)`, value: w, unit: "plf" });
+    }
+    const I = gt.axis === "strong" ? shape.Ix : shape.Iy;
+    const defl = (5 * ((0.6 * w) / 12) * (Lsp * 12) ** 4) / (384 * E * 1000 * I);
+    girtResult = { A, p: cc.p, w, L: Lsp, I, defl, limit: Math.min((Lsp * 12) / 175, 0.75) };
+    girtAssumptions.push(
+      fromDefault(
+        "Wind (C&C)",
+        `ASCE 7 Fig. 30.3-1 zone ${gt.zone}, A = L × max(trib, L/3) = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → ${fmt(cc.p, 1)} psf (min. 16 psf)`,
+        "ASCE 7 §30.3",
+      ),
+      fromDefault(
+        "Glazing-support deflection",
+        "Δ = 5 w L⁴ / 384 EI under 0.6W on the longest span, limit L/175 ≤ 3/4 in. (IBC 2403.3) — confirm the load level with the glazing supplier",
+        "IBC 2403.3",
+        true,
+      ),
+    );
+  }
   if (b.selfWeight) {
     loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: shape.wt, label: "Self weight" });
     lines.push({
@@ -372,6 +412,18 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     unit: "kip",
   });
 
+  if (girtResult)
+    checks.push({
+      name: "Deflection under 0.6W, framing supporting glass L/175 ≤ 3/4 in. (IBC 2403.3)",
+      category: "serviceability",
+      demand: girtResult.defl,
+      capacity: girtResult.limit,
+      ratio: girtResult.defl / girtResult.limit,
+      pass: girtResult.defl <= girtResult.limit,
+      combo: "0.6W",
+      CD: 1,
+      unit: "in",
+    });
   // collector / weak-axis bending: E3 with the beam's own lengths, B1 (App. 8, C_m = 1.0), H1-1
   let combinedResult: SteelBeamResult["combinedResult"];
   const cb = b.combined;
@@ -661,6 +713,7 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
       b.Lb === 0,
     ),
   ];
+  assumptions.push(...girtAssumptions);
   if (cb)
     assumptions.push(
       fromDefault(
@@ -708,6 +761,7 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     totalLength: total,
     supports: sup,
     diagram: { x: analysis.x, M: Mdiag, V: Vdiag },
+    girtResult,
     combinedResult,
   };
 }

@@ -397,6 +397,30 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
         }
         pass={gv.ratioV <= 1}
       />
+      {r.girtResult ? (
+        <>
+          <SectionHead title="Girt / storefront head — wind (ASCE 7 Ch. 30), deflection (IBC 2403.3)" />
+          <TR
+            desc="C&C wind"
+            expr={
+              <>
+                A = L × max(trib, L/3) = {f1(r.girtResult.A)} ft²; p = {f1(r.girtResult.p)} psf; w = p × trib ={" "}
+                {f1(r.girtResult.w)} plf ({b.girt!.axis} axis)
+              </>
+            }
+          />
+          <TR
+            desc="Deflection under 0.6W"
+            expr={
+              <>
+                Δ = 5 (0.6w) L⁴ / 384 E I = {f3(r.girtResult.defl)} in ≤ min(L/175, 3/4 in.) = {f3(r.girtResult.limit)}{" "}
+                in (L = {f2(r.girtResult.L)} ft, I = {f2(r.girtResult.I)} in⁴)
+              </>
+            }
+            pass={r.girtResult.defl <= r.girtResult.limit}
+          />
+        </>
+      ) : null}
       {r.combinedResult ? <BeamCombinedRows r={r} /> : null}
       {r.bearingChecks.some((x) => x.webYield || x.wood) ? (
         <>
