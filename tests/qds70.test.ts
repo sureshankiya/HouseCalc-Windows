@@ -883,3 +883,18 @@ describe("QDS New 70 — parapet cantilever on studs (fix plan 5.3)", () => {
     expect(r.cantDefl!.allow).toBeCloseTo((2 * A) / 180, 9);
   });
 });
+
+describe("QDS New 70 — saved project (fix plan 7.2)", () => {
+  it("the saved project loads in this build and every member designs without error", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { parseProject, designProject } = await import("@/engine/project");
+    const r = parseProject(
+      readFileSync(new URL("./fixtures/QDS_NEW_70_150mph.housecalc.json", import.meta.url), "utf8"),
+    );
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    const d = designProject(r.project);
+    const marks = r.project.members.map((m) => m.mark);
+    expect(marks).toEqual(["B1", "C1", "F1", "WF1", "T1", "T2", "BP1", "S1", "S1 (field)"]);
+    for (const m of r.project.members) expect(d.outcomes.get(m.id)?.error, m.mark).toBeUndefined();
+  });
+});
