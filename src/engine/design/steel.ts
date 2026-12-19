@@ -518,13 +518,14 @@ export function compression(s: SteelShape, Fy: number, E: number, Lcx: number, L
         const lr = c.lambdaR;
         if (c.ratio <= lr * Math.sqrt(Fy / Fcr)) continue;
         const b = c.ratio * t;
-        const Fel = ((1.31 * lr) / c.ratio) ** 2 * Fy;
-        const be = b * (1 - 0.18 * Math.sqrt(Fel / Fcr)) * Math.sqrt(Fel / Fcr);
+        // walls of square and rectangular HSS: Table E7.1 case (b)
+        const Fel = ((1.38 * lr) / c.ratio) ** 2 * Fy;
+        const be = b * (1 - 0.2 * Math.sqrt(Fel / Fcr)) * Math.sqrt(Fel / Fcr);
         Ae -= 2 * (b - be) * t;
       }
       steps.push({
         label: "Effective area (slender walls)",
-        expr: `b_e = b(1 − c₁√(F_el/F_cr))√(F_el/F_cr), c₁ = 0.18, c₂ = 1.31 (E7-3, Table E7.1)`,
+        expr: `b_e = b(1 − c₁√(F_el/F_cr))√(F_el/F_cr), c₁ = 0.20, c₂ = 1.38 (E7-3, Table E7.1 case b)`,
         value: Ae,
         unit: "in²",
       });

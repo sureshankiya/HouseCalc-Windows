@@ -197,8 +197,8 @@ def hss_slender():
     A, I, t, B = s["A"], s["I"], s["_t"], s["_B"]
     r = math.sqrt(I / A)
     Fcr = E3_Fcr(Fy, E, 120.0 / r)            # E3 on the gross section
-    # E7.1 effective width (Table E7.1 case (b): c1 = 0.18, c2 = 1.31)
-    c1, c2 = 0.18, 1.31
+    # E7.1 effective width, walls of square and rectangular HSS (Table E7.1 case (b): c1 = 0.20, c2 = 1.38)
+    c1, c2 = 0.20, 1.38
     lam_r = 1.40 * math.sqrt(E / Fy)
     b = B - 3 * t
     lam = b / t
