@@ -60,6 +60,7 @@ import {
   designSteelBeam,
   designSteelColumn,
   type BasePlateMemberResult,
+  type SteelBeamCombined,
   type SteelBeamResult,
   type SteelColumnResult,
 } from "../members/steel";
@@ -174,6 +175,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
+  if (m.kind === "steelBeam" && m.collector) ids.add(m.collector.diaphragmId);
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
@@ -407,8 +409,21 @@ function designOne(
       return designShearWall(ctx, { ...m, top: shearWallTop(m, linked) }, shearWallDemand(p, m, lateral, outcomes));
     case "shearPanel":
       return designShearPanel(ctx, m, shearWallDemand(p, m, lateral, outcomes));
-    case "steelBeam":
-      return designSteelBeam(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "steelBeam": {
+      let combined: SteelBeamCombined | undefined = m.combined && { ...m.combined, P: { ...m.combined.P } };
+      if (m.collector) {
+        const src = outcomes.get(m.collector.diaphragmId)?.result;
+        if (src?.kind !== "diaphragm")
+          throw new Error(`Collector source ${markOf(p, m.collector.diaphragmId)} is not a designed diaphragm`);
+        const c = src.collectors.find((x) => x.line === m.collector!.line);
+        if (!c) throw new Error(`${src.mark}: no collector on line ${m.collector.line}`);
+        combined ??= { P: zeroLoads(), wy: zeroLoads() };
+        combined.P.W += c.FW;
+        combined.P.E += c.omega * c.FE;
+        combined.source = `${src.mark} collector, line ${c.line}${c.omega > 1 ? ` (E × Ω0 = ${c.omega})` : ""}`;
+      }
+      return designSteelBeam(ctx, { ...m, extra: [...m.extra, ...linked], combined });
+    }
     case "steelColumn":
       return designSteelColumn(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "basePlate": {

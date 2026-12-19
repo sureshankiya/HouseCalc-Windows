@@ -185,6 +185,71 @@ function SectionProps({ s, Fy, Fu, grade }: { s: SteelBeamResult["shape"]; Fy: n
 
 /* ================================== SB ================================== */
 
+function BeamCombinedRows({ r }: { r: SteelBeamResult }) {
+  const c = r.combinedResult!;
+  const gi = c.rows.reduce((a, x) => (x.inter.ratio > a.inter.ratio ? x : a));
+  return (
+    <>
+      <SectionHead title="Axial load and weak-axis bending — Chapter E, H, B1 per Appendix 8" />
+      {r.input.combined?.source ? <TR desc="Axial load source" expr={<>{r.input.combined.source}</>} /> : null}
+      {c.comp.steps.map((st, i) => (
+        <TR
+          key={i}
+          desc={st.label}
+          expr={
+            <>
+              {st.expr} = {fmt(st.value, 3)} {st.unit}
+            </>
+          }
+        />
+      ))}
+      <TR
+        desc="Available strengths"
+        expr={
+          <>
+            P<sub>c</sub> = {factorText(PHI.compression, r.method)} → <B>{kip(c.Pc)}</B>; M<sub>cy</sub> = {kft(c.Mcy)}{" "}
+            ({c.fy.limit.toLowerCase()})
+          </>
+        }
+      />
+      <TR
+        desc="Weak-axis moment"
+        expr={
+          <>
+            M<sub>y</sub> = w<sub>y</sub> L² / 8, L = {f2(c.Ly)} ft (simple span about the y-axis)
+          </>
+        }
+      />
+      <DataTable
+        head={["Combination", "P_r (kip)", "M_x (kip-ft)", "M_y (kip-ft)", "B1x", "B1y", "Eq.", "Ratio"].map((h) =>
+          rich(h),
+        )}
+        align={["left", "right", "right", "right", "right", "right", "left", "right"]}
+        small
+        rows={c.rows.map((x) => [
+          x.combo.label,
+          f3(x.Pr),
+          f3(x.Mx),
+          f3(x.My),
+          f3(x.B1x),
+          f3(x.B1y),
+          x.inter.eq,
+          f3(x.inter.ratio),
+        ])}
+      />
+      <TR
+        desc={`Interaction (${gi.inter.eq})`}
+        expr={
+          <>
+            {gi.inter.expr} = <B>{f3(gi.inter.ratio)}</B> ≤ 1.0 ({gi.combo.label}); M<sub>r</sub> = B1 M
+          </>
+        }
+        pass={gi.inter.ratio <= 1}
+      />
+    </>
+  );
+}
+
 export function SteelBeamSheet({ m, r, index, total, received, connections }: SheetProps<SteelBeamResult>) {
   const b = r.input;
   const gm = r.rows.reduce((a, x) => (x.ratioM > a.ratioM ? x : a), r.rows[0]);
@@ -332,6 +397,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
         }
         pass={gv.ratioV <= 1}
       />
+      {r.combinedResult ? <BeamCombinedRows r={r} /> : null}
       {r.bearingChecks.some((x) => x.webYield || x.wood) ? (
         <>
           <SectionHead title="Bearing at supports" />

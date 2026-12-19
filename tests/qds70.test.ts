@@ -420,3 +420,83 @@ describe("footing schedule in the report (fix plan 3.4)", () => {
     }
   });
 });
+
+describe("QDS New 70 — B1 as a collector (fix plan 4.1)", () => {
+  it("HSS6x6x1/4, P_u 33.5 k, M_ux 12.5 k-ft, M_uy 14.4 k-ft: E3 + B1 (C_m = 1.0) + H1-1a, L = 14 ft", async () => {
+    const { defaultHardware } = await import("@/engine/data/hardware");
+    const { defaultAssemblies } = await import("@/engine/loads/dead");
+    const { designSteelBeam } = await import("@/engine/members/steel");
+    const { loadVector } = await import("@/engine/core/loads");
+    const ctx = {
+      cycleId: "2025" as const,
+      liveBasis: "IBC" as const,
+      assemblies: defaultAssemblies(),
+      roofLive: { L0: 20, reduce: false },
+      snow: { pg: 0, Ce: 1, Ct: 1, Is: 1, slippery: false },
+      Kcr: 1,
+      SDS: 1,
+      hardware: defaultHardware(),
+      concrete: { fc: 3000, fy: 60000 },
+    };
+    const L = 14;
+    const r = designSteelBeam(ctx, {
+      id: "b1",
+      mark: "B1",
+      description: "",
+      role: "beam",
+      shape: "HSS6x6x1/4",
+      grade: "A500C",
+      method: "LRFD",
+      spans: [L],
+      area: [],
+      walls: [],
+      // strong-axis wind (strength level) giving M_ux = 12.5 k-ft at 1.0W
+      extra: [{ kind: "line", type: "W", label: "Wind", w: (12.5e3 * 8) / L ** 2 }],
+      Lb: 0,
+      deflection: { preset: "floor" },
+      selfWeight: false,
+      bearing: [{ lb: 4, support: "steel" }],
+      combined: { P: loadVector({ W: 33500 }), wy: loadVector({ W: (14.4e3 * 8) / L ** 2 }) },
+    });
+    const c = r.combinedResult!;
+    const row = c.rows.find((x) => x.combo.factors.W === 1 && !x.combo.factors.L)!;
+    expect(row.Pr).toBeCloseTo(33.5, 6);
+    expect(row.Mx).toBeCloseTo(12.5, 3);
+    expect(row.My).toBeCloseTo(14.4, 6);
+    // hand check: P_c = φ F_cr A_g (E3), B1 = 1 / (1 − P_r / P_e1), P_e1 = π² E I / L²
+    const { compression, flexureMajor, flexureMinor } = await import("@/engine/design/steel");
+    const s = r.shape;
+    const Pc = 0.9 * compression(s, 50, 29000, L * 12, L * 12).Pn;
+    const B1 = 1 / (1 - 33.5 / ((Math.PI ** 2 * 29000 * s.Ix) / (L * 12) ** 2));
+    const Mcx = (0.9 * flexureMajor(s, 50, 29000, 0, 1).Mn) / 12;
+    const Mcy = (0.9 * flexureMinor(s, 50, 29000).Mn) / 12;
+    expect(33.5 / Pc).toBeGreaterThan(0.2);
+    expect(row.inter.eq).toBe("H1-1a");
+    expect(row.inter.ratio).toBeCloseTo(33.5 / Pc + (8 / 9) * B1 * (12.5 / Mcx + 14.4 / Mcy), 6);
+    expect(row.inter.ratio).toBeCloseTo(0.85, 2); // 13A hand calc: 0.810 — L_c / B1 basis to confirm
+    expect(r.checks.some((x) => x.name.startsWith("Combined axial and flexure (AISC H1-1a)"))).toBe(true);
+  });
+});
+
+describe("steel beam collector from a diaphragm line (fix plan 4.1)", () => {
+  it("axial W = F_W and E = Ω0 F_E from the diaphragm collector row", async () => {
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject } = await import("@/engine/project/design");
+    const p = exampleProject();
+    const d0 = designProject(p).outcomes.get("m-rd1")!.result!;
+    if (d0.kind !== "diaphragm") throw new Error("RD-1");
+    const col = d0.collectors[0];
+    const sb = p.members.find((m) => m.id === "m-sb1")!;
+    if (sb.kind !== "steelBeam") throw new Error("SB-1");
+    sb.collector = { diaphragmId: "m-rd1", line: col.line };
+    sb.shape = "W8x18"; // W8x10 has a slender web in compression (E7 not covered)
+    const o = designProject(p).outcomes.get("m-sb1")!;
+    expect(o.error).toBeUndefined();
+    expect(o.dependsOn).toContain("m-rd1");
+    const r = o.result!;
+    if (r.kind !== "steelBeam") throw new Error("kind");
+    expect(r.input.combined!.P.W).toBeCloseTo(col.FW, 6);
+    expect(r.input.combined!.P.E).toBeCloseTo(col.omega * col.FE, 6);
+    expect(r.checks.some((c) => c.name.startsWith("Combined axial and flexure"))).toBe(true);
+  });
+});

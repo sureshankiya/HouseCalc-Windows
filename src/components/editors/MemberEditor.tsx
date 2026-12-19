@@ -3199,7 +3199,59 @@ function SteelBeamEditor({ p, m, upd }: { p: Project; m: SteelBeamSpec; upd: Upd
         <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as SteelBeamSpec["deflection"] })} />
         <Check checked={m.selfWeight} onChange={(v) => upd({ selfWeight: v })} label="Include member self weight" />
       </Section>
+      <SteelBeamCombinedFields p={p} m={m} upd={upd} />
     </>
+  );
+}
+
+/** collector / wall-top beam: axial load and weak-axis bending (AISC Ch. H) */
+function SteelBeamCombinedFields({ p, m, upd }: { p: Project; m: SteelBeamSpec; upd: Upd<SteelBeamSpec> }) {
+  const dias = p.members.filter((x) => x.kind === "diaphragm");
+  const lines = p.lateral?.lines ?? [];
+  const c = m.combined;
+  const zero = { D: 0, L: 0, Lr: 0, S: 0, W: 0, E: 0 };
+  return (
+    <Section title="Axial load and weak-axis bending (collector / wall-top beam)">
+      <Grid>
+        <Field label="Collector force from diaphragm">
+          <Select
+            value={m.collector?.diaphragmId ?? ""}
+            options={[{ value: "", label: "None" }, ...dias.map((d) => ({ value: d.id, label: d.mark }))]}
+            onChange={(v) =>
+              upd({ collector: v ? { diaphragmId: v, line: m.collector?.line ?? lines[0]?.name ?? "" } : undefined })
+            }
+          />
+        </Field>
+        {m.collector ? (
+          <Field label="Wall line">
+            <Select
+              value={m.collector.line}
+              options={lines.map((l) => ({ value: l.name, label: `${l.name} (${l.dir})` }))}
+              onChange={(v) => upd({ collector: { ...m.collector!, line: v } })}
+            />
+          </Field>
+        ) : null}
+      </Grid>
+      <Check
+        checked={!!c}
+        onChange={(v) => upd({ combined: v ? { P: { ...zero }, wy: { ...zero } } : undefined })}
+        label="Entered axial load / weak-axis line load"
+      />
+      {c ? (
+        <>
+          <VectorFields label="P (lb, + comp.)" v={c.P} onChange={(v) => upd({ combined: { ...c, P: v } })} />
+          <VectorFields label="w_y (plf)" v={c.wy} onChange={(v) => upd({ combined: { ...c, wy: v } })} />
+          <Grid>
+            <Field label="L_cx (ft, blank = longest span)">
+              <NumberInput value={c.Lcx} allowEmpty min={0.5} onChange={(v) => upd({ combined: { ...c, Lcx: v } })} />
+            </Field>
+            <Field label="L_cy (ft, blank = longest span)">
+              <NumberInput value={c.Lcy} allowEmpty min={0.5} onChange={(v) => upd({ combined: { ...c, Lcy: v } })} />
+            </Field>
+          </Grid>
+        </>
+      ) : null}
+    </Section>
   );
 }
 

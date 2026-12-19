@@ -119,6 +119,28 @@ export interface SteelBeamInput {
   deflection: DeflectionInput;
   selfWeight: boolean;
   bearing: SteelBearing[];
+  /** collector / wall-top beam: axial load (lb, + compression) and weak-axis line load (plf) */
+  combined?: SteelBeamCombined;
+}
+
+export interface SteelBeamCombined {
+  P: LoadVector;
+  wy: LoadVector;
+  /** compression lengths, ft (default: longest span) */
+  Lcx?: number;
+  Lcy?: number;
+  /** where the axial load comes from, printed */
+  source?: string;
+}
+
+export interface SteelBeamCombinedRow {
+  combo: Combination;
+  Pr: number;
+  Mx: number;
+  My: number;
+  B1x: number;
+  B1y: number;
+  inter: InteractionResult;
 }
 
 export interface SteelSegment {
@@ -183,6 +205,14 @@ export interface SteelBeamResult extends MemberResultBase {
   totalLength: number;
   supports: number[];
   diagram: { x: number[]; M: number[]; V: number[] };
+  combinedResult?: {
+    comp: CompressionResult;
+    Pc: number;
+    fy: FlexureResult;
+    Mcy: number;
+    Ly: number;
+    rows: SteelBeamCombinedRow[];
+  };
 }
 
 function envelope(analysis: ReturnType<typeof analyseBeam>, c: Combination, field: "M" | "VL" | "VR", sign: 1 | -1) {
@@ -253,6 +283,9 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
   const EI = E * 1000 * shape.Ix;
   const analysis = analyseBeam(g, EI, loads);
   const present = presentOf(loads);
+  if (b.combined)
+    for (const t of LOAD_TYPES)
+      if (Math.abs(b.combined.P[t]) > 1e-9 || Math.abs(b.combined.wy[t]) > 1e-9) present[t] = true;
   const combos = steelCombos(ctx, b.method, present);
   const asd = relevantCombinations(
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
@@ -338,6 +371,71 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     CD: 1,
     unit: "kip",
   });
+
+  // collector / weak-axis bending: E3 with the beam's own lengths, B1 (App. 8, C_m = 1.0), H1-1
+  let combinedResult: SteelBeamResult["combinedResult"];
+  const cb = b.combined;
+  if (cb) {
+    const Ly = Math.max(...b.spans);
+    const Lcx = (cb.Lcx ?? Ly) * 12;
+    const Lcy = (cb.Lcy ?? Ly) * 12;
+    const comp = compression(shape, Fy, E, Lcx, Lcy);
+    const Pc = available(comp.Pn, PHI.compression, b.method);
+    const fyR = flexureMinor(shape, Fy, E);
+    const Mcy = available(fyR.Mn, PHI.flexure, b.method) / 12;
+    const crow: SteelBeamCombinedRow[] = rows.map((r) => {
+      const Pr = combine(cb.P, r.combo) / 1000;
+      const My = (Math.abs(combine(cb.wy, r.combo)) * Ly * Ly) / 8 / 1000;
+      const ax = amplifierB1(Math.max(Pr, 0), shape.Ix, Lcx, E, b.method, 1.0);
+      const ay = amplifierB1(Math.max(Pr, 0), shape.Iy, Lcy, E, b.method, 1.0);
+      const Mx = r.gov.Mmax;
+      return {
+        combo: r.combo,
+        Pr,
+        Mx,
+        My,
+        B1x: ax.B1,
+        B1y: ay.B1,
+        inter: interactionH1(Math.max(Pr, 0), Pc, ax.B1 * Mx, r.gov.Mc, ay.B1 * My, Mcy),
+      };
+    });
+    combinedResult = { comp, Pc, fy: fyR, Mcy, Ly, rows: crow };
+    const ga = crow.reduce((a, r) => (r.Pr > a.Pr ? r : a));
+    if (ga.Pr > 0)
+      checks.push({
+        name: "Axial compression (AISC Ch. E)",
+        demand: ga.Pr,
+        capacity: Pc,
+        ratio: ga.Pr / Pc,
+        pass: ga.Pr <= Pc,
+        combo: ga.combo.label,
+        CD: 1,
+        unit: "kip",
+      });
+    const gi = crow.reduce((a, r) => (r.inter.ratio > a.inter.ratio ? r : a));
+    checks.push({
+      name: `Combined axial and flexure (AISC ${gi.inter.eq})`,
+      demand: gi.inter.ratio,
+      capacity: 1,
+      ratio: gi.inter.ratio,
+      pass: gi.inter.ratio <= 1,
+      combo: gi.combo.label,
+      CD: 1,
+      unit: "",
+    });
+    const SR = Math.max(comp.SRx, comp.SRy);
+    checks.push({
+      name: "Slenderness L_c/r ≤ 200 (AISC E2 user note)",
+      category: "detailing",
+      demand: SR,
+      capacity: 200,
+      ratio: SR / 200,
+      pass: SR <= 200,
+      combo: "—",
+      CD: 1,
+      unit: "",
+    });
+  }
 
   // bearings
   const bearingChecks: SteelBearingCheck[] = sup.map((xsup, i) => {
@@ -563,6 +661,15 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
       b.Lb === 0,
     ),
   ];
+  if (cb)
+    assumptions.push(
+      fromDefault(
+        "Combined loading",
+        `Axial load${cb.source ? ` from ${cb.source}` : ""} taken as compression; weak-axis moment M_y = w_y L² / 8 over the longest span L = ${fmt(combinedResult!.Ly, 2)} ft; L_cx = ${fmt(cb.Lcx ?? combinedResult!.Ly, 2)} ft, L_cy = ${fmt(cb.Lcy ?? combinedResult!.Ly, 2)} ft; B1 per App. 8 with C_m = 1.0 (transverse loading)`,
+        "AISC 360 Ch. H, App. 8",
+        cb.Lcy === undefined,
+      ),
+    );
   const Mdiag = envelope(analysis, gm.combo, "M", 1).map((v, i) => {
     const n = envelope(analysis, gm.combo, "M", -1)[i];
     return Math.abs(n) > Math.abs(v) ? n / 1000 : v / 1000;
@@ -601,6 +708,7 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     totalLength: total,
     supports: sup,
     diagram: { x: analysis.x, M: Mdiag, V: Vdiag },
+    combinedResult,
   };
 }
 

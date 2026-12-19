@@ -565,6 +565,12 @@ export const steelBeamSpecSchema = z.object({
       }),
     )
     .min(1),
+  /** collector / wall-top beam: axial load (lb, + compression), weak-axis line load (plf), compression lengths (ft) */
+  combined: z
+    .object({ P: loadVectorSchema, wy: loadVectorSchema, Lcx: pos.optional(), Lcy: pos.optional() })
+    .optional(),
+  /** axial load from a diaphragm collector line: W = F_W, E = Ω0 F_E where required */
+  collector: z.object({ diaphragmId: z.string(), line: z.string() }).optional(),
 });
 
 export const steelColumnSpecSchema = z.object({
