@@ -1525,6 +1525,74 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
           />
         </>
       ) : null}
+      {r.joints?.length ? (
+        <>
+          <SectionHead title={`Web-to-chord joints — ${m.cycle.aisc360} Ch. K, Table K3.2 (rectangular HSS)`} />
+          <TR
+            desc="Basis"
+            expr={
+              <>
+                Branches fully welded, centerlines on the chord centerline (e = 0), M<sub>ro</sub> = 0; Q<sub>f</sub>{" "}
+                from P<sub>ro</sub> on the lower-compression side. <B>VERIFY</B>: Table K3.2 equations entered from AISC
+                360-16 without the Specification text — check against {m.cycle.aisc360} Ch. K before issue.
+              </>
+            }
+            pass={false}
+          />
+          <DataTable
+            caption="Joint checks, governing combination"
+            head={[
+              "Joint",
+              "Type",
+              "Chord",
+              "Branches",
+              "Governing limit state",
+              "Demand (k)",
+              "Available (k)",
+              "D/C",
+              "Combination",
+            ].map((h) => rich(h))}
+            align={["left", "left", "left", "left", "left", "right", "right", "right", "left"]}
+            small
+            rows={r.joints.map((j) => [
+              j.node,
+              j.type,
+              j.chord,
+              j.branches,
+              j.error ?? (j.limits.length ? `outside Table K3.2A: ${j.limits.join("; ")}` : rich(j.ls[0].label)),
+              j.ls[0] ? f2(j.ls[0].demand) : "—",
+              j.ls[0] && Number.isFinite(j.ratio) ? f2(j.ls[0].design) : "—",
+              Number.isFinite(j.ratio) ? f3(j.ratio) : "NG",
+              j.combo,
+            ])}
+          />
+          {(() => {
+            const j = worst(
+              r.joints.filter((q) => Number.isFinite(q.ratio)),
+              (q) => q.ratio,
+            );
+            return j
+              ? j.ls.map((x) => (
+                  <TR
+                    key={`${j.node}${x.key}${x.label}`}
+                    desc={`${j.node} ${x.label}`}
+                    expr={
+                      <>
+                        {x.lines.map((t, i) => (
+                          <span key={i}>
+                            {rich(t)}
+                            {i < x.lines.length - 1 ? "; " : ""}
+                          </span>
+                        ))}
+                      </>
+                    }
+                    pass={x.ratio <= 1}
+                  />
+                ))
+              : null;
+          })()}
+        </>
+      ) : null}
       <SectionHead title="Deflection — service loads, direct stiffness" />
       <TR
         desc={`Joint ${r.defl.node}`}

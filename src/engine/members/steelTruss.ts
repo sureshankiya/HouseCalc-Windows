@@ -43,6 +43,16 @@ import {
   type LoadLine,
 } from "./common";
 import { steelCombos } from "./steel";
+import {
+  K_VERIFY,
+  rectKGap,
+  toeGaps,
+  rectLimits,
+  rectTY,
+  type JointBranch,
+  type JointMember,
+} from "../design/hssJoints";
+import type { LimitState } from "../design/connections";
 import type { MemberReaction, MemberResultBase } from "./types";
 
 export type SteelTrussPattern =
@@ -196,6 +206,21 @@ export interface SteelTrussRow {
   net: { net: number; U: number; text: string };
 }
 
+/** Chapter K check of one chord joint, governing combination */
+export interface SteelTrussJoint {
+  node: string;
+  type: string;
+  chord: string;
+  branches: string;
+  combo: string;
+  ratio: number;
+  /** limit states of the governing combination; governing first */
+  ls: LimitState[];
+  /** Table K3.2A limits not met */
+  limits: string[];
+  error?: string;
+}
+
 export interface SteelTrussResult extends MemberResultBase {
   kind: "steelTruss";
   input: SteelTrussInput;
@@ -222,6 +247,8 @@ export interface SteelTrussResult extends MemberResultBase {
   defl: { node: string; live: number; dead: number; total: number; liveLim: number; totalLim: number };
   /** horizontal reaction at the pinned bearing, governing combination, lb */
   Rx: number;
+  /** web-to-chord joints, AISC Ch. K (rectangular HSS only) */
+  joints?: SteelTrussJoint[];
 }
 
 const NODE = (i: number) => `N${i + 1}`;
@@ -758,6 +785,122 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
   }
   const D = { ...defl, liveLim: (span * 12) / lim.live, totalLim: (span * 12) / lim.total };
 
+  // ---------------- web-to-chord joints (AISC Ch. K, rectangular HSS)
+  const jm = (k: number): JointMember => {
+    const mt = matOf(k);
+    return { s: mt.shape, Fy: mt.Fy, Fu: mt.Fu, grade: t.sections[groups[k]]!.grade };
+  };
+  const isChord = (k: number) => groups[k] === "TC" || groups[k] === "BC";
+  const allRect = g.members.every((_, k) => matOf(k).shape.family === "HSS");
+  let joints: SteelTrussJoint[] | undefined;
+  if (allRect) {
+    joints = [];
+    for (const n of g.nodes) {
+      if (n.id === g.supportLeft || n.id === g.supportRight) continue; // heel: chord-to-chord, Ch. J detail
+      const at = g.members.map((mm, k) => ({ mm, k })).filter(({ mm }) => mm.a === n.id || mm.b === n.id);
+      const chords = at.filter(({ k }) => isChord(k));
+      const webs = at.filter(({ k }) => !isChord(k));
+      if (!webs.length || !chords.length) continue;
+      const far = (mm: TrussGeometry["members"][number]) => g.nodes[mm.a === n.id ? mm.b : mm.a];
+      const unit = (q: { x: number; y: number }) => {
+        const [dx, dy] = [q.x - n.x, q.y - n.y];
+        const L = Math.hypot(dx, dy);
+        return [dx / L, dy / L];
+      };
+      const [c1, c2] = chords.map(({ mm }) => unit(far(mm)));
+      // chord line through the joint: mean of the two chord directions (one chord member: its own)
+      const cx = c2 ? c1[0] - c2[0] : c1[0];
+      const cy = c2 ? c1[1] - c2[1] : c1[1];
+      const cl = Math.hypot(cx, cy);
+      const geo = webs.map(({ mm, k }) => {
+        const [ux, uy] = unit(far(mm));
+        const dot = (ux * cx + uy * cy) / cl;
+        return {
+          k,
+          theta: (Math.acos(Math.min(1, Math.abs(dot))) * 180) / Math.PI,
+          lean: Math.abs(dot) < 1e-6 ? 0 : Math.sign(dot),
+        };
+      });
+      const ck = chords.reduce((a, b) => (matOf(b.k).shape.A > matOf(a.k).shape.A ? b : a)).k;
+      const ch = jm(ck);
+      const label = `${n.name}`;
+      // toe gaps of all webs at the joint (geometry, whatever their force)
+      const gaps = toeGaps(
+        ch.s.d,
+        geo.map((w) => ({ m: jm(w.k), theta: w.theta, P: 0, lean: w.lean })),
+      );
+      const tight = gaps
+        .filter((x) => x.g < x.a.m.s.tw + x.b.m.s.tw)
+        .map(
+          (x) =>
+            `branch toes ${x.g < 0 ? "overlap" : "too close"}: g = ${fmt(x.g, 3)} in < t_b1 + t_b2 = ${fmt(x.a.m.s.tw + x.b.m.s.tw, 3)} in at e = 0 (overlapped joints not covered — offset the work points or detail a gusset)`,
+        );
+      let best: SteelTrussJoint | undefined;
+      try {
+        for (const cs of allCases) {
+          const F = (k: number) => valueOf((x) => x.forces[k], cs) / 1000;
+          // P_ro: chord force on the side of the joint with the lower compression
+          const Pro = Math.max(...chords.map(({ k }) => F(k)));
+          const brs = geo.map((w) => ({ m: jm(w.k), theta: w.theta, P: F(w.k), lean: w.lean }));
+          const live = brs.filter((b) => Math.abs(b.P) > 1e-3);
+          if (!live.length) continue;
+          let type =
+            geo.length === 1 ? (Math.abs(live[0].theta - 90) < 0.5 ? "T" : "Y") : `Y, each of ${geo.length} branches`;
+          let ls: LimitState[];
+          let limits: string[];
+          const v = live.map((b) => b.P * Math.sin((b.theta * Math.PI) / 180));
+          // K: two branches, opposite sense, leaning apart, normal components balanced within 20 %
+          const isK =
+            geo.length === 2 &&
+            live.length === 2 &&
+            v[0] * v[1] < 0 &&
+            live[0].lean * live[1].lean <= 0 &&
+            Math.abs(Math.abs(v[0]) - Math.abs(v[1])) <= 0.2 * Math.max(Math.abs(v[0]), Math.abs(v[1]));
+          if (isK) {
+            const gap = gaps[0].g;
+            type = `K, gapped (g = ${fmt(gap, 2)} in)`;
+            ls = rectKGap(ch, [live[0], live[1]], gap, Pro, t.method, E);
+            limits = rectLimits(ch, live, E, gap);
+          } else {
+            ls = live.flatMap((b) =>
+              rectTY(ch, b, Pro, t.method, E).map((x) => ({ ...x, label: `${x.label}, ${b.m.s.name}` })),
+            );
+            limits = [...new Set([...rectLimits(ch, live, E), ...tight])];
+          }
+          ls.sort((a, b) => b.ratio - a.ratio);
+          const ratio = limits.length ? Infinity : ls[0].ratio;
+          if (!best || ratio > best.ratio || (ratio === best.ratio && ls[0].ratio > best.ls[0].ratio))
+            best = {
+              node: label,
+              type,
+              chord: ch.s.name,
+              branches: live.map((b) => `${b.m.s.name} θ = ${fmt(b.theta, 1)}°`).join(", "),
+              combo: cs.label,
+              ratio,
+              ls,
+              limits,
+            };
+        }
+      } catch (e) {
+        best = {
+          node: label,
+          type: "—",
+          chord: ch.s.name,
+          branches: "",
+          combo: "—",
+          ratio: Infinity,
+          ls: [],
+          limits: [],
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+      if (best) joints.push(best);
+    }
+  } else
+    flags.push(
+      "Web-to-chord joints not checked: AISC Ch. K is covered for rectangular HSS chords and webs only — design the joints separately",
+    );
+
   // ---------------- checks
   const checks: Check[] = [];
   const unit = "kip";
@@ -794,6 +937,20 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
         unit,
       });
     }
+  }
+  if (joints?.length) {
+    const j = joints.reduce((a, b) => (b.ratio > a.ratio ? b : a));
+    const why = j.error ?? (j.limits.length ? `outside Table K3.2A: ${j.limits.join("; ")}` : j.ls[0].label);
+    checks.push({
+      name: `HSS joint ${j.node} (${j.type}) — AISC Ch. K, ${why}`,
+      demand: j.ls[0]?.demand ?? 0,
+      capacity: Number.isFinite(j.ratio) ? j.ls[0].design : 0,
+      ratio: j.ratio,
+      pass: j.ratio <= 1,
+      combo: j.combo,
+      CD: 1,
+      unit,
+    });
   }
   if (tail)
     checks.push({
@@ -880,8 +1037,17 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       `Reactions by type carry W as the uplift case; downward wind reaction ${reactions.map((r, i) => `${r.name} ${fmt(i ? sol.Wd.RyR : sol.Wd.RyL, 0)} lb`).join(", ")} — add at the supports where it governs`,
     );
   if (reactions.some((r) => r.minNet < -1)) flags.push("Net uplift at the bearings — anchor each truss to its support");
+  if (joints)
+    assumptions.push(
+      fromDefault(
+        "HSS joints (Ch. K)",
+        `Web-to-chord joints by Table K3.2 with limits of Table K3.2A: branches fully welded, centerlines meeting on the chord centerline (e = 0), M_ro = 0; K when two branches of opposite sense balance within 20 %, otherwise each branch as a T/Y-connection — ${K_VERIFY}`,
+        "AISC 360 Ch. K",
+        true,
+      ),
+    );
   flags.push(
-    "Joints, gusset plates, welds and bolts designed separately (AISC Ch. J / K) — connection eccentricity is not modelled",
+    `Heel joints, branch welds (K5), gusset plates and bolts designed separately (AISC Ch. J${joints ? "" : " / K"}) — connection eccentricity is not modelled`,
     "Permanent bracing of the chords and webs at the spacing on this sheet, shown on the framing plan",
   );
 
@@ -927,5 +1093,6 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
     tail,
     defl: D,
     Rx: Math.abs(Rx) < 0.5 ? 0 : Rx,
+    joints,
   };
 }

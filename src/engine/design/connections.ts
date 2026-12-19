@@ -59,7 +59,7 @@ const F = {
   comp: { phi: 0.9, omega: 1.67 },
 };
 
-function rec(
+export function rec(
   key: string,
   label: string,
   ref: string,

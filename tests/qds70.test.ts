@@ -730,3 +730,112 @@ describe("girt / storefront head (fix plan 4.6)", () => {
     });
   });
 });
+
+describe("HSS truss joints, AISC Ch. K Table K3.2 (fix plan 4.2)", () => {
+  const hss = (name: string) => ({ s: steelShape(name), Fy: 50, Fu: 62, grade: "A500C" });
+  const ch = hss("HSS6x6x1/4");
+  const br = hss("HSS3x3x3/16");
+  const t2 = 0.233 ** 2;
+
+  it("T-connection, β = 0.5: chord wall plastification against the hand value", async () => {
+    const { rectTY } = await import("@/engine/design/hssJoints");
+    const ls = rectTY(ch, { m: br, theta: 90, P: -5 }, 10, "ASD", 29000);
+    expect(ls.map((x) => x.key)).toEqual(["k-plast"]);
+    // β = 3/6, η = 3/6, chord in tension → Q_f = 1: P_n = F_y t² [2η/(1 − β) + 4/√(1 − β)]
+    const Pn = 50 * t2 * (2 + 4 / Math.sqrt(0.5));
+    expect(ls[0].nominal).toBeCloseTo(Pn, 6);
+    expect(ls[0].nominal).toBeCloseTo(20.78, 2);
+    expect(ls[0].design).toBeCloseTo(Pn / 1.5, 6);
+  });
+
+  it("gapped K at 45°/45°: toe gap, Q_f in chord compression, plastification, limits met", async () => {
+    const { rectKGap, rectLimits, toeGaps } = await import("@/engine/design/hssJoints");
+    const b1 = { m: br, theta: 45, P: 10, lean: 1 };
+    const b2 = { m: br, theta: 45, P: -10, lean: -1 };
+    const [{ g }] = toeGaps(6, [b1, b2]);
+    // (H/2)(cot θ1 + cot θ2) − 2 × H_b/(2 sin 45°) = 6 − 3√2
+    expect(g).toBeCloseTo(6 - 3 * Math.SQRT2, 6);
+    expect(rectLimits(ch, [b1, b2], 29000, g)).toEqual([]);
+    const ls = rectKGap(ch, [b1, b2], g, -200, "LRFD", 29000);
+    // β_eff = 12/24, γ = 6/0.466, U = 200/(50 × 5.24), Q_f = 1.3 − 0.4U/β_eff
+    const gamma = 6 / (2 * 0.233);
+    const Qf = 1.3 - (0.4 * (200 / (50 * 5.24))) / 0.5;
+    const Pn = (50 * t2 * 9.8 * 0.5 * Math.sqrt(gamma) * Qf) / Math.sin(Math.PI / 4);
+    expect(ls.map((x) => x.key)).toEqual(["k-plast-0", "k-plast-1"]); // square branches and chord
+    expect(ls[0].nominal).toBeCloseTo(Pn, 6);
+    expect(ls[0].design).toBeCloseTo(0.9 * Pn, 6);
+  });
+
+  it("truss: vertical + two diagonals at e = 0 overlap on the HSS6 chord and are reported NG", async () => {
+    const { designSteelTruss } = await import("@/engine/members/steelTruss");
+    const { contextOf, exampleProject } = await import("@/engine/project");
+    const ctx = { ...contextOf(exampleProject()), SDS: 1 };
+    const sec = (shape: string) => ({ shape, grade: "A500C" });
+    const r = designSteelTruss(ctx, {
+      id: "s",
+      mark: "STR-1",
+      description: "",
+      pattern: "pitched-parallel",
+      span: 40,
+      rise: 0,
+      chordDepth: 4,
+      overhang: 0,
+      panels: 8,
+      spacing: 6,
+      method: "ASD",
+      sections: {
+        TC: sec("HSS6x6x1/4"),
+        BC: sec("HSS6x6x1/4"),
+        EV: sec("HSS4x4x1/4"),
+        V: sec("HSS3x3x3/16"),
+        D: sec("HSS3x3x3/16"),
+      },
+      topBracing: 0,
+      bottomBracing: 0,
+      roofDead: { psf: 20, basis: "horizontal" },
+      ceilingDead: { psf: 0 },
+      roofLive: true,
+      snow: false,
+      windDown: 0,
+      windUplift: 0,
+      selfWeight: false,
+      netArea: 1,
+      U: 1,
+      deflection: { preset: "custom", live: 240, total: 180 },
+    });
+    const j3 = r.joints!.find((j) => j.node === "N3")!;
+    // g = 3 sin(128.66°)/sin(38.66°) − 1.5 − 3/(2 sin 38.66°) = −0.151 in
+    expect(j3.limits[0]).toContain("overlap: g = -0.151");
+    expect(j3.ratio).toBe(Infinity);
+    const T = r.joints!.find((j) => j.type === "T" && j.chord === "HSS6x6x1/4" && j.branches.startsWith("HSS3x3"))!;
+    expect(T.ls[0].label).toContain("plastification");
+    expect(T.ls[0].nominal).toBeCloseTo(50 * t2 * (2 + 4 / Math.sqrt(0.5)), 6);
+    const k = r.checks.find((c) => c.name.startsWith("HSS joint"))!;
+    expect(k.pass).toBe(false);
+    expect(r.assumptions.find((a) => a.item === "HSS joints (Ch. K)")!.verify).toBe(true);
+  });
+
+  it("the joint table prints on the truss sheet", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ReportPackage } = await import("@/components/report/ReportPackage");
+    const { buildPackage } = await import("@/components/report/package");
+    const { exampleProject } = await import("@/engine/project/example");
+    const { designProject } = await import("@/engine/project/design");
+    const { newMemberSpec } = await import("@/engine/project/templates");
+    const p = exampleProject();
+    const s = p.structures[0];
+    const str = newMemberSpec(p, "steelTruss", s.id, s.levels[s.levels.length - 1].id);
+    p.members.push(str);
+    const d = designProject(p);
+    const r = d.outcomes.get(str.id)!.result!;
+    if (r.kind !== "steelTruss") throw new Error("kind");
+    const html = renderToStaticMarkup(
+      createElement(ReportPackage, { project: p, design: d, entries: buildPackage(p, d) }),
+    );
+    if (r.joints) {
+      expect(html).toContain("Web-to-chord joints");
+      expect(html).toContain("Table K3.2");
+    } else expect(r.flags.some((f) => f.startsWith("Web-to-chord joints not checked"))).toBe(true);
+  });
+});
