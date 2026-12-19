@@ -490,7 +490,6 @@ describe("steel beam collector from a diaphragm line (fix plan 4.1)", () => {
     const sb = p.members.find((m) => m.id === "m-sb1")!;
     if (sb.kind !== "steelBeam") throw new Error("SB-1");
     sb.collector = { diaphragmId: "m-rd1", line: col.line };
-    sb.shape = "W8x18"; // W8x10 has a slender web in compression (E7 not covered)
     const o = designProject(p).outcomes.get("m-sb1")!;
     expect(o.error).toBeUndefined();
     expect(o.dependsOn).toContain("m-rd1");
@@ -672,6 +671,29 @@ describe("girt / storefront head (fix plan 4.6)", () => {
     expect(g.limit).toBeCloseTo(Math.min((L * 12) / 175, 0.75), 6);
     expect(r.loadLines.some((l) => l.type === "W" && /zone 5/.test(l.label))).toBe(true);
     expect(r.checks.some((c) => c.name.includes("IBC 2403.3"))).toBe(true);
+  });
+
+  describe("E7 slender W elements in compression", () => {
+    it("W8x10 A992, L_c = 2 ft: slender web, A_e by E7-3 / E7-5 with Table E7.1 case (a)", async () => {
+      const { compression } = await import("@/engine/design/steel");
+      const w = steelShape("W8x10");
+      const c = compression(w, 50, 29000, 24, 24);
+      // hand: L_c/r_y = 24/0.841, F_e = π²E/(L/r)², F_cr = 0.658^(F_y/F_e) F_y
+      const Fe = (Math.PI ** 2 * 29000) / (24 / 0.841) ** 2;
+      const Fcr = 0.658 ** (50 / Fe) * 50;
+      const h = 7.89 - 2 * 0.505; // d − 2k_des
+      const lam = h / 0.17;
+      const lr = 1.49 * Math.sqrt(29000 / 50);
+      expect(lam).toBeGreaterThan(lr * Math.sqrt(50 / Fcr)); // web slender at this F_cr
+      const r = Math.sqrt((((1.31 * lr) / lam) ** 2 * 50) / Fcr);
+      const Ae = 2.96 - (h - h * (1 - 0.18 * r) * r) * 0.17;
+      expect(c.slender).toBe(true);
+      expect(c.Ae).toBeCloseTo(Ae, 6);
+      expect(c.Ae).toBeCloseTo(2.889, 3);
+      expect(c.Pn).toBeCloseTo(Fcr * Ae, 6);
+      // long column: λ ≤ λ_r √(F_y/F_cr), b_e = b — no reduction
+      expect(compression(w, 50, 29000, 120, 120).Ae).toBe(2.96);
+    });
   });
 
   describe("AISC Shapes Database v16 table (fix plan 4.5)", () => {
