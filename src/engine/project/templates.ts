@@ -33,6 +33,7 @@ import type {
   ConnectionSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
+  PurlinSpec,
   HoldownFootingSpec,
   TieInSpec,
   WoodTrussSpec,
@@ -74,6 +75,7 @@ export type NewMemberKind =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
@@ -115,6 +117,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   retainingWall: "Cantilever retaining wall (RW)",
   guardPost: "Deck guard post (GP)",
   cfsWall: "Cold-formed steel stud wall (CS)",
+  purlin: "Cold-formed steel Z / C purlin (PU)",
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
@@ -692,6 +695,31 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         },
         K: 1,
       } satisfies CfsWallSpec;
+    case "purlin":
+      return {
+        kind: "purlin",
+        ...base,
+        shape: "Z",
+        D: 8,
+        B: 2.5,
+        d: 0.91,
+        theta: 50,
+        t: 0.075,
+        R: 0.25,
+        Fy: 55000,
+        spans: [20],
+        spacing: 5,
+        sagRods: 1,
+        roof: "throughFastened",
+        deadPsf: 3,
+        roofLive: 20,
+        snow: 0,
+        Wup: 0,
+        Wdown: 0,
+        deflWindFactor: 0.42,
+        deflLimit: 180,
+        Cb: 1,
+      } satisfies PurlinSpec;
     case "sillAnchor":
       return {
         kind: "sillAnchor",

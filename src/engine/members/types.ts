@@ -33,6 +33,7 @@ export type MemberKind =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"

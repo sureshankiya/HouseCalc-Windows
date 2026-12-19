@@ -46,6 +46,7 @@ const NON_WOOD = new Set([
   "steelTruss",
   "beamBearing",
   "cfsWall",
+  "purlin",
   "footing",
   "holdownFooting",
   "retainingWall",
@@ -61,7 +62,7 @@ export function materialsUsed(p: Project) {
   return {
     wood: p.members.some((x) => !NON_WOOD.has(x.kind)),
     steel: has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing"),
-    cfs: has("cfsWall"),
+    cfs: has("cfsWall", "purlin"),
     concrete: has(
       "footing",
       "holdownFooting",

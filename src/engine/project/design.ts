@@ -57,6 +57,7 @@ import { designAngleBrace, type AngleBraceResult } from "../members/angleBrace";
 import { designConnection, type ConnectionResult } from "../members/connection";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
+import { designPurlin, type PurlinResult } from "../members/purlin";
 import {
   designBasePlateMember,
   designSteelBeam,
@@ -97,6 +98,7 @@ export type AnyResult =
   | RetainingWallResult
   | GuardPostResult
   | CfsWallResult
+  | PurlinResult
   | ShearPanelResult
   | SillAnchorResult
   | LintelResult
@@ -550,6 +552,8 @@ function designOne(
       return designGuardPost(ctx, m);
     case "cfsWall":
       return designCfsWall(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "purlin":
+      return designPurlin(ctx, m);
     case "tieIn":
       return designTieIn(ctx, {
         ...m,

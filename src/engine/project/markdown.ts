@@ -460,6 +460,7 @@ const REPETITIVE = new Set([
   "woodTruss",
   "steelTruss",
   "cfsWall",
+  "purlin",
   "masonryWall",
   "ledger",
 ]);

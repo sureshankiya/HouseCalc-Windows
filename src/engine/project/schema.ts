@@ -1108,6 +1108,46 @@ export const cfsWallSpecSchema = z.object({
   cantilever: z.object({ length: pos, W: nonneg, deflLimit: pos.default(180) }).optional(),
 });
 
+export const purlinSpecSchema = z.object({
+  kind: z.literal("purlin"),
+  ...common,
+  shape: z.enum(["Z", "C"]),
+  D: pos,
+  B: pos,
+  d: pos,
+  theta: pos.default(90),
+  t: pos,
+  R: nonneg,
+  Fy: pos,
+  spans: z.array(pos).min(1),
+  spacing: pos,
+  sagRods: z.number().int().min(0).max(6).default(0),
+  roof: z.enum(["throughFastened", "standingSeam"]),
+  /** nested (lapped) length each side of every interior support, ft */
+  lap: nonneg.optional(),
+  deadPsf: nonneg,
+  roofLive: nonneg.default(0),
+  snow: nonneg.default(0),
+  Wup: nonneg.default(0),
+  Wdown: nonneg.default(0),
+  /** roof C&C zone: wind from the site (ASCE 7 Ch. 30) instead of the entered psf */
+  windZone: z.enum(["1'", "1", "2", "3"]).optional(),
+  deflWindFactor: pos.default(0.42),
+  deflLimit: pos.default(180),
+  Cb: pos.default(1),
+  /** manufacturer table values (override the computed AISI S100 strengths) */
+  table: z
+    .object({
+      Ma: pos.optional(),
+      Mad: pos.optional(),
+      Va: pos.optional(),
+      Ix: pos.optional(),
+      source: z.string(),
+      verified: z.boolean(),
+    })
+    .optional(),
+});
+
 export const woodTrussSpecSchema = z.object({
   kind: z.literal("woodTruss"),
   ...common,
@@ -1233,6 +1273,7 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   retainingWallSpecSchema,
   guardPostSpecSchema,
   cfsWallSpecSchema,
+  purlinSpecSchema,
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
@@ -1554,6 +1595,7 @@ export type LintelSpec = z.infer<typeof lintelSpecSchema>;
 export type BeamBearingSpec = z.infer<typeof beamBearingSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
+export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;

@@ -43,6 +43,7 @@ import {
   type BeamBearingSpec,
   type CrawlSpaceSpec,
   type CfsWallSpec,
+  type PurlinSpec,
   type AngleBraceSpec,
   type ConnectionSpec,
 } from "@/engine/project";
@@ -1054,6 +1055,9 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "cfsWall":
       body = <CfsWallEditor p={p} m={m} upd={upd as Upd<CfsWallSpec>} />;
+      break;
+    case "purlin":
+      body = <PurlinEditor p={p} m={m} upd={upd as Upd<PurlinSpec>} />;
       break;
     case "sillAnchor":
       body = <SillAnchorEditor p={p} m={m} upd={upd as Upd<SillAnchorSpec>} />;
@@ -5934,6 +5938,161 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
           onChange={(v) => upd({ table: { ...t, verified: v } })}
           label="Values checked against the current table"
         />
+      </Section>
+    </>
+  );
+}
+
+function PurlinEditor({ p, m, upd }: { p: Project; m: PurlinSpec; upd: Upd<PurlinSpec> }) {
+  const num = (v: number | undefined, d: number) => v ?? d;
+  const t = m.table;
+  const setT = (x: Partial<NonNullable<PurlinSpec["table"]>>) =>
+    upd({ table: { source: "manufacturer table", verified: false, ...t, ...x } });
+  return (
+    <>
+      <Section title="Cold-formed steel purlin">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Shape">
+            <Select
+              value={m.shape}
+              options={[
+                { value: "Z", label: "Lipped Z" },
+                { value: "C", label: "Lipped C" },
+              ]}
+              onChange={(v) => upd({ shape: v as "Z" | "C", theta: v === "Z" ? 50 : 90 })}
+            />
+          </Field>
+          <Field label="F_y (psi)">
+            <Select
+              value={String(m.Fy)}
+              options={["50000", "55000", "57000"]}
+              onChange={(v) => upd({ Fy: Number(v) })}
+            />
+          </Field>
+          <Field label="Depth D (in)">
+            <NumberInput value={m.D} min={2} onChange={(v) => upd({ D: num(v, 8) })} />
+          </Field>
+          <Field label="Flange B (in)">
+            <NumberInput value={m.B} min={1} onChange={(v) => upd({ B: num(v, 2.5) })} />
+          </Field>
+          <Field label="Lip d (in)">
+            <NumberInput value={m.d} min={0.1} onChange={(v) => upd({ d: num(v, 0.91) })} />
+          </Field>
+          <Field label="Lip angle (°)">
+            <NumberInput value={m.theta} min={30} max={90} onChange={(v) => upd({ theta: num(v, 90) })} />
+          </Field>
+          <Field label="Thickness t (in)">
+            <NumberInput value={m.t} min={0.03} onChange={(v) => upd({ t: num(v, 0.075) })} />
+          </Field>
+          <Field label="Inside radius R (in)">
+            <NumberInput value={m.R} min={0} onChange={(v) => upd({ R: num(v, 0.25) })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Layout and roof">
+        <SpansFields spans={m.spans} onChange={(x) => upd({ spans: x.spans ?? m.spans })} cantilevers={false} />
+        <Grid cols={4}>
+          <Field label="Spacing (ft)">
+            <NumberInput value={m.spacing} min={0.5} onChange={(v) => upd({ spacing: num(v, 5) })} />
+          </Field>
+          <Field label="Sag-rod lines per span">
+            <Select
+              value={String(m.sagRods)}
+              options={["0", "1", "2", "3"]}
+              onChange={(v) => upd({ sagRods: Number(v) })}
+            />
+          </Field>
+          <Field label="Roof">
+            <Select
+              value={m.roof}
+              options={[
+                { value: "throughFastened", label: "Through-fastened" },
+                { value: "standingSeam", label: "Standing seam" },
+              ]}
+              onChange={(v) => upd({ roof: v as PurlinSpec["roof"] })}
+            />
+          </Field>
+          {m.spans.length > 1 ? (
+            <Field label="Nested lap each side (ft)">
+              <NumberInput value={m.lap} allowEmpty min={0} onChange={(v) => upd({ lap: v })} />
+            </Field>
+          ) : null}
+        </Grid>
+      </Section>
+      <Section title="Loads (psf on the purlin; self weight added)">
+        <Grid cols={4}>
+          <Field label="Dead (psf)">
+            <NumberInput value={m.deadPsf} min={0} onChange={(v) => upd({ deadPsf: num(v, 3) })} />
+          </Field>
+          <Field label="Roof live (psf)">
+            <NumberInput value={m.roofLive} min={0} onChange={(v) => upd({ roofLive: num(v, 0) })} />
+          </Field>
+          <Field label="Snow (psf)">
+            <NumberInput value={m.snow} min={0} onChange={(v) => upd({ snow: num(v, 0) })} />
+          </Field>
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={m.windZone ?? "entered"}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "1'", label: "Zone 1'" },
+                { value: "1", label: "Zone 1" },
+                { value: "2", label: "Zone 2" },
+                { value: "3", label: "Zone 3" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (v as PurlinSpec["windZone"]) })}
+            />
+          </Field>
+          {m.windZone ? null : (
+            <>
+              <Field label="Wind uplift, C&C (psf)">
+                <NumberInput value={m.Wup} min={0} onChange={(v) => upd({ Wup: num(v, 0) })} />
+              </Field>
+              <Field label="Wind downward, C&C (psf)">
+                <NumberInput value={m.Wdown} min={0} onChange={(v) => upd({ Wdown: num(v, 0) })} />
+              </Field>
+            </>
+          )}
+          <Field label="Deflection limit L /">
+            <Select
+              value={String(m.deflLimit)}
+              options={["120", "150", "180", "240"]}
+              onChange={(v) => upd({ deflLimit: Number(v) })}
+            />
+          </Field>
+          <Field label="C_b">
+            <NumberInput value={m.Cb} min={1} max={2.3} onChange={(v) => upd({ Cb: num(v, 1) })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Manufacturer table (blank = AISI S100, computed)">
+        <Grid cols={4}>
+          <Field label="M_a fully braced (lb-in)">
+            <NumberInput value={t?.Ma} allowEmpty min={1} onChange={(v) => setT({ Ma: v })} />
+          </Field>
+          <Field label="M_ad distortional (lb-in)">
+            <NumberInput value={t?.Mad} allowEmpty min={1} onChange={(v) => setT({ Mad: v })} />
+          </Field>
+          <Field label="V_a (lb)">
+            <NumberInput value={t?.Va} allowEmpty min={1} onChange={(v) => setT({ Va: v })} />
+          </Field>
+          <Field label="I_x (in⁴)">
+            <NumberInput value={t?.Ix} allowEmpty min={0.01} onChange={(v) => setT({ Ix: v })} />
+          </Field>
+        </Grid>
+        {t ? (
+          <>
+            <Field label="Table source">
+              <TextInput value={t.source} onChange={(v) => setT({ source: v })} />
+            </Field>
+            <Check
+              checked={t.verified}
+              onChange={(v) => setT({ verified: v })}
+              label="Values checked against the current table"
+            />
+          </>
+        ) : null}
       </Section>
     </>
   );

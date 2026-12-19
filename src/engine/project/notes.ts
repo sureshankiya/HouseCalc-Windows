@@ -200,11 +200,21 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
     });
 
   const cfs = of("cfsWall");
-  if (cfs.length)
+  const pus = of("purlin");
+  if (cfs.length || pus.length)
     sections.push({
       title: "Cold-formed steel framing",
       notes: [
-        `Cold-formed steel studs and tracks: ASTM A1003, G60 coating minimum (G90 at exterior walls), sizes and yield strength as scheduled (${cfs.map((r) => r.mark).join(", ")}); member designations per SSMA / AISI S201.`,
+        ...(cfs.length
+          ? [
+              `Cold-formed steel studs and tracks: ASTM A1003, G60 coating minimum (G90 at exterior walls), sizes and yield strength as scheduled (${cfs.map((r) => r.mark).join(", ")}); member designations per SSMA / AISI S201.`,
+            ]
+          : []),
+        ...(pus.length
+          ? [
+              `Cold-formed steel purlins (${pus.map((r) => r.mark).join(", ")}): ASTM A1011 / A653 structural steel, yield strength, thickness and lap lengths as scheduled; sag rods and anti-roll clips per the details; roof panels fastened per the purlin design basis (through-fastened: No. 12 screws at 12 in. o.c. max., centred on the flange).`,
+            ]
+          : []),
         "Design and installation per AISI S100 and AISI S240; bridging, blocking, jamb and header framing at openings and track fastening per the manufacturer and the details.",
         "Screws: self-drilling, ASTM C1513, size and spacing as detailed; penetrate at least three exposed threads.",
       ],

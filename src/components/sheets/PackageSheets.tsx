@@ -94,6 +94,8 @@ export function spansText(r: AnyResult): string {
       return `${fmt(r.input.guardHeight, 0)} in. guard`;
     case "cfsWall":
       return `${fmtFtIn(r.input.height)} high`;
+    case "purlin":
+      return `${r.input.spans.map((s) => fmtFtIn(s)).join(" + ")} @ ${fmtFtIn(r.input.spacing)} o.c.`;
     case "sillAnchor":
       return `bolts @ ${fmt(r.input.bolt.spacing, 0)} in.`;
     case "lintel":
@@ -322,7 +324,9 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
         `${x!.shape.name}: ${x!.gradeLabel}`,
       ]);
     case "cfsWall":
-      return [["Cold-formed steel", `${r.input.designation}, F_y = ${r.input.Fy} ksi (AISI S100)`]];
+      return [["Cold-formed steel", `${r.input.designation}, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
+    case "purlin":
+      return [["Cold-formed steel", `${r.input.shape} purlin, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
     case "connector":
       return [["Connectors", `${r.item.manufacturer} connectors`]];
     case "transfer":

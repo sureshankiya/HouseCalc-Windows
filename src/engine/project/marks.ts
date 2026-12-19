@@ -37,6 +37,7 @@ export type MarkKey =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
   | "steelTruss"
   | "shearPanel"
   | "sillAnchor"
@@ -77,6 +78,7 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   retainingWall: "RW-{n}",
   guardPost: "GP-{n}",
   cfsWall: "CS-{n}",
+  purlin: "PU-{n}",
   steelTruss: "STR-{n}",
   shearPanel: "{L}SSW-{n}",
   sillAnchor: "SA-{n}",
