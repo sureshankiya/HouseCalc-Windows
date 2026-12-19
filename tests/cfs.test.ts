@@ -97,3 +97,96 @@ describe("effective width and strengths", () => {
     expect(r.assumptions.find((x) => x.item === "Section strength (AISI S100)")!.verify).toBe(true);
   });
 });
+
+describe("stud top connections (fix plan 5.5)", () => {
+  it("J4.3.1 screw shear: tilting for t₂/t₁ ≤ 1, interpolation between 1.0 and 2.5, bearing at ≥ 2.5", () => {
+    const a = C.screwShear(0.0566, 0.0566, 0.19, 65, 65);
+    expect(a.tilt).toBeCloseTo(1.6024, 3);
+    expect(a.b1).toBeCloseTo(1.8873, 3);
+    expect(a.Pns).toBeCloseTo(a.tilt, 9);
+    expect(a.Pa).toBeCloseTo(1.6024 / 3, 3);
+    expect(a.governs).toBe("tilting");
+    const b = C.screwShear(0.0346, 0.0566, 0.19, 65, 45);
+    expect(b.ratio).toBeCloseTo(1.636, 3);
+    expect(b.Pns).toBeCloseTo(1.1093 + ((1.1537 - 1.1093) * (0.0566 / 0.0346 - 1)) / 1.5, 3);
+    const c = C.screwShear(0.0346, 0.0866, 0.19, 65, 65);
+    expect(c.Pns).toBeCloseTo(Math.min(c.b1, c.b2), 9);
+    expect(C.screwShear(0.0566, 0.0566, 0.19, 65, 65, 1.2).Pa).toBeCloseTo(0.4, 9);
+  });
+
+  it("stud wall: top reaction against the deflection track, slip clip and screws", async () => {
+    const { exampleProject, contextOf } = await import("@/engine/project");
+    const { designCfsWall } = await import("@/engine/members/cfsWall");
+    const base = {
+      id: "c",
+      mark: "CS-1",
+      description: "",
+      designation: "600S162-54",
+      lip: 0.5,
+      Fy: 50000,
+      height: 12,
+      spacing: 16,
+      extra: [],
+      W: 30,
+      deflWindFactor: 0.42,
+      deflLimit: 360,
+      table: { Pa: 3000, source: "test", verified: true },
+      K: 1,
+    };
+    const ctx = contextOf(exampleProject());
+    const dt = designCfsWall(ctx, { ...base, top: { type: "deflectionTrack", trackPa: 100 } });
+    expect(dt.top!.R).toBeCloseTo(0.6 * 40 * 6, 6);
+    expect(dt.pass).toBe(false);
+    expect(dt.flags.some((f) => f.startsWith("Deflection track alone cannot carry R = 144 lb"))).toBe(true);
+    const none = designCfsWall(ctx, { ...base, top: { type: "deflectionTrack" } });
+    expect(none.flags.some((f) => f.startsWith("Deflection track: enter the track-leg allowable"))).toBe(true);
+    const sc = { n: 2, size: "No. 10", t1: 0.0566, Fu1: 65000, t2: 0.0566, Fu2: 65000, Pss: 1500 };
+    const clip = designCfsWall(ctx, {
+      ...base,
+      top: { type: "slipClip", clip: { model: "SC-1", Pa: 500 }, screws: sc },
+    });
+    const scr = clip.checks.find((c) => c.name.startsWith("Top: (2) No. 10 screws"))!;
+    expect(scr.capacity).toBeCloseTo((2 * 1500) / 3, 6); // P_ss = 1,500 lb < P_ns = 1,602 lb
+    expect(scr.name).toContain("screw shear P_ss");
+    expect(clip.checks.find((c) => c.name.startsWith("Top: slip clip SC-1"))!.ratio).toBeCloseTo(144 / 500, 6);
+    expect(clip.pass).toBe(true);
+  });
+});
+
+describe("stud top connection — sheet and markdown", () => {
+  it("renders the J4.3 rows and round-trips", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ReportPackage } = await import("@/components/report/ReportPackage");
+    const { buildPackage } = await import("@/components/report/package");
+    const { designProject } = await import("@/engine/project/design");
+    const { newMemberSpec } = await import("@/engine/project/templates");
+    const { applyMarkdown, projectToMarkdown } = await import("@/engine/project/markdown");
+    const { exampleProject, newProject } = await import("@/engine/project");
+    const p = exampleProject();
+    const s = p.structures[0];
+    const m = newMemberSpec(p, "cfsWall", s.id, s.levels[0].id);
+    if (m.kind !== "cfsWall") throw new Error("kind");
+    m.W = 30;
+    m.top = {
+      type: "slipClip",
+      clip: { model: "SC-1", Pa: 500 },
+      source: "test",
+      screws: { n: 2, size: "No. 10", t1: 0.0566, Fu1: 65000, t2: 0.0566, Fu2: 65000, Pss: 1500 },
+    };
+    p.members.push(m);
+    const design = designProject(p);
+    expect(design.outcomes.get(m.id)!.error).toBeUndefined();
+    const html = renderToStaticMarkup(
+      createElement(ReportPackage, { project: p, design, entries: buildPackage(p, design) }),
+    );
+    expect(html).toContain("Stud top connection — slip clip");
+    expect(html).toContain("Screws (J4.3.1)");
+    const r = applyMarkdown(newProject("blank"), projectToMarkdown(p), { mode: "new" });
+    expect(r.ok && r.report.errors).toEqual([]);
+    if (r.ok) {
+      const back = r.project.members.find((x) => x.id === m.id);
+      expect(JSON.parse(JSON.stringify(back))).toEqual(JSON.parse(JSON.stringify(m)));
+    }
+  });
+});

@@ -23,7 +23,7 @@ import { fmt } from "../core/fmt";
 import { LOAD_TYPES, loadVector, zeroLoads, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { governingCheck, type Check } from "../design/wood";
-import { CFS_VERIFY, cfsAllowable, ssmaGeometry } from "../design/cfs";
+import { CFS_VERIFY, SCREW_D, cfsAllowable, screwShear, ssmaGeometry } from "../design/cfs";
 import { ccPressure } from "../loads/wind";
 import { asce7Of, type DesignContext, type ExtraLoad, type LoadLine } from "./common";
 import type { MemberResultBase } from "./types";
@@ -76,6 +76,25 @@ export interface CfsWallInput {
     /** tip deflection limit L / n with L = 2 × cantilever (IBC Table 1604.3 note) */
     deflLimit: number;
   };
+  /** stud top connection, checked for the top reaction per stud */
+  top?: CfsTopConnection;
+}
+
+export interface CfsTopConnection {
+  type: "screwedTrack" | "deflectionTrack" | "slipClip";
+  /** deflection track: allowable stud reaction on the track legs, lb (manufacturer table / SFIA) */
+  trackPa?: number;
+  /** slip clip: model and allowable per clip, lb (manufacturer) */
+  clip?: { model: string; Pa: number };
+  source?: string;
+  /** screwed track / slip clip: screws per stud, t₁ = part under the head, t₂ = the other (in, psi) */
+  screws?: { n: number; size: string; t1: number; Fu1: number; t2: number; Fu2: number; Pss?: number };
+}
+
+export interface CfsTopResult {
+  R: number;
+  combo: string;
+  screw?: ReturnType<typeof screwShear> & { n: number; d: number };
 }
 
 export interface CfsSection {
@@ -122,6 +141,7 @@ export interface CfsWallResult extends MemberResultBase {
   Idefl: number;
   /** parapet tip deflection under the deflection wind factor, in */
   cantDefl?: { w: number; d: number; allow: number };
+  top?: CfsTopResult;
 }
 
 const E_STEEL = 29_500_000;
@@ -349,8 +369,83 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
       unit: "in",
     });
     const rt = rows.reduce((a, b) => ((b.Rtop ?? 0) > (a.Rtop ?? 0) ? b : a));
-    flags.push(
-      `Bypass clip at the top support: R = ${fmt(rt.Rtop ?? 0, 0)} lb per stud (${rt.combo.label}, ASD) — select the clip for this reaction`,
+    if (!w.top)
+      flags.push(
+        `Bypass clip at the top support: R = ${fmt(rt.Rtop ?? 0, 0)} lb per stud (${rt.combo.label}, ASD) — select the clip for this reaction`,
+      );
+  }
+  // top connection: R per stud = bypass reaction (parapet) or w H / 2
+  let topConn: CfsTopResult | undefined;
+  if (w.top) {
+    const tc = w.top;
+    const rt = rows.reduce((a, b) => ((b.Rtop ?? b.V) > (a.Rtop ?? a.V) ? b : a));
+    const R = rt.Rtop ?? rt.V;
+    topConn = { R, combo: rt.combo.label };
+    const what = { screwedTrack: "screwed track", deflectionTrack: "deflection track", slipClip: "slip clip" }[tc.type];
+    if (tc.type === "deflectionTrack") {
+      if (tc.trackPa)
+        ck({
+          name: "Top: deflection-track legs (table / SFIA)",
+          demand: R,
+          capacity: tc.trackPa,
+          ratio: R / tc.trackPa,
+          combo: rt.combo.label,
+          unit: "lb",
+        });
+      else
+        flags.push(
+          `Deflection track: enter the track-leg allowable for R = ${fmt(R, 0)} lb per stud (manufacturer table / SFIA method) — not checked`,
+        );
+      if (tc.trackPa && R > tc.trackPa)
+        flags.push(
+          `Deflection track alone cannot carry R = ${fmt(R, 0)} lb per stud (allowable ${fmt(tc.trackPa, 0)} lb): use a slip clip at each stud`,
+        );
+    }
+    if (tc.type === "slipClip") {
+      if (!tc.clip) throw new Error("Slip clip: enter the clip model and allowable");
+      ck({
+        name: `Top: slip clip ${tc.clip.model} (manufacturer)`,
+        demand: R,
+        capacity: tc.clip.Pa,
+        ratio: R / tc.clip.Pa,
+        combo: rt.combo.label,
+        unit: "lb",
+      });
+    }
+    if (tc.type !== "deflectionTrack") {
+      const sc = tc.screws;
+      if (!sc) throw new Error(`${what}: enter the screws`);
+      const d = SCREW_D[sc.size];
+      if (!d) throw new Error(`${sc.size}: screw size not in the list (${Object.keys(SCREW_D).join(", ")})`);
+      const v = screwShear(
+        sc.t1,
+        sc.t2,
+        d,
+        sc.Fu1 / 1000,
+        sc.Fu2 / 1000,
+        sc.Pss === undefined ? undefined : sc.Pss / 1000,
+      );
+      topConn.screw = { ...v, n: sc.n, d };
+      const cap = sc.n * v.Pa * 1000;
+      ck({
+        name: `Top: (${sc.n}) ${sc.size} screws, ${what} (AISI S100 J4.3, ${v.governs})`,
+        demand: R,
+        capacity: cap,
+        ratio: R / cap,
+        combo: rt.combo.label,
+        unit: "lb",
+      });
+      if (!v.inScope) flags.push(`${sc.size}: d = ${fmt(d, 3)} in outside J4 (0.08 ≤ d ≤ 0.25 in)`);
+      if (sc.Pss === undefined)
+        flags.push(`${sc.size} screws: enter the manufacturer's screw shear P_ss (J4.3.2) — not checked`);
+    }
+    assumptions.push(
+      fromDefault(
+        "Top connection",
+        `${what}${tc.source ? ` (${tc.source})` : ""}; R = ${fmt(R, 0)} lb per stud (${rt.combo.label}); screws edge distance ≥ 1.5d and spacing ≥ 3d (J4.1) assumed — ${CFS_VERIFY}`,
+        "AISI S100-16 J4.3; manufacturer",
+        true,
+      ),
     );
   }
   if (w.W)
@@ -438,5 +533,6 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     computed: comp,
     Idefl,
     cantDefl,
+    top: topConn,
   };
 }

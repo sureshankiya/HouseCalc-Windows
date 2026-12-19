@@ -1106,6 +1106,26 @@ export const cfsWallSpecSchema = z.object({
   K: pos.default(1),
   /** parapet: stud cantilevered above the top support */
   cantilever: z.object({ length: pos, W: nonneg, deflLimit: pos.default(180) }).optional(),
+  /** stud top connection (AISI S100 J4.3 screws; track / clip allowables from the manufacturer) */
+  top: z
+    .object({
+      type: z.enum(["screwedTrack", "deflectionTrack", "slipClip"]),
+      trackPa: pos.optional(),
+      clip: z.object({ model: z.string(), Pa: pos }).optional(),
+      source: z.string().optional(),
+      screws: z
+        .object({
+          n: z.number().int().min(1),
+          size: z.string(),
+          t1: pos,
+          Fu1: pos,
+          t2: pos,
+          Fu2: pos,
+          Pss: pos.optional(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export const purlinSpecSchema = z.object({

@@ -529,3 +529,35 @@ export function cfsAllowable(g: CfsGeometry, FyKsi: number, Lm = Infinity) {
     Sxe: loc.Se,
   };
 }
+
+/* ------------------------------ screws (J4.3) ------------------------------ */
+
+/** nominal screw diameters, in (No. 8, 10, 12, 14 / 1/4) */
+export const SCREW_D: Record<string, number> = { "No. 8": 0.164, "No. 10": 0.19, "No. 12": 0.216, "No. 14": 0.25 };
+
+/**
+ * AISI S100-16 J4.3.1 connection shear per screw, limited by tilting and bearing (kip, in, ksi):
+ * t₁ in contact with the screw head, t₂ not. t₂/t₁ ≤ 1.0: min(4.2√(t₂³d)F_u2, 2.7t₁dF_u1, 2.7t₂dF_u2);
+ * t₂/t₁ ≥ 2.5: min(2.7t₁dF_u1, 2.7t₂dF_u2); linear between. Ω = 3.0. Screw shear P_ss/3.0 (J4.3.2).
+ */
+export function screwShear(t1: number, t2: number, d: number, Fu1: number, Fu2: number, Pss?: number) {
+  const tilt = 4.2 * Math.sqrt(t2 ** 3 * d) * Fu2;
+  const b1 = 2.7 * t1 * d * Fu1;
+  const b2 = 2.7 * t2 * d * Fu2;
+  const lo = Math.min(tilt, b1, b2);
+  const hi = Math.min(b1, b2);
+  const r = t2 / t1;
+  const Pns = r <= 1 ? lo : r >= 2.5 ? hi : lo + ((hi - lo) * (r - 1)) / 1.5;
+  const Pa = Math.min(Pns, Pss ?? Infinity) / 3.0;
+  return {
+    tilt,
+    b1,
+    b2,
+    ratio: r,
+    Pns,
+    Pa,
+    governs:
+      Pss !== undefined && Pss < Pns ? "screw shear P_ss" : r < 2.5 && tilt === lo && lo < hi ? "tilting" : "bearing",
+    inScope: d >= 0.08 && d <= 0.25,
+  };
+}

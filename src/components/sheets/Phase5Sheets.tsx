@@ -829,6 +829,97 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
             );
           })()
         : null}
+      {w.top && r.top
+        ? (() => {
+            const tc = w.top;
+            const t = r.top;
+            const sc = t.screw;
+            const label = {
+              screwedTrack: "screwed to the track",
+              deflectionTrack: "deflection track",
+              slipClip: "slip clip",
+            }[tc.type];
+            return (
+              <>
+                <SectionHead title={`Stud top connection — ${label}`} />
+                <TR
+                  desc="Reaction"
+                  expr={
+                    <>
+                      R = {f0(t.R)} lb per stud ({t.combo})
+                      {w.cantilever ? " — bypass reaction with the parapet" : " = w H / 2"}
+                    </>
+                  }
+                />
+                {tc.type === "deflectionTrack" ? (
+                  <TR
+                    desc="Track legs"
+                    expr={
+                      tc.trackPa ? (
+                        <>
+                          R = {f0(t.R)} lb ≤ {f0(tc.trackPa)} lb ({tc.source ?? "manufacturer / SFIA"}); D/C ={" "}
+                          {f3(t.R / tc.trackPa)}
+                          {t.R > tc.trackPa ? " — track alone insufficient: slip clip required" : ""}
+                        </>
+                      ) : (
+                        <>Track-leg allowable not entered — not checked (manufacturer table / SFIA method)</>
+                      )
+                    }
+                    pass={tc.trackPa ? t.R <= tc.trackPa : false}
+                  />
+                ) : null}
+                {tc.type === "slipClip" && tc.clip ? (
+                  <TR
+                    desc="Clip"
+                    expr={
+                      <>
+                        {tc.clip.model}: R = {f0(t.R)} lb ≤ {f0(tc.clip.Pa)} lb ({tc.source ?? "manufacturer"}); D/C ={" "}
+                        {f3(t.R / tc.clip.Pa)}
+                      </>
+                    }
+                    pass={t.R <= tc.clip.Pa}
+                  />
+                ) : null}
+                {sc && tc.screws ? (
+                  <>
+                    <TR
+                      desc="Screws (J4.3.1)"
+                      expr={
+                        <>
+                          {tc.screws.size}, d = {f3(sc.d)} in; t₁ = {tc.screws.t1.toFixed(4)} in, t₂ ={" "}
+                          {tc.screws.t2.toFixed(4)} in, t₂/t₁ = {f2(sc.ratio)}; tilting 4.2√(t₂³d)F<sub>u2</sub> ={" "}
+                          {f3(sc.tilt)} k; bearing 2.7t₁dF<sub>u1</sub> = {f3(sc.b1)} k, 2.7t₂dF<sub>u2</sub> ={" "}
+                          {f3(sc.b2)} k
+                        </>
+                      }
+                    />
+                    <TR
+                      desc="Per screw"
+                      expr={
+                        <>
+                          P<sub>ns</sub> = {f3(sc.Pns)} k
+                          {sc.ratio > 1 && sc.ratio < 2.5 ? " (interpolated, 1.0 < t₂/t₁ < 2.5)" : ""}; P<sub>a</sub> =
+                          min(P
+                          <sub>ns</sub>, P<sub>ss</sub>)/3.0 = {f0(sc.Pa * 1000)} lb ({sc.governs})
+                        </>
+                      }
+                    />
+                    <TR
+                      desc="Group"
+                      expr={
+                        <>
+                          R = {f0(t.R)} lb ≤ {sc.n} × {f0(sc.Pa * 1000)} = {f0(sc.n * sc.Pa * 1000)} lb; D/C ={" "}
+                          {f3(t.R / (sc.n * sc.Pa * 1000))}
+                        </>
+                      }
+                      pass={t.R <= sc.n * sc.Pa * 1000}
+                    />
+                  </>
+                ) : null}
+              </>
+            );
+          })()
+        : null}
       {w.W ? (
         <TR
           desc="Deflection"

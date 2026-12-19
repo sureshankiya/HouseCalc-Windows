@@ -1,5 +1,6 @@
 /** Member editors — one form per member kind, plus the shared load, link and support sub-editors. */
 
+import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
 import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { ExtraLoad } from "@/engine/members/common";
@@ -5918,6 +5919,96 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
             </Field>
           </Grid>
         ) : null}
+      </Section>
+      <Section title="Stud top connection">
+        <Field label="Type">
+          <Select
+            value={m.top?.type ?? "none"}
+            options={[
+              { value: "none", label: "Not checked" },
+              { value: "screwedTrack", label: "Screwed to the track" },
+              { value: "deflectionTrack", label: "Deflection track (slip)" },
+              { value: "slipClip", label: "Slip clip at each stud" },
+            ]}
+            onChange={(v) => {
+              if (v === "none") return upd({ top: undefined });
+              const type = v as NonNullable<CfsWallSpec["top"]>["type"];
+              const st = SSMA_T[Number(m.designation.split("-")[1])] ?? 0.0566;
+              upd({
+                top: {
+                  ...m.top,
+                  type,
+                  clip: type === "slipClip" ? (m.top?.clip ?? { model: "Enter clip model", Pa: 500 }) : m.top?.clip,
+                  screws:
+                    type === "deflectionTrack"
+                      ? m.top?.screws
+                      : (m.top?.screws ?? { n: 2, size: "No. 10", t1: 0.0566, Fu1: 65000, t2: st, Fu2: 65000 }),
+                },
+              });
+            }}
+          />
+        </Field>
+        {m.top
+          ? (() => {
+              const tc = m.top;
+              const set = (x: Partial<NonNullable<CfsWallSpec["top"]>>) => upd({ top: { ...tc, ...x } });
+              const sc = tc.screws;
+              const setS = (x: Partial<NonNullable<typeof sc>>) => sc && set({ screws: { ...sc, ...x } });
+              return (
+                <>
+                  <Grid cols={4}>
+                    {tc.type === "deflectionTrack" ? (
+                      <Field label="Track-leg allowable per stud (lb)">
+                        <NumberInput value={tc.trackPa} allowEmpty min={1} onChange={(v) => set({ trackPa: v })} />
+                      </Field>
+                    ) : null}
+                    {tc.type === "slipClip" && tc.clip ? (
+                      <>
+                        <Field label="Clip model">
+                          <TextInput value={tc.clip.model} onChange={(v) => set({ clip: { ...tc.clip!, model: v } })} />
+                        </Field>
+                        <Field label="Clip allowable (lb)">
+                          <NumberInput
+                            value={tc.clip.Pa}
+                            min={1}
+                            onChange={(v) => set({ clip: { ...tc.clip!, Pa: num(v, 500) } })}
+                          />
+                        </Field>
+                      </>
+                    ) : null}
+                    <Field label="Source">
+                      <TextInput value={tc.source ?? ""} onChange={(v) => set({ source: v || undefined })} />
+                    </Field>
+                  </Grid>
+                  {sc ? (
+                    <Grid cols={4}>
+                      <Field label="Screws per stud">
+                        <NumberInput value={sc.n} min={1} onChange={(v) => setS({ n: Math.round(num(v, 2)) })} />
+                      </Field>
+                      <Field label="Screw size">
+                        <Select value={sc.size} options={Object.keys(SCREW_D)} onChange={(v) => setS({ size: v })} />
+                      </Field>
+                      <Field label="t₁ under head (in)">
+                        <NumberInput value={sc.t1} min={0.01} onChange={(v) => setS({ t1: num(v, 0.0566) })} />
+                      </Field>
+                      <Field label="F_u1 (psi)">
+                        <NumberInput value={sc.Fu1} min={1} onChange={(v) => setS({ Fu1: num(v, 65000) })} />
+                      </Field>
+                      <Field label="t₂ (in)">
+                        <NumberInput value={sc.t2} min={0.01} onChange={(v) => setS({ t2: num(v, 0.0566) })} />
+                      </Field>
+                      <Field label="F_u2 (psi)">
+                        <NumberInput value={sc.Fu2} min={1} onChange={(v) => setS({ Fu2: num(v, 65000) })} />
+                      </Field>
+                      <Field label="Screw shear P_ss (lb, manufacturer)">
+                        <NumberInput value={sc.Pss} allowEmpty min={1} onChange={(v) => setS({ Pss: v })} />
+                      </Field>
+                    </Grid>
+                  ) : null}
+                </>
+              );
+            })()
+          : null}
       </Section>
       <Section title="Allowable strengths from the stud load table (ASD)">
         <Grid cols={4}>
