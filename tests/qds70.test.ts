@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { designAnchorGroup, type AnchorGroupInput } from "@/engine/design/anchorGroup";
+import { HSS_NAMES, angleShape, steelShape } from "@/engine/data/steel";
 
 const bp1: AnchorGroupInput = {
   d: 0.75,
@@ -543,7 +544,9 @@ describe("QDS New 70 — angle brace and connections (fix plan 4.2, 4.3)", async
     expect(r.governing.name).toContain("Block shear, angle");
     expect(r.governing.ratio).toBeCloseTo(0.806, 3);
     const rup = r.limitStates.find((x) => x.key === "tr-angle net section")!;
-    expect(rup.lines[0]).toContain("U = max(1 − x̄/l = 1 − 0.842 / 3.00 = 0.719 (case 2))");
+    expect(rup.lines[0]).toContain("U = max(1 − x̄/l = 1 − 0.836 / 3.00 = 0.721 (case 2))");
+    // A_e = U A_n = 0.721 × (1.44 − 7/8 × 1/4) — AISC v16 A = 1.44, x̄ = 0.836
+    expect(rup.lines[0]).toContain("A_e = U A_n = 0.8809 in²");
     expect(r.pass).toBe(true);
   });
 
@@ -611,7 +614,7 @@ describe("QDS New 70 — angle brace and connections (fix plan 4.2, 4.3)", async
 describe("steel truss tension net section from the end connection (fix plan 4.4)", () => {
   it("Table D3.1 cases 1, 5 and 6 replace the fixed A_n = A_g, U = 1.0", async () => {
     const { trussNet } = await import("@/engine/members/steelTruss");
-    const { steelShape } = await import("@/engine/data/steel");
+
     const rect = steelShape("HSS3x3x3/16");
     const g = trussNet(rect, { kind: "gusset", l: 6, slot: 0.5 }, { netArea: 1, U: 1 });
     // x̄ = (B² + 2BH) / 4(B + H) = 27 / 24 = 1.125 in → U = 1 − 1.125 / 6
@@ -669,5 +672,39 @@ describe("girt / storefront head (fix plan 4.6)", () => {
     expect(g.limit).toBeCloseTo(Math.min((L * 12) / 175, 0.75), 6);
     expect(r.loadLines.some((l) => l.type === "W" && /zone 5/.test(l.label))).toBe(true);
     expect(r.checks.some((c) => c.name.includes("IBC 2403.3"))).toBe(true);
+  });
+
+  describe("AISC Shapes Database v16 table (fix plan 4.5)", () => {
+    it("W, C, HSS, round HSS, pipe and angle properties are the tabulated values", () => {
+      const w = steelShape("W8x18");
+      expect([w.A, w.Ix, w.Zx, w.rts, w.Cw, w.checked]).toEqual([5.26, 61.9, 17, 1.43, 122, true]);
+      expect(w.source).toContain("v16.0");
+      expect(steelShape("W16x26").Zx).toBe(44.2); // outside the editor list, still resolves
+      const h = steelShape("HSS6x6x1/4");
+      expect([h.A, h.Ix, h.Zx, h.J, h.C, h.tw, h.tnom, h.checked]).toEqual([
+        5.24,
+        28.6,
+        11.2,
+        45.6,
+        15.4,
+        0.233,
+        0.25,
+        true,
+      ]);
+      const p = steelShape("Pipe4STD");
+      expect([p.d, p.A, p.Ix]).toEqual([4.5, 2.96, 6.82]);
+      const L = angleShape("L3x3x1/4");
+      expect([L.A, L.xbar, L.rz, L.checked]).toEqual([1.44, 0.836, 0.585, true]);
+      const L43 = angleShape("L4x3x1/4"); // legs from the name, long leg b1
+      expect([L43.b1, L43.b2, L43.xbar, L43.ybar, L43.rx, L43.ry]).toEqual([4, 3, 0.725, 1.22, 1.27, 0.887]);
+    });
+    it("sizes AISC does not list drop out of the editor list but old projects still resolve (computed, VERIFY)", () => {
+      expect(HSS_NAMES).not.toContain("HSS3x3x1/2");
+      expect(HSS_NAMES).not.toContain("HSS8x6x1/8");
+      expect(HSS_NAMES).toContain("HSS3.5x3.5x1/4");
+      const x = steelShape("HSS3x3x1/2");
+      expect(x.checked).toBe(false);
+      expect(x.source).toContain("VERIFY");
+    });
   });
 });

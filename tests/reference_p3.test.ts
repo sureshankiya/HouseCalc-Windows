@@ -71,13 +71,16 @@ describe("Phase 3 engine vs. independent Python reference", () => {
     close(r.deflection[0].live, x.deltaL_in);
   });
 
+  // HSS properties are AISC v16 tabulated (3 significant figures) since fix plan 4.5; the reference
+  // computes them from geometry, so property-driven values agree to 0.6 % rather than 0.1 %.
+  const TAB = 6e-3;
   it("HSS properties from geometry", () => {
     for (const [name, v] of Object.entries(ref.hss_props)) {
       const s = steelShape(name);
-      close(s.A, v.A);
-      close(s.Ix, v.I);
-      close(s.Zx, v.Z);
-      close(s.J, v.J);
+      close(s.A, v.A, TAB);
+      close(s.Ix, v.I, TAB);
+      close(s.Zx, v.Z, TAB);
+      close(s.J, v.J, TAB);
     }
   });
 
@@ -102,21 +105,21 @@ describe("Phase 3 engine vs. independent Python reference", () => {
     });
     const x = ref.hss_column;
     const row = r.rows.find((k) => k.combo.label.startsWith("1.2D + 1.6L"))!;
-    close(row.Pr, x.Pu_kip);
-    close(row.Mx, x.Mux_kipft);
-    close(row.B1x, x.B1);
-    close(r.Pc, x.Pc_kip);
-    close(r.Mcx, x.Mcx_kipft);
-    close(row.inter.ratio, x.H1_ratio);
+    close(row.Pr, x.Pu_kip, TAB);
+    close(row.Mx, x.Mux_kipft, TAB);
+    close(row.B1x, x.B1, TAB);
+    close(r.Pc, x.Pc_kip, TAB);
+    close(r.Mcx, x.Mcx_kipft, TAB);
+    close(row.inter.ratio, x.H1_ratio, TAB);
   });
 
   it("HSS6x6x1/8 slender walls (E7)", () => {
     const c = S.compression(steelShape("HSS6x6x1/8"), 50, 29000, 120, 120);
     const x = ref.hss_slender;
     expect(c.slender).toBe(true);
-    close(c.Fcr, x.Fcr_ksi);
-    close(c.Ae, x.Ae_in2);
-    close(c.Pn, x.Pn_kip);
+    close(c.Fcr, x.Fcr_ksi, TAB);
+    close(c.Ae, x.Ae_in2, TAB);
+    close(c.Pn, x.Pn_kip, TAB);
   });
 
   it("base plate, small moment (DG1)", () => {

@@ -1,11 +1,11 @@
 {
   "engine": {
-    "version": "1.0.1-wip.39",
-    "hash": "5e94ee74a902"
+    "version": "1.0.1-wip.40",
+    "hash": "5f8a8a306cc3"
   },
   "data": {
-    "version": "1.1-wip.28",
-    "hash": "8a2c67cd0f9b"
+    "version": "1.1-wip.29",
+    "hash": "7f952188d45f"
   },
   "lockedOn": "2026-12-19",
   "history": [
@@ -294,6 +294,13 @@
       "engineHash": "5e94ee74a902",
       "data": "1.1-wip.28",
       "dataHash": "8a2c67cd0f9b",
+      "lockedOn": "2026-12-19"
+    },
+    {
+      "engine": "1.0.1-wip.40",
+      "engineHash": "5f8a8a306cc3",
+      "data": "1.1-wip.29",
+      "dataHash": "7f952188d45f",
       "lockedOn": "2026-12-19"
     }
   ]

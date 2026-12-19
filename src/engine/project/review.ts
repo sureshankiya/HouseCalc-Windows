@@ -195,7 +195,11 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "plate.tp", label: "Plate thickness (in)", numeric: true },
       ];
     case "angleBrace":
-      return [...common, { field: "shape", label: "Angle", numeric: false }, { field: "bolts.n", label: "Bolts", numeric: true }];
+      return [
+        ...common,
+        { field: "shape", label: "Angle", numeric: false },
+        { field: "bolts.n", label: "Bolts", numeric: true },
+      ];
     case "connection":
       return [...common, { field: "plate.t", label: "Plate thickness (in)", numeric: true }];
     case "connector":
