@@ -64,6 +64,15 @@ export interface CfsWallInput {
   IxTable?: number;
   /** effective length factor for P_e */
   K: number;
+  /** parapet: stud cantilevered above the top support (bypass clip) */
+  cantilever?: {
+    /** length above the top support, ft */
+    length: number;
+    /** parapet pressure, strength-level psf */
+    W: number;
+    /** tip deflection limit L / n with L = 2 × cantilever (IBC Table 1604.3 note) */
+    deflLimit: number;
+  };
 }
 
 export interface CfsSection {
@@ -82,6 +91,9 @@ export interface CfsComboRow {
   P: number;
   M: number;
   V: number;
+  /** parapet: moment at the top support and reaction at the bypass clip (lb-in, lb) */
+  Ms?: number;
+  Rtop?: number;
   B1: number;
   ratio: number;
 }
@@ -99,6 +111,8 @@ export interface CfsWallResult extends MemberResultBase {
   axialGov: CfsComboRow;
   bendGov: CfsComboRow;
   defl: { w: number; d: number; allow: number };
+  /** parapet tip deflection under the deflection wind factor, in */
+  cantDefl?: { w: number; d: number; allow: number };
 }
 
 const E_STEEL = 29_500_000;
@@ -201,6 +215,16 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
       value: wW,
       unit: "plf",
     });
+  const cant = w.cantilever;
+  const wP = cant ? (cant.W * w.spacing) / 12 : 0; // plf on the parapet length
+  if (cant)
+    lines.push({
+      type: "W",
+      label: `Parapet wind on the stud, ${fmt(cant.length, 3)} ft above the top support`,
+      expr: `${fmt(cant.W, 1)} psf × ${fmt(w.spacing / 12, 3)} ft`,
+      value: wP,
+      unit: "plf",
+    });
   const Pe = (Math.PI ** 2 * E_STEEL * Ix) / (w.K * L) ** 2;
   const present: Partial<Record<LoadType, boolean>> = { D: true, W: w.W > 0 };
   for (const tp of LOAD_TYPES) if (perStud[tp] > 0) present[tp] = true;
@@ -212,11 +236,24 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     let P = 0;
     for (const tp of LOAD_TYPES) if (tp !== "W" && tp !== "E") P += (c.factors[tp] ?? 0) * perStud[tp];
     const wq = (c.factors.W ?? 0) * wW; // plf
-    const M = (wq * w.height * w.height * 12) / 8; // lb-in
-    const V = (wq * w.height) / 2;
+    const H = w.height;
+    let M = (wq * H * H * 12) / 8; // lb-in
+    let V = (wq * H) / 2;
     const B1 = P > 0 ? (P >= Pe / 1.6 ? Infinity : 1 / (1 - (1.6 * P) / Pe)) : 1;
+    let cantRow: Pick<CfsComboRow, "Ms" | "Rtop"> = {};
+    if (cant) {
+      // back-span w_b H²/8 with the parapet unloaded (its relief ignored); support M_s = w_p a²/2;
+      // R_top = w_b H/2 + w_p a (H + a/2)/H with both loaded
+      const wp = (c.factors.W ?? 0) * wP;
+      const a = cant.length;
+      const Ms = (wp * a * a * 12) / 2;
+      const Rtop = (wq * H) / 2 + (wp * a * (H + a / 2)) / H;
+      M = Math.max(M, Ms);
+      V = Math.max(V, wp * a, Math.abs(Rtop - wp * a));
+      cantRow = { Ms, Rtop };
+    }
     const ratio = Math.max(0, P) / w.table.Pa + (B1 * M) / w.table.Ma;
-    return { combo: c, P, M, V, B1, ratio };
+    return { combo: c, P, M, V, B1, ratio, ...cantRow };
   });
   const gov = rows.reduce((a, b) => (b.ratio > a.ratio ? b : a));
   const axialGov = rows.reduce((a, b) => (b.P > a.P ? b : a));
@@ -224,6 +261,15 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
   const dw = w.deflWindFactor * wW; // plf
   const d = (5 * (dw / 12) * L ** 4) / (384 * E_STEEL * Ix);
   const allow = L / w.deflLimit;
+  let cantDefl: CfsWallResult["cantDefl"];
+  if (cant) {
+    // tip: cantilever + rotation at the top support from M_s on the back-span (back-span wind relief ignored)
+    const wd = (w.deflWindFactor * wP) / 12; // lb/in
+    const a = cant.length * 12;
+    const Ms = (wd * a * a) / 2;
+    const d = (wd * a ** 4) / (8 * E_STEEL * Ix) + (a * Ms * L) / (3 * E_STEEL * Ix);
+    cantDefl = { w: w.deflWindFactor * wP, d, allow: (2 * a) / cant.deflLimit };
+  }
 
   const checks: Check[] = [];
   const ck = (c: Omit<Check, "CD" | "pass">) => checks.push({ CD: 1, pass: c.ratio <= 1 + 1e-9, ...c });
@@ -270,6 +316,30 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     combo: gov.combo.label,
     unit: "",
   });
+  if (cant) {
+    const ms = rows.reduce((a, b) => ((b.Ms ?? 0) > (a.Ms ?? 0) ? b : a));
+    ck({
+      name: "Parapet: moment at the top support M_s / M_a (table)",
+      demand: ms.Ms ?? 0,
+      capacity: w.table.Ma,
+      ratio: (ms.Ms ?? 0) / w.table.Ma,
+      combo: ms.combo.label,
+      unit: "lb-in",
+    });
+    ck({
+      name: `Parapet tip deflection ≤ 2a / ${fmt(cant.deflLimit, 0)} (${fmt(w.deflWindFactor, 2)} W)`,
+      category: "serviceability",
+      demand: cantDefl!.d,
+      capacity: cantDefl!.allow,
+      ratio: cantDefl!.d / cantDefl!.allow,
+      combo: `${fmt(w.deflWindFactor, 2)}W`,
+      unit: "in",
+    });
+    const rt = rows.reduce((a, b) => ((b.Rtop ?? 0) > (a.Rtop ?? 0) ? b : a));
+    flags.push(
+      `Bypass clip at the top support: R = ${fmt(rt.Rtop ?? 0, 0)} lb per stud (${rt.combo.label}, ASD) — select the clip for this reaction`,
+    );
+  }
   if (w.W)
     ck({
       name: `Deflection ≤ H / ${fmt(w.deflLimit, 0)} (${fmt(w.deflWindFactor, 2)} W)`,
@@ -309,7 +379,7 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     mark: w.mark,
     kind: "cfsWall",
     title: "Cold-formed steel stud wall",
-    callout: `${w.designation} (F_y ${fmt(w.Fy / 1000, 0)} ksi) @ ${fmt(w.spacing, 0)} in. o.c., ${fmt(w.height, 2)} ft`,
+    callout: `${w.designation} (F_y ${fmt(w.Fy / 1000, 0)} ksi) @ ${fmt(w.spacing, 0)} in. o.c., ${fmt(w.height, 2)} ft${cant ? ` + ${fmt(cant.length, 3)} ft parapet cantilever` : ""}`,
     pass: checks.every((c) => c.pass),
     governing: governingCheck(checks),
     checks,
@@ -340,5 +410,6 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     axialGov,
     bendGov,
     defl: { w: dw, d, allow },
+    cantDefl,
   };
 }

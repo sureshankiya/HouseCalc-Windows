@@ -5879,6 +5879,38 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
           </Field>
         </Grid>
       </Section>
+      <Section title="Parapet (stud cantilevered above the top support)">
+        <Check
+          checked={!!m.cantilever}
+          onChange={(v) => upd({ cantilever: v ? { length: 3, W: m.W || 30, deflLimit: 180 } : undefined })}
+          label="Stud extends above the top support (bypass clip)"
+        />
+        {m.cantilever ? (
+          <Grid cols={4}>
+            <Field label="Cantilever length (ft)">
+              <NumberInput
+                value={m.cantilever.length}
+                min={0.1}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, length: num(v, 3) } })}
+              />
+            </Field>
+            <Field label="Parapet pressure, strength (psf)">
+              <NumberInput
+                value={m.cantilever.W}
+                min={0}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, W: num(v, 0) } })}
+              />
+            </Field>
+            <Field label="Tip deflection limit 2a /">
+              <Select
+                value={String(m.cantilever.deflLimit)}
+                options={["120", "180", "240", "360"]}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, deflLimit: Number(v) } })}
+              />
+            </Field>
+          </Grid>
+        ) : null}
+      </Section>
       <Section title="Allowable strengths from the stud load table (ASD)">
         <Grid cols={4}>
           <Field label="P_a (lb)">

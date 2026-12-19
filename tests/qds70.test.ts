@@ -839,3 +839,47 @@ describe("HSS truss joints, AISC Ch. K Table K3.2 (fix plan 4.2)", () => {
     } else expect(r.flags.some((f) => f.startsWith("Web-to-chord joints not checked"))).toBe(true);
   });
 });
+
+describe("QDS New 70 — parapet cantilever on studs (fix plan 5.3)", () => {
+  it("600S200-97 @ 16 in., 2'-11\" cantilever, 141.3 psf: M_s = 5.77 k-in, D/C 0.101", async () => {
+    const { exampleProject, contextOf } = await import("@/engine/project");
+    const { designCfsWall } = await import("@/engine/members/cfsWall");
+    const ctx = contextOf(exampleProject());
+    const a = 2 + 11 / 12;
+    const r = designCfsWall(ctx, {
+      id: "c",
+      mark: "CS-1",
+      description: "",
+      designation: "600S200-97",
+      lip: 0.625,
+      Fy: 50000,
+      height: 15,
+      spacing: 16,
+      extra: [],
+      W: 20,
+      deflWindFactor: 0.42,
+      deflLimit: 600,
+      // M_a back-calculated from the plan's D/C 0.101 (ESR value for 600S200-97 to be confirmed)
+      table: { Pa: 10000, Ma: 57200, source: "test", verified: true },
+      K: 1,
+      cantilever: { length: a, W: 141.3, deflLimit: 180 },
+    });
+    const wp = (141.3 * 16) / 12;
+    const Ms = (0.6 * wp * a * a * 12) / 2; // ASD 0.6W
+    const ck = r.checks.find((c) => c.name.startsWith("Parapet: moment"))!;
+    expect(ck.demand).toBeCloseTo(Ms, 6);
+    expect(ck.demand / 1000).toBeCloseTo(5.77, 2);
+    expect(ck.ratio).toBeCloseTo(0.101, 3);
+    // bypass clip: 0.6 [w_b H/2 + w_p a (H + a/2)/H]
+    const Rtop = 0.6 * (((20 * 16) / 12) * 7.5 + (wp * a * (15 + a / 2)) / 15);
+    expect(Math.max(...r.rows.map((x) => x.Rtop ?? 0))).toBeCloseTo(Rtop, 6);
+    expect(r.flags.some((f) => f.startsWith(`Bypass clip at the top support: R = ${Math.round(Rtop)}`))).toBe(true);
+    // tip: 0.42 w_p a⁴/(8EI) + a M_s H/(3EI), L = 2a / 180
+    const E = 29_500_000;
+    const wd = (0.42 * wp) / 12;
+    const A = a * 12;
+    const d = (wd * A ** 4) / (8 * E * r.Ix) + (A * ((wd * A * A) / 2) * 180) / (3 * E * r.Ix);
+    expect(r.cantDefl!.d).toBeCloseTo(d, 9);
+    expect(r.cantDefl!.allow).toBeCloseTo((2 * A) / 180, 9);
+  });
+});

@@ -1103,6 +1103,8 @@ export const cfsWallSpecSchema = z.object({
   }),
   IxTable: pos.optional(),
   K: pos.default(1),
+  /** parapet: stud cantilevered above the top support */
+  cantilever: z.object({ length: pos, W: nonneg, deflLimit: pos.default(180) }).optional(),
 });
 
 export const woodTrussSpecSchema = z.object({

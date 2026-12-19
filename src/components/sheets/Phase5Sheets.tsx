@@ -710,6 +710,57 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
         }
         pass={r.gov.ratio <= 1}
       />
+      {w.cantilever && r.cantDefl
+        ? (() => {
+            const c = w.cantilever;
+            const ms = r.rows.reduce((a, b) => ((b.Ms ?? 0) > (a.Ms ?? 0) ? b : a));
+            const rt = r.rows.reduce((a, b) => ((b.Rtop ?? 0) > (a.Rtop ?? 0) ? b : a));
+            return (
+              <>
+                <SectionHead title="Parapet — stud cantilevered above the top support" />
+                <TR
+                  desc="Model"
+                  expr={
+                    <>
+                      Simple span H = {f2(w.height)} ft from the base to the top support (bypass clip) with a cantilever
+                      a = {f3(c.length)} ft; parapet pressure {f1(c.W)} psf (strength) on the cantilever; back-span
+                      moment w<sub>b</sub>H²/8 with the parapet relief ignored
+                    </>
+                  }
+                />
+                <TR
+                  desc="Support moment"
+                  expr={
+                    <>
+                      M<sub>s</sub> = w<sub>p</sub> a² / 2 = {f0(ms.Ms ?? 0)} lb-in ({ms.combo.label}) ≤ M<sub>a</sub> ={" "}
+                      {f0(w.table.Ma)} lb-in; D/C = {f3((ms.Ms ?? 0) / w.table.Ma)}
+                    </>
+                  }
+                  pass={(ms.Ms ?? 0) <= w.table.Ma}
+                />
+                <TR
+                  desc="Bypass clip reaction"
+                  expr={
+                    <>
+                      R<sub>top</sub> = w<sub>b</sub>H/2 + w<sub>p</sub>a(H + a/2)/H = {f0(rt.Rtop ?? 0)} lb per stud (
+                      {rt.combo.label})
+                    </>
+                  }
+                />
+                <TR
+                  desc="Tip deflection"
+                  expr={
+                    <>
+                      Δ = w a⁴/(8EI) + a M<sub>s</sub> H/(3EI) at {f2(w.deflWindFactor)}W = {f3(r.cantDefl.d)} in ≤ 2a /{" "}
+                      {f0(c.deflLimit)} = {f3(r.cantDefl.allow)} in (L = 2a, IBC Table 1604.3)
+                    </>
+                  }
+                  pass={r.cantDefl.d <= r.cantDefl.allow}
+                />
+              </>
+            );
+          })()
+        : null}
       {w.W ? (
         <TR
           desc="Deflection"
