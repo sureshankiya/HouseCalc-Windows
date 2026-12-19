@@ -10,12 +10,20 @@ import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/de
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS, liveLoad } from "@/engine/loads/live";
 import { snowLoads } from "@/engine/loads/snow";
+import { ccTable } from "@/engine/loads/wind";
 import { hardwareLabel } from "@/engine/data/hardware";
 import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { issuedNoteLine } from "@/engine/project/drawingData";
 import { STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
-import { generateNotes, hardwareSchedule, type AnyResult, type Project, type ProjectDesign } from "@/engine/project";
+import {
+  contextOf,
+  generateNotes,
+  hardwareSchedule,
+  type AnyResult,
+  type Project,
+  type ProjectDesign,
+} from "@/engine/project";
 import {
   B,
   DataTable,
@@ -333,6 +341,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const p = m.project;
   const cr = p.criteria;
   const wood = materialsUsed(p).wood;
+  const wcc = contextOf(p).windCC;
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -445,6 +454,34 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           </>
         }
       />
+      {wcc ? (
+        <>
+          <TR
+            desc={`Velocity pressure at h = ${f2(wcc.h)} ft (${m.cycle.asce7} Eq. 26.10-1)`}
+            expr={
+              <>
+                K<sub>h</sub> = {f3(wcc.Kz ?? 0)}; q<sub>h</sub> = {f1(wcc.q ?? 0)} psf; q<sub>h</sub> K<sub>d</sub> ={" "}
+                {f1(wcc.qEff)} psf; GC<sub>pi</sub> = ±{f2(wcc.GCpi ?? 0.18)}
+              </>
+            }
+          />
+          <DataTable
+            caption={`Components and cladding, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
+            head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
+            align={["left", "right", "right", "right"]}
+            small
+            rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi).map((r) => [
+              `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
+              `${f2(r.pos)} / ${f2(r.neg)}`,
+              `+${f1(r.pPos)}`,
+              `−${f1(r.pNeg)}`,
+            ])}
+          />
+          {wcc.thetaDeg > 7 ? (
+            <TextRow italic>Roof C&amp;C for θ &gt; 7° (gable / hip) is not tabulated here.</TextRow>
+          ) : null}
+        </>
+      ) : null}
       <TR
         desc="Seismic"
         expr={

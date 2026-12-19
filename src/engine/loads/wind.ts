@@ -336,11 +336,55 @@ export function wallGCp(A: number, zone: 4 | 5, thetaDeg: number): { pos: number
 }
 
 export const GCPI_ENCLOSED = 0.18;
+/** Table 26.13-1: enclosed ±0.18, partially enclosed ±0.55. */
+export const GCPI = { enclosed: 0.18, partial: 0.55 } as const;
+/** §30.2.2 minimum C&C pressure, psf (either direction). */
+export const CC_MIN = 16;
+
+const logLerp = (A: number, A1: number, v1: number, A2: number, v2: number) =>
+  A <= A1 ? v1 : A >= A2 ? v2 : v1 + ((v2 - v1) * Math.log10(A / A1)) / Math.log10(A2 / A1);
+
+export type RoofZone = "1'" | "1" | "2" | "3";
+export const ROOF_ZONES: RoofZone[] = ["1'", "1", "2", "3"];
+
+/**
+ * Fig. 30.3-2A roof GCp, θ ≤ 7°, h ≤ 60 ft, log-linear in the effective wind area A (ft²):
+ * negative 1' −0.9 (A ≤ 100) → −0.4 (1000); 1 −1.7 (≤ 10) → −1.0 (500); 2 −2.3 → −1.4; 3 −3.2 → −1.4;
+ * positive +0.3 (≤ 10) → +0.2 (100).
+ * shortcut: θ ≤ 7° only (flat / low-slope roofs); gable and hip roofs (Fig. 30.3-2B to 2I) still need a hand calc.
+ */
+export function roofGCp(A: number, zone: RoofZone, thetaDeg: number): { pos: number; neg: number } {
+  if (thetaDeg > 7) throw new Error(`Roof C&C: only θ ≤ 7° (Fig. 30.3-2A) is built in; θ = ${thetaDeg.toFixed(1)}°`);
+  const neg =
+    zone === "1'"
+      ? logLerp(A, 100, -0.9, 1000, -0.4)
+      : zone === "1"
+        ? logLerp(A, 10, -1.7, 500, -1.0)
+        : zone === "2"
+          ? logLerp(A, 10, -2.3, 500, -1.4)
+          : logLerp(A, 10, -3.2, 500, -1.4);
+  return { pos: logLerp(A, 10, 0.3, 100, 0.2), neg };
+}
+
+/** p = q_h K_d [(GCp) − (GCpi)] for a wall (4, 5) or roof zone, both directions, with the 16 psf minimum (§30.2.2). */
+export function ccPressure(qEff: number, A: number, zone: 4 | 5 | RoofZone, thetaDeg: number, GCpi = GCPI_ENCLOSED) {
+  const g = zone === 4 || zone === 5 ? wallGCp(A, zone, thetaDeg) : roofGCp(A, zone, thetaDeg);
+  const pPos = Math.max(qEff * (g.pos + GCpi), CC_MIN);
+  const pNeg = Math.max(qEff * (-g.neg + GCpi), CC_MIN);
+  return { ...g, GCpi, pPos, pNeg, p: Math.max(pPos, pNeg) };
+}
 
 /** Net C&C wall pressure magnitude (strength level), psf. */
-export function wallCCPressure(qEff: number, A: number, zone: 4 | 5, thetaDeg: number) {
-  const g = wallGCp(A, zone, thetaDeg);
-  const pPos = qEff * (g.pos + GCPI_ENCLOSED);
-  const pNeg = qEff * (-g.neg + GCPI_ENCLOSED);
-  return { ...g, pPos, pNeg, p: Math.max(pPos, pNeg) };
+export function wallCCPressure(qEff: number, A: number, zone: 4 | 5, thetaDeg: number, GCpi = GCPI_ENCLOSED) {
+  return ccPressure(qEff, A, zone, thetaDeg, GCpi);
+}
+
+/** C&C pressures for every wall zone, and the roof zones when θ ≤ 7°, at one effective wind area (S-0 table). */
+export function ccTable(qEff: number, A: number, thetaDeg: number, GCpi = GCPI_ENCLOSED) {
+  const zones: Array<4 | 5 | RoofZone> = [4, 5, ...(thetaDeg <= 7 ? ROOF_ZONES : [])];
+  return zones.map((zone) => ({
+    zone,
+    surface: zone === 4 || zone === 5 ? ("wall" as const) : ("roof" as const),
+    ...ccPressure(qEff, A, zone, thetaDeg, GCpi),
+  }));
 }

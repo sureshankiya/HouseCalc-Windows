@@ -618,6 +618,8 @@ export const basePlateSpecSchema = z.object({
     })
     .optional(),
   weld: z.object({ w: pos, FEXX: pos }),
+  /** column at a braced bay of a lateral line: brace foot (uplift V h/b + shear V) or the compression column (V h/b) */
+  brace: z.object({ lineId: z.string(), side: z.enum(["uplift", "compression"]) }).optional(),
 });
 
 export const diaphragmSpecSchema = z.object({
@@ -980,6 +982,8 @@ export const cfsWallSpecSchema = z.object({
   spacing: pos,
   extra: z.array(extraLoadSchema).default([]),
   W: nonneg,
+  /** wall C&C zone: W from the site wind (ASCE 7 Fig. 30.3-1) instead of the entered psf */
+  windZone: z.union([z.literal(4), z.literal(5)]).optional(),
   deflWindFactor: pos.default(0.42),
   deflLimit: pos.default(240),
   table: z.object({
@@ -1209,6 +1213,8 @@ export const lateralSchema = z.object({
       length: pos.optional(),
       /** door / window openings along the line, ft from the line start */
       openings: z.array(wallLineOpeningSchema).optional(),
+      /** braced frame line: n tension-only X-braced bays of width b and height h, ft */
+      bays: z.object({ n: z.number().int().min(1), width: pos, height: pos }).optional(),
     }),
   ),
   distribution: z.enum(["flexible", "rigid", "envelope", "semirigid"]).default("flexible"),
@@ -1318,7 +1324,18 @@ export const projectSchema = z.object({
     }),
     Kcr: pos,
     seismic: z.object({ SDS: nonneg, SD1: nonneg, siteClass: z.string(), SDC: z.string() }),
-    wind: z.object({ V: pos, exposure: z.enum(["B", "C", "D"]), Kzt: pos }),
+    wind: z.object({
+      V: pos,
+      exposure: z.enum(["B", "C", "D"]),
+      Kzt: pos,
+      /** mean roof height, ft, and roof pitch, in 12 (absent: from the lateral model) */
+      h: pos.optional(),
+      pitch: nonneg.optional(),
+      /** ground elevation factor K_e (absent: lateral model value, else 1.0) */
+      Ke: pos.optional(),
+      /** Table 26.13-1: enclosed (GCpi ±0.18, default) or partially enclosed (±0.55) */
+      enclosure: z.enum(["enclosed", "partial"]).optional(),
+    }),
     soil: z.object({
       bearing: pos,
       source: z.string(),

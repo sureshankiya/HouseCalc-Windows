@@ -497,6 +497,32 @@ export function CriteriaPanel({ p, set }: { p: Project; set: SetProject }) {
         </Field>
       </Grid>
       <Grid cols={4}>
+        <Field label="Mean roof h (ft)" hint="Blank: from the lateral model">
+          <NumberInput value={c.wind.h} allowEmpty min={1} onChange={(v) => crit({ wind: { ...c.wind, h: v } })} />
+        </Field>
+        <Field label="Roof pitch (in 12)">
+          <NumberInput
+            value={c.wind.pitch}
+            allowEmpty
+            min={0}
+            onChange={(v) => crit({ wind: { ...c.wind, pitch: v } })}
+          />
+        </Field>
+        <Field label="K_e">
+          <NumberInput value={c.wind.Ke} allowEmpty min={0.5} onChange={(v) => crit({ wind: { ...c.wind, Ke: v } })} />
+        </Field>
+        <Field label="Enclosure (GCpi)">
+          <Select
+            value={c.wind.enclosure ?? "enclosed"}
+            options={[
+              { value: "enclosed", label: "Enclosed ±0.18" },
+              { value: "partial", label: "Partially enclosed ±0.55" },
+            ]}
+            onChange={(v) => crit({ wind: { ...c.wind, enclosure: v } })}
+          />
+        </Field>
+      </Grid>
+      <Grid cols={4}>
         <Field label="S_DS">
           <NumberInput
             value={c.seismic.SDS}
@@ -1264,6 +1290,35 @@ function LineOpenings({
         <Field label="Wall line length (ft)" hint="Shear wall start positions (x) are measured from the line start">
           <NumberInput value={line.length} allowEmpty min={1} onChange={(v) => onChange({ length: v })} />
         </Field>
+        <Grid cols={3}>
+          <Field label="Braced bays (X-brace)">
+            <NumberInput
+              value={line.bays?.n}
+              allowEmpty
+              min={1}
+              step="1"
+              onChange={(v) => onChange({ bays: v ? { width: 20, height: 16, ...line.bays, n: v } : undefined })}
+            />
+          </Field>
+          {line.bays ? (
+            <>
+              <Field label="Bay width b (ft)">
+                <NumberInput
+                  value={line.bays.width}
+                  min={1}
+                  onChange={(v) => onChange({ bays: { ...line.bays!, width: v ?? line.bays!.width } })}
+                />
+              </Field>
+              <Field label="Bay height h (ft)">
+                <NumberInput
+                  value={line.bays.height}
+                  min={1}
+                  onChange={(v) => onChange({ bays: { ...line.bays!, height: v ?? line.bays!.height } })}
+                />
+              </Field>
+            </>
+          ) : null}
+        </Grid>
         {ops.map((o, k) => (
           <div key={o.id} className="space-y-1 rounded border border-border p-1">
             <Grid cols={3}>

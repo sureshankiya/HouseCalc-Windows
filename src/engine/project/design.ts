@@ -14,12 +14,12 @@ import { getCycle } from "../core/codes";
 import { LOAD_TYPES, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
-import { analyseLateral, type Dir, type LateralResult } from "../lateral/analysis";
+import { analyseLateral, bayForces, type Dir, type LateralResult } from "../lateral/analysis";
 import { rigidDistribution, type RigidStoryResult } from "../lateral/rigid";
 import { semiRigidDistribution } from "../lateral/semiRigid";
 import { resolveWood } from "../design/wood";
 import { driftLimitFactor } from "../loads/seismic";
-import { velocityPressure } from "../loads/wind";
+import { GCPI, velocityPressure } from "../loads/wind";
 import {
   designBeam,
   designCeilingJoist,
@@ -123,7 +123,12 @@ export interface ProjectDesign {
 /** Mean roof height and roof angle from the lateral model (used for C&C wind as well). */
 export function buildingHeight(p: Project): { h: number; thetaDeg: number } {
   const lat = p.lateral;
-  if (!lat || !lat.stories.length) return { h: 15, thetaDeg: (Math.atan(4 / 12) * 180) / Math.PI };
+  const w = p.criteria.wind;
+  if (w.h !== undefined) {
+    const pitch = w.pitch ?? lat?.pitch ?? 4;
+    return { h: w.h, thetaDeg: (Math.atan(pitch / 12) * 180) / Math.PI };
+  }
+  if (!lat || !lat.stories.length) return { h: 15, thetaDeg: (Math.atan((w.pitch ?? 4) / 12) * 180) / Math.PI };
   const plate = lat.stories.reduce((s, x) => s + x.height, 0);
   const thetaDeg = (Math.atan(lat.pitch / 12) * 180) / Math.PI;
   return { h: thetaDeg <= 10 ? plate : plate + lat.roofRise / 2, thetaDeg };
@@ -138,7 +143,7 @@ export function contextOf(p: Project): DesignContext {
     h,
     p.criteria.wind.exposure,
     p.criteria.wind.Kzt,
-    p.lateral?.Ke ?? 1,
+    p.criteria.wind.Ke ?? p.lateral?.Ke ?? 1,
     false,
   );
   return {
@@ -149,7 +154,15 @@ export function contextOf(p: Project): DesignContext {
     snow: p.criteria.snow,
     Kcr: p.criteria.Kcr,
     SDS: p.criteria.seismic.SDS,
-    windCC: { qEff: vp.qEff, thetaDeg, h, expr: vp.expr },
+    windCC: {
+      qEff: vp.qEff,
+      q: vp.q,
+      Kz: vp.Kz,
+      thetaDeg,
+      h,
+      expr: vp.expr,
+      GCpi: GCPI[p.criteria.wind.enclosure ?? "enclosed"],
+    },
     hardware: p.hardware,
     concrete: { fc: p.criteria.concrete.fc, fy: p.criteria.concrete.fy },
   };
@@ -400,6 +413,22 @@ function designOne(
         }
         column = src.shape.name;
         sourceMark = src.mark;
+      }
+      if (m.brace) {
+        const lf = lateral?.lines.find((x) => x.line.id === m.brace!.lineId);
+        const bf = lf && bayForces(lf);
+        if (!bf) throw new Error(`Brace line ${m.brace.lineId} has no lateral result or no braced bays`);
+        const up = m.brace.side === "uplift";
+        for (const t of ["W", "E"] as const) {
+          P[t] += up ? -bf[t].C : bf[t].C;
+          if (up) V[t] += bf[t].V;
+        }
+        sourceMark = [
+          sourceMark,
+          `${lf!.line.name}, braced bay (${m.brace.side === "uplift" ? "brace foot" : "compression column"})`,
+        ]
+          .filter(Boolean)
+          .join(" + ");
       }
       return designBasePlateMember(ctx, {
         ...m,
@@ -697,7 +726,7 @@ export function designProject(p: Project): ProjectDesign {
   if (p.lateral?.enabled) {
     try {
       lateral = analyseLateral(
-        p.lateral,
+        { ...p.lateral, Ke: p.criteria.wind.Ke ?? p.lateral.Ke },
         {
           cycleId: p.cycleId,
           riskCategory: p.criteria.riskCategory,

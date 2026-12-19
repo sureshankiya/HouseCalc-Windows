@@ -257,7 +257,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
     wind = { p: pWind, source: "Entered C&C pressure (strength level)", A, zone };
   } else if (wl.wind.mode === "computed") {
     if (!ctx.windCC) throw new Error("Wind C&C pressure requested but site wind is not set up (lateral criteria)");
-    const cc = wallCCPressure(ctx.windCC.qEff, A, zone, ctx.windCC.thetaDeg);
+    const cc = wallCCPressure(ctx.windCC.qEff, A, zone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
     pWind = cc.p;
     wind = {
       p: pWind,

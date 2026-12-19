@@ -23,6 +23,7 @@ import { fmt } from "../core/fmt";
 import { LOAD_TYPES, loadVector, zeroLoads, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { governingCheck, type Check } from "../design/wood";
+import { ccPressure } from "../loads/wind";
 import { asce7Of, type DesignContext, type ExtraLoad, type LoadLine } from "./common";
 import type { MemberResultBase } from "./types";
 
@@ -41,8 +42,10 @@ export interface CfsWallInput {
   spacing: number;
   /** line loads at the top of the wall, plf (links + entries) */
   extra: ExtraLoad[];
-  /** wind on the wall, C&C strength-level, psf */
+  /** wind on the wall, C&C strength-level, psf (replaced by the site C&C pressure when windZone is set) */
   W: number;
+  /** ASCE 7 Fig. 30.3-1 wall zone: W from the site q_h, A = h × max(s, h/3) */
+  windZone?: 4 | 5;
   /** wind load factor for deflection (IBC Table 1604.3 note: 0.42) */
   deflWindFactor: number;
   /** deflection limit H / n */
@@ -154,13 +157,27 @@ export function ssmaSection(designation: string, lip: number): CfsSection {
   return { D, B, d: lip, t, mils, A, Ix, Sx: Ix / (D / 2) };
 }
 
-export function designCfsWall(ctx: DesignContext, w: CfsWallInput): CfsWallResult {
+export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallResult {
+  const assumptions: AssumptionEntry[] = [];
+  let w = input;
+  if (input.windZone) {
+    if (!ctx.windCC) throw new Error("Wind C&C pressure requested but site wind is not set up");
+    const A = input.height * Math.max(input.spacing / 12, input.height / 3);
+    const cc = ccPressure(ctx.windCC.qEff, A, input.windZone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
+    w = { ...input, W: cc.p };
+    assumptions.push(
+      fromDefault(
+        "Wind (C&C)",
+        `ASCE 7 Fig. 30.3-1 zone ${input.windZone}, A = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → ${fmt(cc.p, 1)} psf (min. 16 psf, §30.2.2)`,
+        "ASCE 7 §30.3",
+      ),
+    );
+  }
   const sec = ssmaSection(w.designation, w.lip);
   const Ix = w.IxTable ?? sec.Ix;
   const L = w.height * 12;
   const lines: LoadLine[] = [];
   const flags: string[] = [];
-  const assumptions: AssumptionEntry[] = [];
   const top = zeroLoads();
   for (const e of w.extra) {
     if (e.kind !== "line") throw new Error(`${e.label}: stud walls take line loads (plf)`);

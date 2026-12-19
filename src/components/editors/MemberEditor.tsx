@@ -3280,6 +3280,30 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
             label="Cracked concrete"
           />
         </Grid>
+        <Grid cols={2}>
+          <Field label="Braced bay (lateral line)">
+            <Select
+              value={m.brace?.lineId ?? ""}
+              options={[
+                { value: "", label: "None" },
+                ...(p.lateral?.lines ?? []).filter((l) => l.bays).map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              onChange={(v) => upd({ brace: v ? { lineId: v, side: m.brace?.side ?? "uplift" } : undefined })}
+            />
+          </Field>
+          {m.brace ? (
+            <Field label="Column in the bay">
+              <Select
+                value={m.brace.side}
+                options={[
+                  { value: "uplift", label: "Brace foot (uplift + shear)" },
+                  { value: "compression", label: "Compression column" },
+                ]}
+                onChange={(v) => upd({ brace: { ...m.brace!, side: v } })}
+              />
+            </Field>
+          ) : null}
+        </Grid>
       </Section>
       <Collapsible title="Pier and anchor reinforcement (ACI 318 17.5.2.1)">
         <Check
@@ -5485,9 +5509,22 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
               onChange={(v) => upd({ spacing: Number(v) })}
             />
           </Field>
-          <Field label="Wind W, C&C (psf)">
-            <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={String(m.windZone ?? "entered")}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "4", label: "Zone 4 (interior)" },
+                { value: "5", label: "Zone 5 (corner)" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (Number(v) as 4 | 5) })}
+            />
           </Field>
+          {m.windZone ? null : (
+            <Field label="Wind W, C&C (psf)">
+              <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+            </Field>
+          )}
           <Field label="Deflection limit H /">
             <Select
               value={String(m.deflLimit)}

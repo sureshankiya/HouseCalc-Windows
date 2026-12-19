@@ -76,6 +76,24 @@ export interface WallLine {
   trib: number;
   /** plan position, ft: Y coordinate of an X line, X coordinate of a Y line */
   pos?: number;
+  /** braced frame line: n tension-only X-braced bays, width b and height h, ft */
+  bays?: { n: number; width: number; height: number };
+}
+
+/**
+ * Forces in one braced bay of a line (strength level): V_bay = V_line / n; tension-only brace
+ * T = V_bay L / b, L = √(b² + h²); column overturning C = V_bay h / b (uplift at the brace foot,
+ * compression at the other column).
+ */
+export function bayForces(lf: Pick<LineForce, "line" | "W" | "Eh">) {
+  const b = lf.line.bays;
+  if (!b) return undefined;
+  const L = Math.hypot(b.width, b.height);
+  const of = (V: number) => {
+    const Vbay = V / b.n;
+    return { V: Vbay, T: (Vbay * L) / b.width, C: (Vbay * b.height) / b.width };
+  };
+  return { n: b.n, b: b.width, h: b.height, L, W: of(lf.W), E: of(lf.Eh) };
 }
 
 export type Distribution = "flexible" | "rigid" | "envelope" | "semirigid";
