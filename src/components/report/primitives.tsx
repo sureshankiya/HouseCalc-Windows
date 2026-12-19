@@ -22,6 +22,8 @@ const SCRUB: Array<[RegExp, string]> = [
   [/HouseCalc template values in use/g, ""],
   [/;?\s*results are not valid until entered\.?/g, "."],
   [/\s*\(\s*VERIFY\b[^)]*\)/g, ""],
+  // "— VERIFY: <reason>" to the end of the clause (CFS_VERIFY, K_VERIFY)
+  [/\s*[—–]?\s*\bVERIFY:[^;)\]]*/g, ""],
   [
     /\s*(?:[—–,;/]|\bor\b)?\s*\bVERIFY\b(?:\s+(?:against|with|basis|method|connection|Table|the|applicability|product)\b[^;.)\]]*)?/g,
     "",
@@ -254,6 +256,18 @@ export const eq = (v: string) => (
 /** Red text for overrides and VERIFY items (plain text, VERIFY wording removed, when issued as final). */
 export function Flag({ children }: { children: React.ReactNode }) {
   return useFinal() ? <span>{scrub(children)}</span> : <span style={RED}>{children}</span>;
+}
+
+/** Working-copy note row (red); not printed in the final issue — the item stays in the package checks. */
+export function VerifyRow({ children }: { children: React.ReactNode }) {
+  return useFinal() ? null : (
+    <tr className="avoid-break align-baseline">
+      <td className="w-[55%] px-3 py-[3px] text-[10pt] leading-snug">Note</td>
+      <td className="px-3 py-[3px] text-[10pt] leading-snug" style={RED}>
+        {children}
+      </td>
+    </tr>
+  );
 }
 
 export type SummaryRow = [string, string, string, string, boolean];

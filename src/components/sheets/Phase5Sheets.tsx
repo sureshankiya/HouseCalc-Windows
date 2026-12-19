@@ -11,7 +11,7 @@ import type { PurlinResult } from "@/engine/members/purlin";
 import type { CfsOpeningResult, OpeningSpanResult } from "@/engine/members/cfsOpening";
 import type { GuardPostResult } from "@/engine/members/guardPost";
 import type { RetainingWallResult } from "@/engine/members/retainingWall";
-import { B, DataTable, SectionHead, SubHead, TR } from "../report/primitives";
+import { B, DataTable, SectionHead, SubHead, TR, VerifyRow } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, rich } from "./common";
 import { AssumptionRows, ChecksSummary, FinalSummary, LimitationNotes, LoadLines, MemberResult } from "./blocks";
 import { Frame, LoadPath, verifyText } from "./Phase3Sheets";
@@ -727,16 +727,10 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
                     </>
                   }
                 />
-                <TR
-                  desc="Note"
-                  expr={
-                    <>
-                      <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against
-                      S100 or the SSMA / manufacturer table before issue.
-                    </>
-                  }
-                  pass={false}
-                />
+                <VerifyRow>
+                  <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100
+                  or the SSMA / manufacturer table before issue.
+                </VerifyRow>
               </>
             );
           })()
@@ -1083,16 +1077,10 @@ export function PurlinSheet({ m, r, index, total, received, connections }: Sheet
           </>
         }
       />
-      <TR
-        desc="Note"
-        expr={
-          <>
-            <B>VERIFY</B>: AISI S100-16 provisions (App. 1, F2–F4, I6.2.1 R values and limits) entered without the
-            Specification text — confirm against S100 or the manufacturer's table before issue.
-          </>
-        }
-        pass={false}
-      />
+      <VerifyRow>
+        <B>VERIFY</B>: AISI S100-16 provisions (App. 1, F2–F4, I6.2.1 R values and limits) entered without the
+        Specification text — confirm against S100 or the manufacturer's table before issue.
+      </VerifyRow>
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} />
       <TR
@@ -1315,16 +1303,10 @@ export function CfsOpeningSheet({ m, r, index, total, received, connections }: S
       ) : null}
       <SectionHead title={`Jambs — ${r.text.jamb} each side`} />
       <OpeningSpanRows s={r.jamb} deflWindFactor={u.deflWindFactor} limit={u.jambDeflLimit} />
-      <TR
-        desc="Note"
-        expr={
-          <>
-            <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100 or the
-            SSMA / manufacturer table before issue.
-          </>
-        }
-        pass={false}
-      />
+      <VerifyRow>
+        <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100 or the SSMA
+        / manufacturer table before issue.
+      </VerifyRow>
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
       <FinalSummary

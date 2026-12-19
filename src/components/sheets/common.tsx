@@ -106,7 +106,8 @@ export function footers(m: SheetMeta) {
   const i = m.project.info;
   return {
     left: `${i.name} — ${m.section}`,
-    center: `${i.issue === "check" ? `Rev. ${i.revision}  |  ` : ""}${i.date}  |  ${m.cycle.label}`,
+    // short code name (base-code parenthesis dropped) so the centre box stays clear of the page number
+    center: `${i.issue === "check" ? `Rev. ${i.revision}  |  ` : ""}${i.date}  |  ${m.cycle.label.replace(/\s*\([^)]*\)\s*$/, "")}`,
   };
 }
 

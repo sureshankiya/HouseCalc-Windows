@@ -17,7 +17,7 @@ import type { WoodTrussResult } from "@/engine/members/woodTruss";
 import { STEEL_TRUSS_GROUPS, STEEL_TRUSS_PATTERNS, type SteelTrussResult } from "@/engine/members/steelTruss";
 import type { TrussGeometry } from "@/engine/analysis/trussGeometry";
 import { factorText, PHI } from "@/engine/design/steel";
-import { B, DataTable, SectionHead, SubHead, TextRow, TR } from "../report/primitives";
+import { B, DataTable, SectionHead, SubHead, TextRow, TR, VerifyRow } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, rich } from "./common";
 import {
   AssumptionRows,
@@ -1533,12 +1533,14 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
             expr={
               <>
                 Branches fully welded, centerlines on the chord centerline (e = 0), M<sub>ro</sub> = 0; Q<sub>f</sub>{" "}
-                from P<sub>ro</sub> on the lower-compression side. <B>VERIFY</B>: Table K3.2 equations entered from AISC
-                360-16 without the Specification text — check against {m.cycle.aisc360} Ch. K before issue.
+                from P<sub>ro</sub> on the lower-compression side.
               </>
             }
-            pass={false}
           />
+          <VerifyRow>
+            <B>VERIFY</B>: Table K3.2 equations entered from AISC 360-16 without the Specification text — check against{" "}
+            {m.cycle.aisc360} Ch. K before issue.
+          </VerifyRow>
           <DataTable
             caption="Joint checks, governing combination"
             head={[
