@@ -23,6 +23,7 @@ import { fmt } from "../core/fmt";
 import { LOAD_TYPES, loadVector, zeroLoads, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { governingCheck, type Check } from "../design/wood";
+import { CFS_VERIFY, cfsAllowable, ssmaGeometry } from "../design/cfs";
 import { ccPressure } from "../loads/wind";
 import { asce7Of, type DesignContext, type ExtraLoad, type LoadLine } from "./common";
 import type { MemberResultBase } from "./types";
@@ -53,7 +54,9 @@ export interface CfsWallInput {
   /** allowable strengths from the load table (ASD) */
   table: {
     Pa: number;
-    Ma: number;
+    /** blank: computed per AISI S100 (min of local and distortional) */
+    Ma?: number;
+    /** blank: computed per AISI S100 G2.1 */
     Va?: number;
     /** web crippling / track bearing allowable per stud end, lb */
     Pwc?: number;
@@ -111,6 +114,12 @@ export interface CfsWallResult extends MemberResultBase {
   axialGov: CfsComboRow;
   bendGov: CfsComboRow;
   defl: { w: number; d: number; allow: number };
+  /** allowable moment and shear used (table / ESR entry, else computed per AISI S100), lb-in, lb */
+  Ma: number;
+  Va: number;
+  computed: ReturnType<typeof cfsAllowable>;
+  /** I for deflection: table, else I_xe at M_a (AISI S100 L2) */
+  Idefl: number;
   /** parapet tip deflection under the deflection wind factor, in */
   cantDefl?: { w: number; d: number; allow: number };
 }
@@ -189,6 +198,10 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
   }
   const sec = ssmaSection(w.designation, w.lip);
   const Ix = w.IxTable ?? sec.Ix;
+  const comp = cfsAllowable(ssmaGeometry(w.designation, w.lip), w.Fy / 1000);
+  const Ma = w.table.Ma ?? Math.min(comp.Ma, comp.Mad ?? Infinity);
+  const Va = w.table.Va ?? comp.Va;
+  const Idefl = w.IxTable ?? comp.Ixe;
   const L = w.height * 12;
   const lines: LoadLine[] = [];
   const flags: string[] = [];
@@ -252,14 +265,14 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
       V = Math.max(V, wp * a, Math.abs(Rtop - wp * a));
       cantRow = { Ms, Rtop };
     }
-    const ratio = Math.max(0, P) / w.table.Pa + (B1 * M) / w.table.Ma;
+    const ratio = Math.max(0, P) / w.table.Pa + (B1 * M) / Ma;
     return { combo: c, P, M, V, B1, ratio, ...cantRow };
   });
   const gov = rows.reduce((a, b) => (b.ratio > a.ratio ? b : a));
   const axialGov = rows.reduce((a, b) => (b.P > a.P ? b : a));
   const bendGov = rows.reduce((a, b) => (b.M > a.M ? b : a));
   const dw = w.deflWindFactor * wW; // plf
-  const d = (5 * (dw / 12) * L ** 4) / (384 * E_STEEL * Ix);
+  const d = (5 * (dw / 12) * L ** 4) / (384 * E_STEEL * Idefl);
   const allow = L / w.deflLimit;
   let cantDefl: CfsWallResult["cantDefl"];
   if (cant) {
@@ -267,7 +280,7 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     const wd = (w.deflWindFactor * wP) / 12; // lb/in
     const a = cant.length * 12;
     const Ms = (wd * a * a) / 2;
-    const d = (wd * a ** 4) / (8 * E_STEEL * Ix) + (a * Ms * L) / (3 * E_STEEL * Ix);
+    const d = (wd * a ** 4) / (8 * E_STEEL * Idefl) + (a * Ms * L) / (3 * E_STEEL * Idefl);
     cantDefl = { w: w.deflWindFactor * wP, d, allow: (2 * a) / cant.deflLimit };
   }
 
@@ -283,19 +296,19 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
   });
   if (bendGov.M > 0)
     ck({
-      name: "Bending M / M_a (table)",
+      name: `Bending M / M_a (${w.table.Ma ? "table" : "AISI S100 F2.3 / F4"})`,
       demand: bendGov.M,
-      capacity: w.table.Ma,
-      ratio: bendGov.M / w.table.Ma,
+      capacity: Ma,
+      ratio: bendGov.M / Ma,
       combo: bendGov.combo.label,
       unit: "lb-in",
     });
-  if (w.table.Va && bendGov.V > 0)
+  if (bendGov.V > 0)
     ck({
-      name: "Shear V / V_a (table)",
+      name: `Shear V / V_a (${w.table.Va ? "table" : "AISI S100 G2.1"})`,
       demand: bendGov.V,
-      capacity: w.table.Va,
-      ratio: bendGov.V / w.table.Va,
+      capacity: Va,
+      ratio: bendGov.V / Va,
       combo: bendGov.combo.label,
       unit: "lb",
     });
@@ -319,10 +332,10 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
   if (cant) {
     const ms = rows.reduce((a, b) => ((b.Ms ?? 0) > (a.Ms ?? 0) ? b : a));
     ck({
-      name: "Parapet: moment at the top support M_s / M_a (table)",
+      name: "Parapet: moment at the top support M_s / M_a",
       demand: ms.Ms ?? 0,
-      capacity: w.table.Ma,
-      ratio: (ms.Ms ?? 0) / w.table.Ma,
+      capacity: Ma,
+      ratio: (ms.Ms ?? 0) / Ma,
       combo: ms.combo.label,
       unit: "lb-in",
     });
@@ -353,10 +366,20 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
   assumptions.push(
     fromDefault(
       "Allowable strengths",
-      `P_a = ${fmt(w.table.Pa, 0)} lb, M_a = ${fmt(w.table.Ma, 0)} lb-in${w.table.Va ? `, V_a = ${fmt(w.table.Va, 0)} lb` : ""} at ${fmt(w.height, 2)} ft`,
+      `P_a = ${fmt(w.table.Pa, 0)} lb (${w.table.source}); M_a = ${fmt(Ma, 0)} lb-in, V_a = ${fmt(Va, 0)} lb at ${fmt(w.height, 2)} ft`,
       w.table.source,
       !w.table.verified,
     ),
+    ...(w.table.Ma === undefined || w.table.Va === undefined
+      ? [
+          fromDefault(
+            "Section strength (AISI S100)",
+            `${w.table.Ma === undefined ? `M_a = min(M_nℓ, M_nd)/1.67 = min(${fmt(comp.Ma, 0)}, ${fmt(comp.Mad ?? 0, 0)}) lb-in — effective width (S_xe = ${fmt(comp.Sxe, 3)} in³), distortional with no rotational restraint (L_cr = ${fmt(comp.dist?.Lcr ?? 0, 1)} in); ` : ""}${w.table.Va === undefined ? `V_a = V_n/1.60 = ${fmt(comp.Va, 0)} lb (G2.1); ` : ""}I_xe = ${fmt(comp.Ixe, 3)} in⁴ at M_a — ${CFS_VERIFY}`,
+            "AISI S100-16 F2.3, F4, G2.1, App. 1, 2.3.3.3",
+            true,
+          ),
+        ]
+      : []),
     fromDefault(
       "Section",
       `${w.designation}: D = ${fmt(sec.D, 3)} in, B = ${fmt(sec.B, 3)} in, lip ${fmt(sec.d, 3)} in, t = ${fmt(sec.t, 4)} in (SSMA design thickness, ${sec.mils} mil), F_y = ${fmt(w.Fy / 1000, 0)} ksi; I_x = ${fmt(Ix, 3)} in⁴ ${w.IxTable ? "(table)" : "(linear method, inside radius 1.5t — SSMA basis)"}`,
@@ -410,6 +433,10 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     axialGov,
     bendGov,
     defl: { w: dw, d, allow },
+    Ma,
+    Va,
+    computed: comp,
+    Idefl,
     cantDefl,
   };
 }

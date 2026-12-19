@@ -5916,10 +5916,10 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
           <Field label="P_a (lb)">
             <NumberInput value={t.Pa} min={1} onChange={(v) => upd({ table: { ...t, Pa: num(v, 1000) } })} />
           </Field>
-          <Field label="M_a (lb-in)">
-            <NumberInput value={t.Ma} min={1} onChange={(v) => upd({ table: { ...t, Ma: num(v, 1000) } })} />
+          <Field label="M_a (lb-in, blank = AISI S100)">
+            <NumberInput value={t.Ma} allowEmpty min={1} onChange={(v) => upd({ table: { ...t, Ma: v } })} />
           </Field>
-          <Field label="V_a (lb)">
+          <Field label="V_a (lb, blank = AISI S100)">
             <NumberInput value={t.Va} allowEmpty min={1} onChange={(v) => upd({ table: { ...t, Va: v } })} />
           </Field>
           <Field label="Web crippling (lb)">

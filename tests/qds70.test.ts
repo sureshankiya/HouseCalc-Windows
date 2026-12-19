@@ -265,7 +265,7 @@ describe("CFS studs with a site wind zone (fix plan 2.2)", () => {
       description: "",
       designation: "600S200-97",
       lip: 0.625,
-      Fy: 50,
+      Fy: 50000,
       height: 15,
       spacing: 16,
       extra: [],
@@ -878,7 +878,7 @@ describe("QDS New 70 — parapet cantilever on studs (fix plan 5.3)", () => {
     const E = 29_500_000;
     const wd = (0.42 * wp) / 12;
     const A = a * 12;
-    const d = (wd * A ** 4) / (8 * E * r.Ix) + (A * ((wd * A * A) / 2) * 180) / (3 * E * r.Ix);
+    const d = (wd * A ** 4) / (8 * E * r.Idefl) + (A * ((wd * A * A) / 2) * 180) / (3 * E * r.Idefl);
     expect(r.cantDefl!.d).toBeCloseTo(d, 9);
     expect(r.cantDefl!.allow).toBeCloseTo((2 * A) / 180, 9);
   });

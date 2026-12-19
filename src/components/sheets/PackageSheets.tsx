@@ -1343,7 +1343,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             `${f0(r.input.spacing)}" o.c.`,
             fmtFtIn(r.input.height),
             f1(r.input.W),
-            `${f0(r.input.table.Pa)} lb / ${f0(r.input.table.Ma)} lb-in`,
+            `${f0(r.input.table.Pa)} lb / ${f0(r.Ma)} lb-in`,
             f3(r.gov.ratio),
             pf(r),
           ])}

@@ -1095,7 +1095,8 @@ export const cfsWallSpecSchema = z.object({
   deflLimit: pos.default(240),
   table: z.object({
     Pa: pos,
-    Ma: pos,
+    /** blank: computed per AISI S100 */
+    Ma: pos.optional(),
     Va: pos.optional(),
     Pwc: pos.optional(),
     source: z.string(),

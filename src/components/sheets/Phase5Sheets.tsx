@@ -667,12 +667,78 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
         desc="Table values"
         expr={
           <>
-            P<sub>a</sub> = {f0(w.table.Pa)} lb; M<sub>a</sub> = {f0(w.table.Ma)} lb-in
-            {w.table.Va ? `; V_a = ${f0(w.table.Va)} lb` : ""}
-            {w.table.Pwc ? `; web crippling ${f0(w.table.Pwc)} lb` : ""} ({w.table.source})
+            P<sub>a</sub> = {f0(w.table.Pa)} lb ({w.table.source}); M<sub>a</sub> = {f0(r.Ma)} lb-in (
+            {w.table.Ma ? w.table.source : "AISI S100, computed"}); V<sub>a</sub> = {f0(r.Va)} lb (
+            {w.table.Va ? w.table.source : "AISI S100 G2.1, computed"})
+            {w.table.Pwc ? `; web crippling ${f0(w.table.Pwc)} lb` : ""}
           </>
         }
       />
+      {w.table.Ma === undefined || w.table.Va === undefined
+        ? (() => {
+            const c = r.computed;
+            const d = c.dist;
+            return (
+              <>
+                <SectionHead title="Section strength — AISI S100-16 (computed)" />
+                <TR
+                  desc="Gross"
+                  expr={
+                    <>
+                      A = {f3(c.props.A)} in²; I<sub>x</sub> = {f3(c.props.Ix)} in⁴; S<sub>x</sub> = {f3(c.props.Sx)}{" "}
+                      in³; J = {c.props.J.toExponential(3)} in⁴; C<sub>w</sub> = {f3(c.props.Cw)} in⁶; x<sub>o</sub> ={" "}
+                      {f3(c.props.xo)} in
+                    </>
+                  }
+                />
+                {c.local.lines.map((t, i) => (
+                  <TR key={`ew${i}`} desc={i ? "" : "Effective width (App. 1)"} expr={<>{rich(t)}</>} />
+                ))}
+                <TR
+                  desc="Local (F2.3.1)"
+                  expr={
+                    <>
+                      S<sub>e</sub> = {f3(c.Sxe)} in³ at f = {f2(c.local.f)} ksi; M<sub>a</sub> = S<sub>e</sub>F
+                      <sub>y</sub>
+                      /1.67 = {f0(c.Ma)} lb-in
+                    </>
+                  }
+                />
+                {d ? (
+                  <TR
+                    desc="Distortional (F4.1)"
+                    expr={
+                      <>
+                        L<sub>cr</sub> = {f1(d.Lcr)} in, k<sub>φ</sub> = 0; F<sub>crd</sub> = {f2(d.Fcrd)} ksi; M
+                        <sub>crd</sub> = S<sub>f</sub>F<sub>crd</sub> = {f2(d.Mcrd)} kip-in; λ<sub>d</sub> = {f3(d.ld)};
+                        M<sub>ad</sub> = M<sub>nd</sub>/1.67 = {f0(c.Mad ?? 0)} lb-in
+                      </>
+                    }
+                  />
+                ) : null}
+                <TR
+                  desc="Shear (G2.1)"
+                  expr={
+                    <>
+                      h/t = {f1(c.shear.ht)}; F<sub>v</sub> = {f2(c.shear.Fv)} ksi; V<sub>a</sub> = F<sub>v</sub> h t
+                      /1.60 = {f0(c.Va)} lb; I<sub>xe</sub> = {f3(c.Ixe)} in⁴ at M<sub>a</sub>
+                    </>
+                  }
+                />
+                <TR
+                  desc="Note"
+                  expr={
+                    <>
+                      <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against
+                      S100 or the SSMA / manufacturer table before issue.
+                    </>
+                  }
+                  pass={false}
+                />
+              </>
+            );
+          })()
+        : null}
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} />
       <TR
@@ -704,8 +770,8 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
         desc="Combined (H1.2)"
         expr={
           <>
-            {f0(r.gov.P)} / {f0(w.table.Pa)} + {f3(r.gov.B1)} × {f0(r.gov.M)} / {f0(w.table.Ma)} = {f3(r.gov.ratio)} ≤
-            1.00 ({r.gov.combo.label})
+            {f0(r.gov.P)} / {f0(w.table.Pa)} + {f3(r.gov.B1)} × {f0(r.gov.M)} / {f0(r.Ma)} = {f3(r.gov.ratio)} ≤ 1.00 (
+            {r.gov.combo.label})
           </>
         }
         pass={r.gov.ratio <= 1}
@@ -733,10 +799,10 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
                   expr={
                     <>
                       M<sub>s</sub> = w<sub>p</sub> a² / 2 = {f0(ms.Ms ?? 0)} lb-in ({ms.combo.label}) ≤ M<sub>a</sub> ={" "}
-                      {f0(w.table.Ma)} lb-in; D/C = {f3((ms.Ms ?? 0) / w.table.Ma)}
+                      {f0(r.Ma)} lb-in; D/C = {f3((ms.Ms ?? 0) / r.Ma)}
                     </>
                   }
-                  pass={(ms.Ms ?? 0) <= w.table.Ma}
+                  pass={(ms.Ms ?? 0) <= r.Ma}
                 />
                 <TR
                   desc="Bypass clip reaction"
@@ -785,7 +851,9 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
       <AssumptionRows items={r.assumptions} />
       <LimitationNotes
         notes={[
-          "The section strength (effective width, distortional and global buckling) is the load table's; HouseCalc checks the demands against it and adds the second-order amplification.",
+          w.table.Ma === undefined || w.table.Va === undefined
+            ? "M_a / V_a are computed per AISI S100-16 for a fully braced stud (no LTB) without rotational restraint from the sheathing; P_a is the load table's. HouseCalc adds the second-order amplification."
+            : "The section strength (effective width, distortional and global buckling) is the load table's; HouseCalc checks the demands against it and adds the second-order amplification.",
           "Tracks, track-to-structure fasteners, bridging and headers / jambs at openings are detailed per AISI S240 and the manufacturer.",
         ]}
       />
