@@ -33,6 +33,7 @@ import { E_STEEL, steelGrade, steelShape, type SteelShape } from "../data/steel"
 import { ANCHOR_STEELS } from "../design/anchors";
 import { designAnchorGroup, type AnchorGroupResult } from "../design/anchorGroup";
 import { designBasePlate, type BasePlateResult } from "../design/basePlate";
+import { bar, hookedLdh } from "../design/concrete";
 import {
   PHI,
   amplifierB1,
@@ -61,6 +62,7 @@ import {
   type LoadLine,
   asce7Of,
 } from "./common";
+import { ccPressure } from "../loads/wind";
 import { areaWallLoads, type AreaLoad, type WallAbove } from "./distributed";
 import { supportName, type MemberReaction, type MemberResultBase } from "./types";
 
@@ -118,6 +120,30 @@ export interface SteelBeamInput {
   deflection: DeflectionInput;
   selfWeight: boolean;
   bearing: SteelBearing[];
+  /** collector / wall-top beam: axial load (lb, + compression) and weak-axis line load (plf) */
+  combined?: SteelBeamCombined;
+  /** girt / storefront head: site C&C wind over a tributary height, bending about the given axis */
+  girt?: { trib: number; zone: 4 | 5; axis: "strong" | "weak" };
+}
+
+export interface SteelBeamCombined {
+  P: LoadVector;
+  wy: LoadVector;
+  /** compression lengths, ft (default: longest span) */
+  Lcx?: number;
+  Lcy?: number;
+  /** where the axial load comes from, printed */
+  source?: string;
+}
+
+export interface SteelBeamCombinedRow {
+  combo: Combination;
+  Pr: number;
+  Mx: number;
+  My: number;
+  B1x: number;
+  B1y: number;
+  inter: InteractionResult;
 }
 
 export interface SteelSegment {
@@ -182,6 +208,15 @@ export interface SteelBeamResult extends MemberResultBase {
   totalLength: number;
   supports: number[];
   diagram: { x: number[]; M: number[]; V: number[] };
+  girtResult?: { A: number; p: number; w: number; L: number; I: number; defl: number; limit: number };
+  combinedResult?: {
+    comp: CompressionResult;
+    Pc: number;
+    fy: FlexureResult;
+    Mcy: number;
+    Ly: number;
+    rows: SteelBeamCombinedRow[];
+  };
 }
 
 function envelope(analysis: ReturnType<typeof analyseBeam>, c: Combination, field: "M" | "VL" | "VR", sign: 1 | -1) {
@@ -239,6 +274,42 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
   const ex = extraToBeamLoads(b.extra, total, ctx);
   loads.push(...ex.loads);
   lines.push(...ex.lines);
+  // girt / storefront head: C&C on A = L × max(trib, L/3) (ASCE 7 §26.2 effective wind area)
+  let girtResult: SteelBeamResult["girtResult"];
+  const girtAssumptions: AssumptionEntry[] = [];
+  const gt = b.girt;
+  if (gt) {
+    if (!ctx.windCC) throw new Error(`${b.mark}: girt wind needs the site wind (criteria) set up`);
+    const Lsp = Math.max(...b.spans);
+    const A = Lsp * Math.max(gt.trib, Lsp / 3);
+    const cc = ccPressure(ctx.windCC.qEff, A, gt.zone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
+    const w = cc.p * gt.trib;
+    const label = `Wind C&C zone ${gt.zone}, ${fmt(cc.p, 1)} psf × ${fmt(gt.trib, 2)} ft (${gt.axis} axis)`;
+    if (gt.axis === "strong") {
+      loads.push({ type: "W", kind: "udl", x1: 0, x2: total, w1: w, label });
+      lines.push({ type: "W", label, expr: `${fmt(w, 1)} plf`, value: w, unit: "plf" });
+    } else {
+      const c0 = b.combined ?? { P: zeroLoads(), wy: zeroLoads() };
+      b = { ...b, combined: { ...c0, wy: { ...c0.wy, W: c0.wy.W + w } } };
+      lines.push({ type: "W", label, expr: `${fmt(w, 1)} plf (weak axis)`, value: w, unit: "plf" });
+    }
+    const I = gt.axis === "strong" ? shape.Ix : shape.Iy;
+    const defl = (5 * ((0.6 * w) / 12) * (Lsp * 12) ** 4) / (384 * E * 1000 * I);
+    girtResult = { A, p: cc.p, w, L: Lsp, I, defl, limit: Math.min((Lsp * 12) / 175, 0.75) };
+    girtAssumptions.push(
+      fromDefault(
+        "Wind (C&C)",
+        `ASCE 7 Fig. 30.3-1 zone ${gt.zone}, A = L × max(trib, L/3) = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → ${fmt(cc.p, 1)} psf (min. 16 psf)`,
+        "ASCE 7 §30.3",
+      ),
+      fromDefault(
+        "Glazing-support deflection",
+        "Δ = 5 w L⁴ / 384 EI under 0.6W on the longest span, limit L/175 ≤ 3/4 in. (IBC 2403.3) — confirm the load level with the glazing supplier",
+        "IBC 2403.3",
+        true,
+      ),
+    );
+  }
   if (b.selfWeight) {
     loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: shape.wt, label: "Self weight" });
     lines.push({
@@ -252,6 +323,9 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
   const EI = E * 1000 * shape.Ix;
   const analysis = analyseBeam(g, EI, loads);
   const present = presentOf(loads);
+  if (b.combined)
+    for (const t of LOAD_TYPES)
+      if (Math.abs(b.combined.P[t]) > 1e-9 || Math.abs(b.combined.wy[t]) > 1e-9) present[t] = true;
   const combos = steelCombos(ctx, b.method, present);
   const asd = relevantCombinations(
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
@@ -337,6 +411,83 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     CD: 1,
     unit: "kip",
   });
+
+  if (girtResult)
+    checks.push({
+      name: "Deflection under 0.6W, framing supporting glass L/175 ≤ 3/4 in. (IBC 2403.3)",
+      category: "serviceability",
+      demand: girtResult.defl,
+      capacity: girtResult.limit,
+      ratio: girtResult.defl / girtResult.limit,
+      pass: girtResult.defl <= girtResult.limit,
+      combo: "0.6W",
+      CD: 1,
+      unit: "in",
+    });
+  // collector / weak-axis bending: E3 with the beam's own lengths, B1 (App. 8, C_m = 1.0), H1-1
+  let combinedResult: SteelBeamResult["combinedResult"];
+  const cb = b.combined;
+  if (cb) {
+    const Ly = Math.max(...b.spans);
+    const Lcx = (cb.Lcx ?? Ly) * 12;
+    const Lcy = (cb.Lcy ?? Ly) * 12;
+    const comp = compression(shape, Fy, E, Lcx, Lcy);
+    const Pc = available(comp.Pn, PHI.compression, b.method);
+    const fyR = flexureMinor(shape, Fy, E);
+    const Mcy = available(fyR.Mn, PHI.flexure, b.method) / 12;
+    const crow: SteelBeamCombinedRow[] = rows.map((r) => {
+      const Pr = combine(cb.P, r.combo) / 1000;
+      const My = (Math.abs(combine(cb.wy, r.combo)) * Ly * Ly) / 8 / 1000;
+      const ax = amplifierB1(Math.max(Pr, 0), shape.Ix, Lcx, E, b.method, 1.0);
+      const ay = amplifierB1(Math.max(Pr, 0), shape.Iy, Lcy, E, b.method, 1.0);
+      const Mx = r.gov.Mmax;
+      return {
+        combo: r.combo,
+        Pr,
+        Mx,
+        My,
+        B1x: ax.B1,
+        B1y: ay.B1,
+        inter: interactionH1(Math.max(Pr, 0), Pc, ax.B1 * Mx, r.gov.Mc, ay.B1 * My, Mcy),
+      };
+    });
+    combinedResult = { comp, Pc, fy: fyR, Mcy, Ly, rows: crow };
+    const ga = crow.reduce((a, r) => (r.Pr > a.Pr ? r : a));
+    if (ga.Pr > 0)
+      checks.push({
+        name: "Axial compression (AISC Ch. E)",
+        demand: ga.Pr,
+        capacity: Pc,
+        ratio: ga.Pr / Pc,
+        pass: ga.Pr <= Pc,
+        combo: ga.combo.label,
+        CD: 1,
+        unit: "kip",
+      });
+    const gi = crow.reduce((a, r) => (r.inter.ratio > a.inter.ratio ? r : a));
+    checks.push({
+      name: `Combined axial and flexure (AISC ${gi.inter.eq})`,
+      demand: gi.inter.ratio,
+      capacity: 1,
+      ratio: gi.inter.ratio,
+      pass: gi.inter.ratio <= 1,
+      combo: gi.combo.label,
+      CD: 1,
+      unit: "",
+    });
+    const SR = Math.max(comp.SRx, comp.SRy);
+    checks.push({
+      name: "Slenderness L_c/r ≤ 200 (AISC E2 user note)",
+      category: "detailing",
+      demand: SR,
+      capacity: 200,
+      ratio: SR / 200,
+      pass: SR <= 200,
+      combo: "—",
+      CD: 1,
+      unit: "",
+    });
+  }
 
   // bearings
   const bearingChecks: SteelBearingCheck[] = sup.map((xsup, i) => {
@@ -562,6 +713,16 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
       b.Lb === 0,
     ),
   ];
+  assumptions.push(...girtAssumptions);
+  if (cb)
+    assumptions.push(
+      fromDefault(
+        "Combined loading",
+        `Axial load${cb.source ? ` from ${cb.source}` : ""} taken as compression; weak-axis moment M_y = w_y L² / 8 over the longest span L = ${fmt(combinedResult!.Ly, 2)} ft; L_cx = ${fmt(cb.Lcx ?? combinedResult!.Ly, 2)} ft, L_cy = ${fmt(cb.Lcy ?? combinedResult!.Ly, 2)} ft; B1 per App. 8 with C_m = 1.0 (transverse loading)`,
+        "AISC 360 Ch. H, App. 8",
+        cb.Lcy === undefined,
+      ),
+    );
   const Mdiag = envelope(analysis, gm.combo, "M", 1).map((v, i) => {
     const n = envelope(analysis, gm.combo, "M", -1)[i];
     return Math.abs(n) > Math.abs(v) ? n / 1000 : v / 1000;
@@ -600,6 +761,8 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     totalLength: total,
     supports: sup,
     diagram: { x: analysis.x, M: Mdiag, V: Vdiag },
+    girtResult,
+    combinedResult,
   };
 }
 
@@ -919,9 +1082,38 @@ export interface BasePlateMemberInput {
     nShear?: number;
   };
   foundation: { edges: [number, number, number, number]; ha: number; cracked: boolean; condition: "A" | "B" };
+  /** concrete pier under the plate: sets the edges and h_a (plate centred), carries the anchor tension */
+  pier?: BasePlatePier;
+  /** anchor reinforcement (ACI 318 17.5.2.1): tension = the pier verticals, shear = hairpins */
+  anchorReinf?: {
+    tension: boolean;
+    shear?: { bar: string; nPerDir: number; legs: number; legLength: number; hook: boolean };
+  };
   weld: { w: number; FEXX: number };
   fc: number;
   seismic: boolean;
+}
+
+export interface BasePlatePier {
+  /** plan size, in (b_x in the moment / shear direction) */
+  bx: number;
+  by: number;
+  /** pier height above the footing, in */
+  height: number;
+  fc?: number;
+  fy?: number;
+  bars: { size: string; n: number };
+  tie: { size: string; s: number };
+  /** clear cover to the ties, in */
+  clr: number;
+  /** verticals hooked at the top, and clear cover over them, in */
+  hookTop: boolean;
+  clrTop: number;
+  /** ties per ACI 318 25.4.3.3 around the hooks */
+  confined?: boolean;
+  /** footing depth and bottom clear cover, in (development of the verticals into the footing) */
+  footingDepth?: number;
+  footingCover?: number;
 }
 
 export interface BasePlateRow {
@@ -951,7 +1143,35 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
   const pg = steelGrade(i.plate.grade);
   const rodSteel = ANCHOR_STEELS[i.rod.steel] ?? ANCHOR_STEELS[0];
   const { N, B } = i.plate;
-  const [x1, x2, y1, y2] = i.foundation.edges;
+  const pier = i.pier;
+  const fc = pier?.fc ?? i.fc;
+  const edges: [number, number, number, number] = pier
+    ? [pier.bx / 2, pier.bx / 2, pier.by / 2, pier.by / 2]
+    : i.foundation.edges;
+  const ha = pier ? pier.height : i.foundation.ha;
+  const fyR = pier?.fy ?? 60000;
+  const reinf =
+    i.anchorReinf && (i.anchorReinf.tension || i.anchorReinf.shear)
+      ? {
+          fy: fyR,
+          tension:
+            i.anchorReinf.tension && pier
+              ? {
+                  bar: pier.bars.size,
+                  n: pier.bars.n,
+                  hook: pier.hookTop,
+                  clrSide: pier.clr,
+                  clrTop: pier.clrTop,
+                  tie: pier.tie.size,
+                  confined: pier.confined,
+                }
+              : undefined,
+          shear: i.anchorReinf.shear,
+        }
+      : undefined;
+  if (i.anchorReinf?.tension && !pier)
+    throw new Error("Anchor reinforcement in tension needs the pier (bars, ties, cover)");
+  const [x1, x2, y1, y2] = edges;
   const lmin = Math.max(0, Math.min(x1 - N / 2, x2 - N / 2, y1 - B / 2, y2 - B / 2));
   const A2 = (N + 2 * lmin) * (B + 2 * lmin);
   const present: Partial<Record<LoadType, boolean>> = { D: true };
@@ -970,7 +1190,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
         B,
         tp: i.plate.tp,
         Fy: pg.Fy,
-        fc: i.fc / 1000,
+        fc: fc / 1000,
         A2,
         rod: {
           d: i.rod.d,
@@ -998,14 +1218,15 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
         ny: i.rod.ny,
         sx: i.rod.sx,
         sy: i.rod.sy,
-        edges: i.foundation.edges,
-        ha: i.foundation.ha,
-        fc: i.fc,
+        edges,
+        ha,
+        fc,
         cracked: i.foundation.cracked,
         condition: i.foundation.condition,
         seismic: i.seismic && !!present.E,
         groutPad: i.rod.groutPad,
         nShear: i.rod.nShear,
+        reinf,
       },
       { Nua: plate.T * 1000, nTension: nT, Vua: V * 1000 },
     );
@@ -1050,7 +1271,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       unit: "",
     },
     {
-      name: `Anchorage to concrete (ACI 318 Ch. 17${govAnchor.anchors.tensionGov || govAnchor.anchors.shearGov ? ", " + (govAnchor.anchors.ratio === govAnchor.anchors.tensionGov?.ratio ? govAnchor.anchors.tensionGov.label.toLowerCase() : (govAnchor.anchors.shearGov?.label.toLowerCase() ?? "interaction")) : ""})`,
+      name: `Anchorage to concrete (ACI 318 Ch. 17${govAnchor.anchors.governing ? `, ${govAnchor.anchors.governing.label.toLowerCase()} (${govAnchor.anchors.governing.ref})` : ""})`,
       demand: govAnchor.anchors.ratio,
       capacity: 1,
       ratio: govAnchor.anchors.ratio,
@@ -1070,6 +1291,51 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       unit: "",
     },
   ];
+  const flags: string[] = [];
+  if (pier) {
+    const vb = bar(pier.bars.size);
+    const tb = bar(pier.tie.size);
+    const asd = i.method === "ASD" ? 1.5 : 1;
+    const Nu = Math.max(...rows.map((r) => r.plate.T)) * 1000 * asd;
+    const govT = rows.reduce((a, r) => (r.plate.T > a.plate.T ? r : a), rows[0]);
+    const phiNt = 0.9 * pier.bars.n * vb.A * fyR;
+    checks.push({
+      name: `Pier tension, (${pier.bars.n}) ${pier.bars.size} verticals φA_s f_y (ACI 318 22.4)`,
+      demand: Nu,
+      capacity: phiNt,
+      ratio: Nu / phiNt,
+      pass: Nu <= phiNt + 1e-9,
+      combo: govT.combo.label,
+      CD: 1,
+      unit: "lb",
+    });
+    const sMax = Math.min(16 * vb.d, 48 * tb.d, Math.min(pier.bx, pier.by));
+    checks.push({
+      name: `Pier ties ${pier.tie.size} @ ${pier.tie.s} in., s ≤ min(16d_b, 48d_tie, least dimension) (ACI 318 25.7.2.1)`,
+      demand: pier.tie.s,
+      capacity: sMax,
+      ratio: pier.tie.s / sMax,
+      pass: pier.tie.s <= sMax + 1e-9,
+      combo: "—",
+      CD: 1,
+      unit: "in",
+    });
+    if (pier.footingDepth) {
+      const sBar = pier.bx - 2 * (pier.clr + tb.d) - vb.d;
+      const dev = hookedLdh(pier.bars.size, fyR, fc, { confinedOrSpaced: sBar >= 6 * vb.d, sideCover: 3 });
+      const avail = pier.footingDepth - (pier.footingCover ?? 3);
+      checks.push({
+        name: `Pier verticals hooked into the footing, l_dh ≤ h_ftg − cover (ACI 318 25.4.3.1)`,
+        demand: dev.ld,
+        capacity: avail,
+        ratio: dev.ld / avail,
+        pass: dev.ld <= avail + 1e-9,
+        combo: "—",
+        CD: 1,
+        unit: "in",
+      });
+    } else flags.push("Pier verticals: development into the footing not checked (enter the footing depth)");
+  }
   const assumptions: AssumptionEntry[] = [
     fromDefault("Base plate", `${N} × ${B} × ${i.plate.tp} in. ${pg.label}`, "engineer"),
     fromDefault(
@@ -1079,10 +1345,18 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
     ),
     fromDefault(
       "Concrete",
-      `f'c = ${i.fc} psi, ${i.foundation.cracked ? "cracked" : "uncracked"}, Condition ${i.foundation.condition} (φ ${i.foundation.condition === "A" ? "0.75" : "0.70"})`,
+      `f'c = ${fc} psi, ${i.foundation.cracked ? "cracked" : "uncracked"}, Condition ${i.foundation.condition} (φ ${i.foundation.condition === "A" ? "0.75" : "0.70"})`,
       "ACI 318 Table 17.5.3",
     ),
   ];
+  if (pier)
+    assumptions.push(
+      fromDefault(
+        "Pier",
+        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centred — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
+        "engineer",
+      ),
+    );
   if (i.method === "ASD")
     assumptions.push(
       fromDefault(
@@ -1135,7 +1409,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
       return out;
     }),
     assumptions,
-    flags: [],
+    flags,
     input: i,
     col,
     rows,

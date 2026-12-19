@@ -159,6 +159,22 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "footing.heel", label: "Heel length (ft)", numeric: true },
         { field: "footing.h", label: "Footing thickness (in)", numeric: true },
       ];
+    case "handCalc":
+      return [...common, { field: "title", label: "Title", numeric: false }];
+    case "cfsOpening":
+      return [
+        ...common,
+        { field: "width", label: "Opening width (ft)", numeric: true },
+        { field: "headHeight", label: "Head height (ft)", numeric: true },
+        { field: "jamb.n", label: "Jamb studs", numeric: true },
+      ];
+    case "purlin":
+      return [
+        ...common,
+        ...spans(m.spans.length),
+        { field: "spacing", label: "Purlin spacing (ft)", numeric: true },
+        { field: "t", label: "Thickness (in)", numeric: true },
+      ];
     case "cfsWall":
       return [
         ...common,
@@ -194,6 +210,14 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "plate.B", label: "Plate B (in)", numeric: true },
         { field: "plate.tp", label: "Plate thickness (in)", numeric: true },
       ];
+    case "angleBrace":
+      return [
+        ...common,
+        { field: "shape", label: "Angle", numeric: false },
+        { field: "bolts.n", label: "Bolts", numeric: true },
+      ];
+    case "connection":
+      return [...common, { field: "plate.t", label: "Plate thickness (in)", numeric: true }];
     case "connector":
     case "diaphragm":
     case "uplift":

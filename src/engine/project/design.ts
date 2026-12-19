@@ -14,12 +14,12 @@ import { getCycle } from "../core/codes";
 import { LOAD_TYPES, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
-import { analyseLateral, type Dir, type LateralResult } from "../lateral/analysis";
+import { analyseLateral, bayForces, type Dir, type LateralResult } from "../lateral/analysis";
 import { rigidDistribution, type RigidStoryResult } from "../lateral/rigid";
 import { semiRigidDistribution } from "../lateral/semiRigid";
 import { resolveWood } from "../design/wood";
 import { driftLimitFactor } from "../loads/seismic";
-import { velocityPressure } from "../loads/wind";
+import { GCPI, velocityPressure } from "../loads/wind";
 import {
   designBeam,
   designCeilingJoist,
@@ -35,7 +35,7 @@ import {
   type RafterResult,
 } from "../members";
 import { designConnector, type ConnectorResult } from "../members/connector";
-import { designFooting, type FootingResult } from "../members/footing";
+import { designFooting, designFootingSet, type FootingResult } from "../members/footing";
 import { designPost, type PostResult } from "../members/post";
 import { designShearWall, shearWallWeight, type ShearWallDemand, type ShearWallResult } from "../members/shearWall";
 import { designShearPanel, shearPanelWeight, type ShearPanelResult } from "../members/shearPanel";
@@ -53,13 +53,19 @@ import { designGuardPost, type GuardPostResult } from "../members/guardPost";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
 import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
+import { designAngleBrace, type AngleBraceResult } from "../members/angleBrace";
+import { designConnection, type ConnectionResult } from "../members/connection";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
+import { designPurlin, type PurlinResult } from "../members/purlin";
+import { designCfsOpening, type CfsOpeningResult } from "../members/cfsOpening";
+import { designHandCalc, type HandCalcResult } from "../members/handCalc";
 import {
   designBasePlateMember,
   designSteelBeam,
   designSteelColumn,
   type BasePlateMemberResult,
+  type SteelBeamCombined,
   type SteelBeamResult,
   type SteelColumnResult,
 } from "../members/steel";
@@ -94,11 +100,16 @@ export type AnyResult =
   | RetainingWallResult
   | GuardPostResult
   | CfsWallResult
+  | PurlinResult
+  | CfsOpeningResult
+  | HandCalcResult
   | ShearPanelResult
   | SillAnchorResult
   | LintelResult
   | BeamBearingResult
-  | CrawlSpaceResult;
+  | CrawlSpaceResult
+  | AngleBraceResult
+  | ConnectionResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -123,7 +134,12 @@ export interface ProjectDesign {
 /** Mean roof height and roof angle from the lateral model (used for C&C wind as well). */
 export function buildingHeight(p: Project): { h: number; thetaDeg: number } {
   const lat = p.lateral;
-  if (!lat || !lat.stories.length) return { h: 15, thetaDeg: (Math.atan(4 / 12) * 180) / Math.PI };
+  const w = p.criteria.wind;
+  if (w.h !== undefined) {
+    const pitch = w.pitch ?? lat?.pitch ?? 4;
+    return { h: w.h, thetaDeg: (Math.atan(pitch / 12) * 180) / Math.PI };
+  }
+  if (!lat || !lat.stories.length) return { h: 15, thetaDeg: (Math.atan((w.pitch ?? 4) / 12) * 180) / Math.PI };
   const plate = lat.stories.reduce((s, x) => s + x.height, 0);
   const thetaDeg = (Math.atan(lat.pitch / 12) * 180) / Math.PI;
   return { h: thetaDeg <= 10 ? plate : plate + lat.roofRise / 2, thetaDeg };
@@ -138,7 +154,7 @@ export function contextOf(p: Project): DesignContext {
     h,
     p.criteria.wind.exposure,
     p.criteria.wind.Kzt,
-    p.lateral?.Ke ?? 1,
+    p.criteria.wind.Ke ?? p.lateral?.Ke ?? 1,
     false,
   );
   return {
@@ -149,7 +165,15 @@ export function contextOf(p: Project): DesignContext {
     snow: p.criteria.snow,
     Kcr: p.criteria.Kcr,
     SDS: p.criteria.seismic.SDS,
-    windCC: { qEff: vp.qEff, thetaDeg, h, expr: vp.expr },
+    windCC: {
+      qEff: vp.qEff,
+      q: vp.q,
+      Kz: vp.Kz,
+      thetaDeg,
+      h,
+      expr: vp.expr,
+      GCpi: GCPI[p.criteria.wind.enclosure ?? "enclosed"],
+    },
     hardware: p.hardware,
     concrete: { fc: p.criteria.concrete.fc, fy: p.criteria.concrete.fy },
   };
@@ -161,10 +185,12 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
+  if (m.kind === "steelBeam" && m.collector) ids.add(m.collector.diaphragmId);
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
+  if (m.kind === "footing") for (const loc of m.locations ?? []) for (const l of loc.links) ids.add(l.sourceId);
   return [...ids];
 }
 
@@ -364,8 +390,8 @@ function designOne(
         lateral: m.lateral,
       });
     }
-    case "footing":
-      return designFooting(ctx, {
+    case "footing": {
+      const base = {
         ...m,
         extra: [...m.extra, ...linked],
         fc: p.criteria.concrete.fc,
@@ -376,13 +402,38 @@ function designOne(
         qaVerify: qaNeedsVerify(p, m.qaOverride ?? p.criteria.soil.bearing, !!m.qaOverride),
         soilDensity: p.criteria.soil.density,
         frostDepth: p.criteria.soil.frostDepth,
-      });
+      };
+      if (!m.locations?.length) return designFooting(ctx, base);
+      const types = m.types?.length
+        ? m.types
+        : [{ mark: m.mark, B: m.B, L: m.L, h: m.h, rebar: m.rebar, rebarTop: m.rebarTop }];
+      const locs = m.locations.map((loc) => ({
+        label: loc.label,
+        type: loc.type,
+        trib: loc.trib,
+        extra: [...loc.extra, ...linkLoads(p, { ...m, links: loc.links }, outcomes)],
+      }));
+      return designFootingSet(ctx, base, types, locs);
+    }
     case "shearWall":
       return designShearWall(ctx, { ...m, top: shearWallTop(m, linked) }, shearWallDemand(p, m, lateral, outcomes));
     case "shearPanel":
       return designShearPanel(ctx, m, shearWallDemand(p, m, lateral, outcomes));
-    case "steelBeam":
-      return designSteelBeam(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "steelBeam": {
+      let combined: SteelBeamCombined | undefined = m.combined && { ...m.combined, P: { ...m.combined.P } };
+      if (m.collector) {
+        const src = outcomes.get(m.collector.diaphragmId)?.result;
+        if (src?.kind !== "diaphragm")
+          throw new Error(`Collector source ${markOf(p, m.collector.diaphragmId)} is not a designed diaphragm`);
+        const c = src.collectors.find((x) => x.line === m.collector!.line);
+        if (!c) throw new Error(`${src.mark}: no collector on line ${m.collector.line}`);
+        combined ??= { P: zeroLoads(), wy: zeroLoads() };
+        combined.P.W += c.FW;
+        combined.P.E += c.omega * c.FE;
+        combined.source = `${src.mark} collector, line ${c.line}${c.omega > 1 ? ` (E × Ω0 = ${c.omega})` : ""}`;
+      }
+      return designSteelBeam(ctx, { ...m, extra: [...m.extra, ...linked], combined });
+    }
     case "steelColumn":
       return designSteelColumn(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "basePlate": {
@@ -400,6 +451,22 @@ function designOne(
         }
         column = src.shape.name;
         sourceMark = src.mark;
+      }
+      if (m.brace) {
+        const lf = lateral?.lines.find((x) => x.line.id === m.brace!.lineId);
+        const bf = lf && bayForces(lf);
+        if (!bf) throw new Error(`Brace line ${m.brace.lineId} has no lateral result or no braced bays`);
+        const up = m.brace.side === "uplift";
+        for (const t of ["W", "E"] as const) {
+          P[t] += up ? -bf[t].C : bf[t].C;
+          if (up) V[t] += bf[t].V;
+        }
+        sourceMark = [
+          sourceMark,
+          `${lf!.line.name}, braced bay (${m.brace.side === "uplift" ? "brace foot" : "compression column"})`,
+        ]
+          .filter(Boolean)
+          .join(" + ");
       }
       return designBasePlateMember(ctx, {
         ...m,
@@ -489,6 +556,12 @@ function designOne(
       return designGuardPost(ctx, m);
     case "cfsWall":
       return designCfsWall(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "purlin":
+      return designPurlin(ctx, m);
+    case "cfsOpening":
+      return designCfsOpening(ctx, m);
+    case "handCalc":
+      return designHandCalc(m);
     case "tieIn":
       return designTieIn(ctx, {
         ...m,
@@ -511,6 +584,21 @@ function designOne(
       });
     case "crawlSpace":
       return designCrawlSpace(ctx, m);
+    case "angleBrace": {
+      const T = { ...m.T };
+      let source: string | undefined;
+      if (m.brace) {
+        const lf = lateral?.lines.find((x) => x.line.id === m.brace!.lineId);
+        const bf = lf && bayForces(lf);
+        if (!bf) throw new Error(`Brace line ${m.brace.lineId} has no lateral result or no braced bays`);
+        T.W += bf.W.T;
+        T.E += bf.E.T;
+        source = `${lf!.line.name}, braced bay (T = V_bay L / b)`;
+      }
+      return designAngleBrace(ctx, { ...m, T, source });
+    }
+    case "connection":
+      return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "beamBearing": {
       const R = { ...m.R };
       let beam = m.beam;
@@ -697,7 +785,7 @@ export function designProject(p: Project): ProjectDesign {
   if (p.lateral?.enabled) {
     try {
       lateral = analyseLateral(
-        p.lateral,
+        { ...p.lateral, Ke: p.criteria.wind.Ke ?? p.lateral.Ke },
         {
           cycleId: p.cycleId,
           riskCategory: p.criteria.riskCategory,

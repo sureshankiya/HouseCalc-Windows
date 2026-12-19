@@ -1,5 +1,6 @@
 /** Blocks shared by every member sheet: loads, reactions, summary, result, final summary, assumptions, notes. */
 
+import { useContext } from "react";
 import type React from "react";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
@@ -11,6 +12,8 @@ import {
   DataTable,
   Flag,
   useFinal,
+  NotesContext,
+  RefsContext,
   NotesList,
   scrubText,
   ResultBlock,
@@ -169,7 +172,26 @@ export function MemberResult({ r, extra }: { r: MemberResultBase; extra?: React.
     if (!a.lightest && a.maxSpacing === undefined && a.maxSpan === undefined)
       lines.push(<>No passing alternative in the standard list — revise framing.</>);
   }
-  return <ResultBlock pass={r.pass} lines={lines} />;
+  const notes = useContext(NotesContext);
+  const ref = useContext(RefsContext);
+  const note = notes.byId[r.id] && ref(notes.byId[r.id]);
+  return (
+    <>
+      <ResultBlock pass={r.pass} lines={lines} />
+      {note ? (
+        <tr className="avoid-break">
+          <td colSpan={2} className="px-3 pb-2">
+            <div
+              className="whitespace-pre-line px-2 py-1 text-[9.5pt] leading-snug"
+              style={{ border: `1px solid ${notes.color}`, color: notes.color }}
+            >
+              <b>Note:</b> {note}
+            </div>
+          </td>
+        </tr>
+      ) : null}
+    </>
+  );
 }
 
 export function FinalSummary({ rows }: { rows: Array<[string, React.ReactNode]> }) {

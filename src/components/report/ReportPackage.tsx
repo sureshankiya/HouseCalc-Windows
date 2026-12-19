@@ -8,7 +8,14 @@ import {
   TieInSheet,
   WoodTrussSheet,
 } from "../sheets/Phase4Sheets";
-import { CfsWallSheet, GuardPostSheet, RetainingWallSheet } from "../sheets/Phase5Sheets";
+import {
+  CfsOpeningSheet,
+  CfsWallSheet,
+  GuardPostSheet,
+  HandCalcSheet,
+  PurlinSheet,
+  RetainingWallSheet,
+} from "../sheets/Phase5Sheets";
 import { metaFor } from "../sheets/common";
 import { CalcSheet } from "../sheets/CalcSheet";
 import { IJoistSheet } from "../sheets/IJoistSheet";
@@ -41,8 +48,8 @@ import {
   TransferSheet,
   UpliftSheet,
 } from "../sheets/Phase3Sheets";
-import { Flag, IssueContext, Sheet, SheetTitle, TextRow } from "./primitives";
-import { packageChecks, type SheetEntry } from "./package";
+import { Flag, IssueContext, NotesContext, RefsContext, Sheet, SheetTitle, TextRow } from "./primitives";
+import { packageChecks, refResolver, type SheetEntry } from "./package";
 import { footers, titleFields } from "../sheets/common";
 
 function receivedFrom(p: Project, design: ProjectDesign, id: string): string[] {
@@ -100,8 +107,12 @@ export function SheetView({
   entries: SheetEntry[];
   entry: SheetEntry;
 }) {
-  const meta = { ...metaFor(project, entry.sheetNo, entries.length, entry.section), first: true };
-  return <SheetBody project={project} design={design} entries={entries} entry={entry} meta={meta} />;
+  const meta = { ...metaFor(project, entry.sheetNo, entries.length, entry.section, entry.label), first: true };
+  return (
+    <RefsContext.Provider value={refResolver(project, entries)}>
+      <SheetBody project={project} design={design} entries={entries} entry={entry} meta={meta} />
+    </RefsContext.Provider>
+  );
 }
 
 function SheetBody({
@@ -119,7 +130,14 @@ function SheetBody({
 }) {
   return (
     <IssueContext.Provider value={{ final: project.info.issue !== "check" }}>
-      <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+      <NotesContext.Provider
+        value={{
+          byId: Object.fromEntries(project.members.flatMap((x) => (x.notes?.trim() ? [[x.id, x.notes.trim()]] : []))),
+          color: project.info.report?.noteColor || "#000",
+        }}
+      >
+        <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+      </NotesContext.Provider>
     </IssueContext.Provider>
   );
 }
@@ -227,10 +245,18 @@ function SheetSwitch({
           return <GuardPostSheet {...common} r={r} />;
         case "cfsWall":
           return <CfsWallSheet {...common} r={r} />;
+        case "purlin":
+          return <PurlinSheet {...common} r={r} />;
+        case "cfsOpening":
+          return <CfsOpeningSheet {...common} r={r} />;
+        case "handCalc":
+          return <HandCalcSheet {...common} r={r} />;
         case "sillAnchor":
         case "lintel":
         case "crawlSpace":
         case "beamBearing":
+        case "angleBrace":
+        case "connection":
           return <CalcSheet {...common} r={r} />;
         default:
           return (
@@ -252,13 +278,16 @@ export function ReportPackage({
   project,
   design,
   entries,
+  pages,
 }: {
   project: Project;
   design: ProjectDesign;
   entries: SheetEntry[];
+  /** first page of each sheet (entry key), from a previous layout pass, for {{page:…}} references */
+  pages?: Record<string, number>;
 }) {
   return (
-    <>
+    <RefsContext.Provider value={refResolver(project, entries, pages)}>
       {entries.map((e) => (
         <SheetBody
           key={e.key}
@@ -266,9 +295,9 @@ export function ReportPackage({
           design={design}
           entries={entries}
           entry={e}
-          meta={metaFor(project, e.sheetNo, entries.length, e.section)}
+          meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
         />
       ))}
-    </>
+    </RefsContext.Provider>
   );
 }

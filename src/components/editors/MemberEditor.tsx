@@ -1,6 +1,7 @@
 /** Member editors — one form per member kind, plus the shared load, link and support sub-editors. */
 
-import type { ReactNode } from "react";
+import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
+import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
@@ -43,8 +44,13 @@ import {
   type BeamBearingSpec,
   type CrawlSpaceSpec,
   type CfsWallSpec,
+  type PurlinSpec,
+  type CfsOpeningSpec,
+  type HandCalcSpec,
+  type AngleBraceSpec,
+  type ConnectionSpec,
 } from "@/engine/project";
-import { C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
+import { ANGLE_NAMES, C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
 import { customLayoutError } from "@/engine/members/woodTruss";
 import { minJacks, minKings } from "@/engine/members/wall";
@@ -66,6 +72,7 @@ import {
   Select,
   SmallButton,
   TextInput,
+  inputCls,
 } from "./fields";
 
 type Upd<T> = (patch: Partial<T>) => void;
@@ -620,6 +627,9 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
       <Field label="Description">
         <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
       </Field>
+      <Field label="Sheet note (printed in a box at the result)">
+        <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
+      </Field>
       <Grid>
         <Field label="Status">
           <Select
@@ -1053,6 +1063,15 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
     case "cfsWall":
       body = <CfsWallEditor p={p} m={m} upd={upd as Upd<CfsWallSpec>} />;
       break;
+    case "purlin":
+      body = <PurlinEditor p={p} m={m} upd={upd as Upd<PurlinSpec>} />;
+      break;
+    case "cfsOpening":
+      body = <CfsOpeningEditor p={p} m={m} upd={upd as Upd<CfsOpeningSpec>} />;
+      break;
+    case "handCalc":
+      body = <HandCalcEditor p={p} m={m} upd={upd as Upd<HandCalcSpec>} />;
+      break;
     case "sillAnchor":
       body = <SillAnchorEditor p={p} m={m} upd={upd as Upd<SillAnchorSpec>} />;
       break;
@@ -1064,6 +1083,12 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "beamBearing":
       body = <BeamBearingEditor p={p} m={m} upd={upd as Upd<BeamBearingSpec>} />;
+      break;
+    case "angleBrace":
+      body = <AngleBraceEditor p={p} m={m} upd={upd as Upd<AngleBraceSpec>} />;
+      break;
+    case "connection":
+      body = <ConnectionEditor p={p} m={m} upd={upd as Upd<ConnectionSpec>} />;
       break;
   }
   return (
@@ -2268,12 +2293,204 @@ function FootingEditor({ p, m, upd }: { p: Project; m: FootingSpec; upd: Upd<Foo
           </Grid>
         ) : null}
       </Section>
+      <Section title="Uplift">
+        <Grid cols={3}>
+          <Field label={strip ? "Top transverse bars" : "Top bars each way"}>
+            <Select
+              value={m.rebarTop?.size ?? "none"}
+              options={[{ value: "none", label: "None" }, ...Object.keys(BARS).map((b) => ({ value: b, label: b }))]}
+              onChange={(v) =>
+                upd({
+                  rebarTop:
+                    v === "none"
+                      ? undefined
+                      : { size: v, spacing: m.rebarTop?.spacing ?? 12, count: m.rebarTop?.count ?? 3 },
+                })
+              }
+            />
+          </Field>
+          {m.rebarTop ? (
+            strip ? (
+              <Num
+                label="Spacing (in)"
+                value={m.rebarTop.spacing}
+                fallback={12}
+                min={3}
+                onChange={(v) => upd({ rebarTop: { ...m.rebarTop!, spacing: v } })}
+              />
+            ) : (
+              <Num
+                label="Count each way"
+                value={m.rebarTop.count}
+                fallback={3}
+                min={2}
+                onChange={(v) => upd({ rebarTop: { ...m.rebarTop!, count: Math.round(v) } })}
+              />
+            )
+          ) : (
+            <span />
+          )}
+        </Grid>
+        {!strip ? (
+          <Grid cols={3}>
+            <Field label="Monolithic grade beam">
+              <Select
+                value={m.gradeBeam ? "yes" : "no"}
+                options={[
+                  { value: "no", label: "None" },
+                  { value: "yes", label: "Counted as uplift dead load" },
+                ]}
+                onChange={(v) => upd({ gradeBeam: v === "yes" ? { length: 10, w: 150 } : undefined })}
+              />
+            </Field>
+            {m.gradeBeam ? (
+              <>
+                <Num
+                  label="Length (ft)"
+                  value={m.gradeBeam.length}
+                  fallback={10}
+                  min={0.5}
+                  onChange={(v) => upd({ gradeBeam: { ...m.gradeBeam!, length: v } })}
+                />
+                <Num
+                  label="Weight (plf)"
+                  value={m.gradeBeam.w}
+                  fallback={150}
+                  min={1}
+                  onChange={(v) => upd({ gradeBeam: { ...m.gradeBeam!, w: v } })}
+                />
+              </>
+            ) : null}
+          </Grid>
+        ) : null}
+      </Section>
+      <FootingSetEditor p={p} m={m} upd={upd} />
       <Section title="Other loads">
         <Collapsible title={`${strip ? "Line" : "Point"} loads (${m.extra.length})`} open={m.extra.length > 0}>
           <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
         </Collapsible>
       </Section>
     </>
+  );
+}
+
+/** footing types (F1, F2 …) and the locations they are placed at (S-1 column-load table) */
+function FootingSetEditor({ p, m, upd }: { p: Project; m: FootingSpec; upd: Upd<FootingSpec> }) {
+  const types = m.types ?? [];
+  const locs = m.locations ?? [];
+  const setType = (i: number, patch: Partial<(typeof types)[number]>) =>
+    upd({ types: types.map((t, k) => (k === i ? { ...t, ...patch } : t)) });
+  const setLoc = (i: number, patch: Partial<(typeof locs)[number]>) =>
+    upd({ locations: locs.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+  return (
+    <Section title="Types and locations (footing schedule)">
+      <Hint>
+        With locations entered, each location is designed with its own links: the assigned type, or the smallest passing
+        type. Without types, the geometry above is the only type.
+      </Hint>
+      <Collapsible title={`Footing types (${types.length})`} open={types.length > 0}>
+        {types.map((t, i) => (
+          <Grid key={i} cols={3}>
+            <Field label="Type mark">
+              <TextInput value={t.mark} onChange={(v) => setType(i, { mark: v })} />
+            </Field>
+            <Num label="B (ft)" value={t.B} fallback={m.B} min={0.5} onChange={(v) => setType(i, { B: v })} />
+            <Num label="L (ft)" value={t.L ?? t.B} fallback={t.B} min={0.5} onChange={(v) => setType(i, { L: v })} />
+            <Num label="Thickness (in)" value={t.h} fallback={m.h} min={4} onChange={(v) => setType(i, { h: v })} />
+            <Field label="Bars each way, B & T">
+              <Select
+                value={t.rebar?.size ?? "plain"}
+                options={[
+                  { value: "plain", label: "None (plain)" },
+                  ...Object.keys(BARS).map((b) => ({ value: b, label: b })),
+                ]}
+                onChange={(v) =>
+                  setType(i, v === "plain" ? { rebar: undefined } : { rebar: { size: v, count: t.rebar?.count ?? 3 } })
+                }
+              />
+            </Field>
+            {t.rebar ? (
+              <Num
+                label="Count each way"
+                value={t.rebar.count}
+                fallback={3}
+                min={2}
+                onChange={(v) => setType(i, { rebar: { ...t.rebar!, count: Math.round(v) } })}
+              />
+            ) : (
+              <span />
+            )}
+            <Field label="Top bars">
+              <Select
+                value={t.rebarTop ? "same" : "none"}
+                options={[
+                  { value: "none", label: "None" },
+                  { value: "same", label: "Same as bottom" },
+                ]}
+                onChange={(v) => setType(i, { rebarTop: v === "same" && t.rebar ? { ...t.rebar } : undefined })}
+              />
+            </Field>
+            <SmallButton
+              tone="danger"
+              title="Remove type"
+              onClick={() => upd({ types: types.filter((_, k) => k !== i) })}
+            >
+              Remove
+            </SmallButton>
+          </Grid>
+        ))}
+        <AddButton
+          onClick={() =>
+            upd({
+              types: [
+                ...types,
+                { mark: `F${types.length + 1}`, B: m.B, L: m.L, h: m.h, rebar: m.rebar, rebarTop: m.rebarTop },
+              ],
+            })
+          }
+        >
+          + Footing type
+        </AddButton>
+      </Collapsible>
+      <Collapsible title={`Locations (${locs.length})`} open={locs.length > 0}>
+        {locs.map((x, i) => (
+          <div key={i}>
+            <Grid cols={3}>
+              <Field label="Location">
+                <TextInput value={x.label} onChange={(v) => setLoc(i, { label: v })} />
+              </Field>
+              <Field label="Type">
+                <Select
+                  value={x.type ?? ""}
+                  options={[
+                    { value: "", label: "Smallest passing" },
+                    ...(types.length ? types : [{ mark: m.mark }]).map((t) => ({ value: t.mark, label: t.mark })),
+                  ]}
+                  onChange={(v) => setLoc(i, { type: v || undefined })}
+                />
+              </Field>
+              <Field label="Trib. area (ft²)">
+                <NumberInput value={x.trib} allowEmpty min={0} onChange={(v) => setLoc(i, { trib: v })} />
+              </Field>
+            </Grid>
+            <LinksEditor p={p} m={{ ...m, links: x.links }} onChange={(links) => setLoc(i, { links })} />
+            <ExtraLoadsEditor extra={x.extra} onChange={(e) => setLoc(i, { extra: e })} />
+            <SmallButton
+              tone="danger"
+              title="Remove location"
+              onClick={() => upd({ locations: locs.filter((_, k) => k !== i) })}
+            >
+              Remove location
+            </SmallButton>
+          </div>
+        ))}
+        <AddButton
+          onClick={() => upd({ locations: [...locs, { label: `L${locs.length + 1}`, links: [], extra: [] }] })}
+        >
+          + Location
+        </AddButton>
+      </Collapsible>
+    </Section>
   );
 }
 
@@ -3007,7 +3224,99 @@ function SteelBeamEditor({ p, m, upd }: { p: Project; m: SteelBeamSpec; upd: Upd
         <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as SteelBeamSpec["deflection"] })} />
         <Check checked={m.selfWeight} onChange={(v) => upd({ selfWeight: v })} label="Include member self weight" />
       </Section>
+      <SteelBeamCombinedFields p={p} m={m} upd={upd} />
     </>
+  );
+}
+
+/** collector / wall-top beam: axial load and weak-axis bending (AISC Ch. H) */
+function SteelBeamCombinedFields({ p, m, upd }: { p: Project; m: SteelBeamSpec; upd: Upd<SteelBeamSpec> }) {
+  const dias = p.members.filter((x) => x.kind === "diaphragm");
+  const lines = p.lateral?.lines ?? [];
+  const c = m.combined;
+  const zero = { D: 0, L: 0, Lr: 0, S: 0, W: 0, E: 0 };
+  return (
+    <Section title="Axial load and weak-axis bending (collector / wall-top beam)">
+      <Grid>
+        <Field label="Girt / storefront head wind (site C&C)">
+          <Select
+            value={m.girt ? String(m.girt.zone) : ""}
+            options={[
+              { value: "", label: "None" },
+              { value: "4", label: "Wall zone 4 (interior)" },
+              { value: "5", label: "Wall zone 5 (corner)" },
+            ]}
+            onChange={(v) =>
+              upd({
+                girt: v
+                  ? { trib: m.girt?.trib ?? 5, axis: m.girt?.axis ?? "strong", zone: Number(v) as 4 | 5 }
+                  : undefined,
+              })
+            }
+          />
+        </Field>
+        {m.girt ? (
+          <>
+            <Num
+              label="Tributary height (ft)"
+              value={m.girt.trib}
+              fallback={5}
+              min={0.5}
+              onChange={(v) => upd({ girt: { ...m.girt!, trib: v } })}
+            />
+            <Field label="Wind bends the member about">
+              <Select
+                value={m.girt.axis}
+                options={[
+                  { value: "strong", label: "Strong axis (x)" },
+                  { value: "weak", label: "Weak axis (y)" },
+                ]}
+                onChange={(v) => upd({ girt: { ...m.girt!, axis: v as "strong" | "weak" } })}
+              />
+            </Field>
+          </>
+        ) : null}
+      </Grid>
+      <Grid>
+        <Field label="Collector force from diaphragm">
+          <Select
+            value={m.collector?.diaphragmId ?? ""}
+            options={[{ value: "", label: "None" }, ...dias.map((d) => ({ value: d.id, label: d.mark }))]}
+            onChange={(v) =>
+              upd({ collector: v ? { diaphragmId: v, line: m.collector?.line ?? lines[0]?.name ?? "" } : undefined })
+            }
+          />
+        </Field>
+        {m.collector ? (
+          <Field label="Wall line">
+            <Select
+              value={m.collector.line}
+              options={lines.map((l) => ({ value: l.name, label: `${l.name} (${l.dir})` }))}
+              onChange={(v) => upd({ collector: { ...m.collector!, line: v } })}
+            />
+          </Field>
+        ) : null}
+      </Grid>
+      <Check
+        checked={!!c}
+        onChange={(v) => upd({ combined: v ? { P: { ...zero }, wy: { ...zero } } : undefined })}
+        label="Entered axial load / weak-axis line load"
+      />
+      {c ? (
+        <>
+          <VectorFields label="P (lb, + comp.)" v={c.P} onChange={(v) => upd({ combined: { ...c, P: v } })} />
+          <VectorFields label="w_y (plf)" v={c.wy} onChange={(v) => upd({ combined: { ...c, wy: v } })} />
+          <Grid>
+            <Field label="L_cx (ft, blank = longest span)">
+              <NumberInput value={c.Lcx} allowEmpty min={0.5} onChange={(v) => upd({ combined: { ...c, Lcx: v } })} />
+            </Field>
+            <Field label="L_cy (ft, blank = longest span)">
+              <NumberInput value={c.Lcy} allowEmpty min={0.5} onChange={(v) => upd({ combined: { ...c, Lcy: v } })} />
+            </Field>
+          </Grid>
+        </>
+      ) : null}
+    </Section>
   );
 }
 
@@ -3113,6 +3422,11 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
   const cols = p.members.filter((x) => x.kind === "steelColumn");
   const r = m.rod;
   const setRod = (x: Partial<BasePlateSpec["rod"]>) => upd({ rod: { ...r, ...x } });
+  const pier = m.pier;
+  const setPier = (x: Partial<NonNullable<BasePlateSpec["pier"]>>) => pier && upd({ pier: { ...pier, ...x } });
+  const hp = m.anchorReinf?.shear;
+  const setHp = (x: Partial<NonNullable<typeof hp>>) =>
+    hp && upd({ anchorReinf: { tension: !!m.anchorReinf?.tension, shear: { ...hp, ...x } } });
   return (
     <>
       <Section title="Base plate">
@@ -3275,7 +3589,148 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
             label="Cracked concrete"
           />
         </Grid>
+        <Grid cols={2}>
+          <Field label="Braced bay (lateral line)">
+            <Select
+              value={m.brace?.lineId ?? ""}
+              options={[
+                { value: "", label: "None" },
+                ...(p.lateral?.lines ?? []).filter((l) => l.bays).map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              onChange={(v) => upd({ brace: v ? { lineId: v, side: m.brace?.side ?? "uplift" } : undefined })}
+            />
+          </Field>
+          {m.brace ? (
+            <Field label="Column in the bay">
+              <Select
+                value={m.brace.side}
+                options={[
+                  { value: "uplift", label: "Brace foot (uplift + shear)" },
+                  { value: "compression", label: "Compression column" },
+                ]}
+                onChange={(v) => upd({ brace: { ...m.brace!, side: v } })}
+              />
+            </Field>
+          ) : null}
+        </Grid>
       </Section>
+      <Collapsible title="Pier and anchor reinforcement (ACI 318 17.5.2.1)">
+        <Check
+          checked={!!pier}
+          onChange={(v) =>
+            upd({
+              pier: v
+                ? {
+                    bx: 18,
+                    by: 18,
+                    height: 36,
+                    bars: { size: "#5", n: 4 },
+                    tie: { size: "#3", s: 8 },
+                    clr: 2.25,
+                    hookTop: true,
+                    clrTop: 2,
+                  }
+                : undefined,
+              anchorReinf: v ? m.anchorReinf : undefined,
+            })
+          }
+          label="Concrete pier under the plate (sets the edges and h_a)"
+        />
+        {pier ? (
+          <>
+            <Grid cols={4}>
+              <Field label="Pier b_x (in)">
+                <NumberInput value={pier.bx} min={8} onChange={(v) => setPier({ bx: v ?? pier.bx })} />
+              </Field>
+              <Field label="Pier b_y (in)">
+                <NumberInput value={pier.by} min={8} onChange={(v) => setPier({ by: v ?? pier.by })} />
+              </Field>
+              <Field label="Height (in)">
+                <NumberInput value={pier.height} min={6} onChange={(v) => setPier({ height: v ?? pier.height })} />
+              </Field>
+              <Field label="Footing depth (in)">
+                <NumberInput
+                  value={pier.footingDepth}
+                  allowEmpty
+                  min={6}
+                  onChange={(v) => setPier({ footingDepth: v })}
+                />
+              </Field>
+            </Grid>
+            <Grid cols={4}>
+              <Field label="Verticals">
+                <Select
+                  value={pier.bars.size}
+                  options={Object.keys(BARS)}
+                  onChange={(v) => setPier({ bars: { ...pier.bars, size: v } })}
+                />
+              </Field>
+              <Field label="No. of verticals">
+                <NumberInput
+                  value={pier.bars.n}
+                  min={4}
+                  step="1"
+                  onChange={(v) => setPier({ bars: { ...pier.bars, n: v ?? 4 } })}
+                />
+              </Field>
+              <Field label="Ties">
+                <Select
+                  value={pier.tie.size}
+                  options={Object.keys(BARS)}
+                  onChange={(v) => setPier({ tie: { ...pier.tie, size: v } })}
+                />
+              </Field>
+              <Field label="Tie spacing (in)">
+                <NumberInput
+                  value={pier.tie.s}
+                  min={2}
+                  onChange={(v) => setPier({ tie: { ...pier.tie, s: v ?? 8 } })}
+                />
+              </Field>
+            </Grid>
+            <Grid cols={4}>
+              <Field label="Clear cover to ties (in)">
+                <NumberInput value={pier.clr} min={1.5} onChange={(v) => setPier({ clr: v ?? pier.clr })} />
+              </Field>
+              <Field label="Top cover over bars (in)">
+                <NumberInput value={pier.clrTop} min={0} onChange={(v) => setPier({ clrTop: v ?? pier.clrTop })} />
+              </Field>
+              <Check checked={pier.hookTop} onChange={(v) => setPier({ hookTop: v })} label="Verticals hooked at top" />
+              <Check
+                checked={!!m.anchorReinf?.tension}
+                onChange={(v) => upd({ anchorReinf: { ...m.anchorReinf, tension: v } })}
+                label="Verticals as tension anchor reinf."
+              />
+            </Grid>
+            <Check
+              checked={!!m.anchorReinf?.shear}
+              onChange={(v) =>
+                upd({
+                  anchorReinf: {
+                    tension: !!m.anchorReinf?.tension,
+                    shear: v ? { bar: "#4", nPerDir: 2, legs: 2, legLength: 15, hook: true } : undefined,
+                  },
+                })
+              }
+              label="Hairpins as shear anchor reinforcement"
+            />
+            {hp ? (
+              <Grid cols={4}>
+                <Field label="Hairpin bar">
+                  <Select value={hp.bar} options={Object.keys(BARS)} onChange={(v) => setHp({ bar: v })} />
+                </Field>
+                <Field label="Hairpins in shear direction">
+                  <NumberInput value={hp.nPerDir} min={1} step="1" onChange={(v) => setHp({ nPerDir: v ?? 1 })} />
+                </Field>
+                <Field label="Leg beyond anchor (in)">
+                  <NumberInput value={hp.legLength} min={4} onChange={(v) => setHp({ legLength: v ?? hp.legLength })} />
+                </Field>
+                <Check checked={hp.hook} onChange={(v) => setHp({ hook: v })} label="Hooked leg ends" />
+              </Grid>
+            ) : null}
+          </>
+        ) : null}
+      </Collapsible>
       <Collapsible title="Additional unfactored base forces (by load type)">
         <VectorFields label="P (lb)" v={m.P} onChange={(v) => upd({ P: v })} />
         <VectorFields label="M (lb-ft)" v={m.M} onChange={(v) => upd({ M: v })} />
@@ -4703,6 +5158,59 @@ function SteelTrussEditor({ p, m, upd }: { p: Project; m: SteelTrussSpec; upd: U
             <NumberInput value={m.U} min={0.4} max={1} onChange={(v) => upd({ U: v ?? 1 })} />
           </Field>
         </Grid>
+        <Grid cols={4}>
+          {(["chord", "web"] as const).map((g) => {
+            const c = m.tensionConn?.[g] ?? { kind: "entered" as const };
+            const set = (x: NonNullable<SteelTrussSpec["tensionConn"]>["chord"]) =>
+              upd({
+                tensionConn: {
+                  chord: m.tensionConn?.chord ?? { kind: "entered" },
+                  web: m.tensionConn?.web ?? { kind: "entered" },
+                  [g]: x,
+                },
+              });
+            return (
+              <Fragment key={g}>
+                <Field label={`${g === "chord" ? "Chord" : "Web"} tension end (Table D3.1)`}>
+                  <Select
+                    value={c.kind}
+                    options={[
+                      { value: "entered", label: "Entered A_n / A_g, U" },
+                      { value: "welded", label: "Welded all around (case 1)" },
+                      { value: "gusset", label: "Slotted concentric gusset (case 5 / 6)" },
+                    ]}
+                    onChange={(v) =>
+                      set(v === "gusset" ? { kind: "gusset", l: 6, slot: 0.5 } : { kind: v as "welded" | "entered" })
+                    }
+                  />
+                </Field>
+                {c.kind === "gusset" ? (
+                  <>
+                    <Num
+                      label="Weld length l (in)"
+                      value={c.l}
+                      fallback={6}
+                      min={1}
+                      onChange={(v) => set({ ...c, l: v })}
+                    />
+                    <Num
+                      label="Slot width (in)"
+                      value={c.slot}
+                      fallback={0.5}
+                      min={0.125}
+                      onChange={(v) => set({ ...c, slot: v })}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span />
+                    <span />
+                  </>
+                )}
+              </Fragment>
+            );
+          })}
+        </Grid>
       </Section>
       <Section title="Loads">
         <DeadField
@@ -5363,9 +5871,22 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
               onChange={(v) => upd({ spacing: Number(v) })}
             />
           </Field>
-          <Field label="Wind W, C&C (psf)">
-            <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={String(m.windZone ?? "entered")}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "4", label: "Zone 4 (interior)" },
+                { value: "5", label: "Zone 5 (corner)" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (Number(v) as 4 | 5) })}
+            />
           </Field>
+          {m.windZone ? null : (
+            <Field label="Wind W, C&C (psf)">
+              <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+            </Field>
+          )}
           <Field label="Deflection limit H /">
             <Select
               value={String(m.deflLimit)}
@@ -5375,15 +5896,137 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
           </Field>
         </Grid>
       </Section>
+      <Section title="Parapet (stud cantilevered above the top support)">
+        <Check
+          checked={!!m.cantilever}
+          onChange={(v) => upd({ cantilever: v ? { length: 3, W: m.W || 30, deflLimit: 180 } : undefined })}
+          label="Stud extends above the top support (bypass clip)"
+        />
+        {m.cantilever ? (
+          <Grid cols={4}>
+            <Field label="Cantilever length (ft)">
+              <NumberInput
+                value={m.cantilever.length}
+                min={0.1}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, length: num(v, 3) } })}
+              />
+            </Field>
+            <Field label="Parapet pressure, strength (psf)">
+              <NumberInput
+                value={m.cantilever.W}
+                min={0}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, W: num(v, 0) } })}
+              />
+            </Field>
+            <Field label="Tip deflection limit 2a /">
+              <Select
+                value={String(m.cantilever.deflLimit)}
+                options={["120", "180", "240", "360"]}
+                onChange={(v) => upd({ cantilever: { ...m.cantilever!, deflLimit: Number(v) } })}
+              />
+            </Field>
+          </Grid>
+        ) : null}
+      </Section>
+      <Section title="Stud top connection">
+        <Field label="Type">
+          <Select
+            value={m.top?.type ?? "none"}
+            options={[
+              { value: "none", label: "Not checked" },
+              { value: "screwedTrack", label: "Screwed to the track" },
+              { value: "deflectionTrack", label: "Deflection track (slip)" },
+              { value: "slipClip", label: "Slip clip at each stud" },
+            ]}
+            onChange={(v) => {
+              if (v === "none") return upd({ top: undefined });
+              const type = v as NonNullable<CfsWallSpec["top"]>["type"];
+              const st = SSMA_T[Number(m.designation.split("-")[1])] ?? 0.0566;
+              upd({
+                top: {
+                  ...m.top,
+                  type,
+                  clip: type === "slipClip" ? (m.top?.clip ?? { model: "Enter clip model", Pa: 500 }) : m.top?.clip,
+                  screws:
+                    type === "deflectionTrack"
+                      ? m.top?.screws
+                      : (m.top?.screws ?? { n: 2, size: "No. 10", t1: 0.0566, Fu1: 65000, t2: st, Fu2: 65000 }),
+                },
+              });
+            }}
+          />
+        </Field>
+        {m.top
+          ? (() => {
+              const tc = m.top;
+              const set = (x: Partial<NonNullable<CfsWallSpec["top"]>>) => upd({ top: { ...tc, ...x } });
+              const sc = tc.screws;
+              const setS = (x: Partial<NonNullable<typeof sc>>) => sc && set({ screws: { ...sc, ...x } });
+              return (
+                <>
+                  <Grid cols={4}>
+                    {tc.type === "deflectionTrack" ? (
+                      <Field label="Track-leg allowable per stud (lb)">
+                        <NumberInput value={tc.trackPa} allowEmpty min={1} onChange={(v) => set({ trackPa: v })} />
+                      </Field>
+                    ) : null}
+                    {tc.type === "slipClip" && tc.clip ? (
+                      <>
+                        <Field label="Clip model">
+                          <TextInput value={tc.clip.model} onChange={(v) => set({ clip: { ...tc.clip!, model: v } })} />
+                        </Field>
+                        <Field label="Clip allowable (lb)">
+                          <NumberInput
+                            value={tc.clip.Pa}
+                            min={1}
+                            onChange={(v) => set({ clip: { ...tc.clip!, Pa: num(v, 500) } })}
+                          />
+                        </Field>
+                      </>
+                    ) : null}
+                    <Field label="Source">
+                      <TextInput value={tc.source ?? ""} onChange={(v) => set({ source: v || undefined })} />
+                    </Field>
+                  </Grid>
+                  {sc ? (
+                    <Grid cols={4}>
+                      <Field label="Screws per stud">
+                        <NumberInput value={sc.n} min={1} onChange={(v) => setS({ n: Math.round(num(v, 2)) })} />
+                      </Field>
+                      <Field label="Screw size">
+                        <Select value={sc.size} options={Object.keys(SCREW_D)} onChange={(v) => setS({ size: v })} />
+                      </Field>
+                      <Field label="t₁ under head (in)">
+                        <NumberInput value={sc.t1} min={0.01} onChange={(v) => setS({ t1: num(v, 0.0566) })} />
+                      </Field>
+                      <Field label="F_u1 (psi)">
+                        <NumberInput value={sc.Fu1} min={1} onChange={(v) => setS({ Fu1: num(v, 65000) })} />
+                      </Field>
+                      <Field label="t₂ (in)">
+                        <NumberInput value={sc.t2} min={0.01} onChange={(v) => setS({ t2: num(v, 0.0566) })} />
+                      </Field>
+                      <Field label="F_u2 (psi)">
+                        <NumberInput value={sc.Fu2} min={1} onChange={(v) => setS({ Fu2: num(v, 65000) })} />
+                      </Field>
+                      <Field label="Screw shear P_ss (lb, manufacturer)">
+                        <NumberInput value={sc.Pss} allowEmpty min={1} onChange={(v) => setS({ Pss: v })} />
+                      </Field>
+                    </Grid>
+                  ) : null}
+                </>
+              );
+            })()
+          : null}
+      </Section>
       <Section title="Allowable strengths from the stud load table (ASD)">
         <Grid cols={4}>
           <Field label="P_a (lb)">
             <NumberInput value={t.Pa} min={1} onChange={(v) => upd({ table: { ...t, Pa: num(v, 1000) } })} />
           </Field>
-          <Field label="M_a (lb-in)">
-            <NumberInput value={t.Ma} min={1} onChange={(v) => upd({ table: { ...t, Ma: num(v, 1000) } })} />
+          <Field label="M_a (lb-in, blank = AISI S100)">
+            <NumberInput value={t.Ma} allowEmpty min={1} onChange={(v) => upd({ table: { ...t, Ma: v } })} />
           </Field>
-          <Field label="V_a (lb)">
+          <Field label="V_a (lb, blank = AISI S100)">
             <NumberInput value={t.Va} allowEmpty min={1} onChange={(v) => upd({ table: { ...t, Va: v } })} />
           </Field>
           <Field label="Web crippling (lb)">
@@ -5398,6 +6041,384 @@ function CfsWallEditor({ p, m, upd }: { p: Project; m: CfsWallSpec; upd: Upd<Cfs
           onChange={(v) => upd({ table: { ...t, verified: v } })}
           label="Values checked against the current table"
         />
+      </Section>
+    </>
+  );
+}
+
+function PurlinEditor({ p, m, upd }: { p: Project; m: PurlinSpec; upd: Upd<PurlinSpec> }) {
+  const num = (v: number | undefined, d: number) => v ?? d;
+  const t = m.table;
+  const setT = (x: Partial<NonNullable<PurlinSpec["table"]>>) =>
+    upd({ table: { source: "manufacturer table", verified: false, ...t, ...x } });
+  return (
+    <>
+      <Section title="Cold-formed steel purlin">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Shape">
+            <Select
+              value={m.shape}
+              options={[
+                { value: "Z", label: "Lipped Z" },
+                { value: "C", label: "Lipped C" },
+              ]}
+              onChange={(v) => upd({ shape: v as "Z" | "C", theta: v === "Z" ? 50 : 90 })}
+            />
+          </Field>
+          <Field label="F_y (psi)">
+            <Select
+              value={String(m.Fy)}
+              options={["50000", "55000", "57000"]}
+              onChange={(v) => upd({ Fy: Number(v) })}
+            />
+          </Field>
+          <Field label="Depth D (in)">
+            <NumberInput value={m.D} min={2} onChange={(v) => upd({ D: num(v, 8) })} />
+          </Field>
+          <Field label="Flange B (in)">
+            <NumberInput value={m.B} min={1} onChange={(v) => upd({ B: num(v, 2.5) })} />
+          </Field>
+          <Field label="Lip d (in)">
+            <NumberInput value={m.d} min={0.1} onChange={(v) => upd({ d: num(v, 0.91) })} />
+          </Field>
+          <Field label="Lip angle (°)">
+            <NumberInput value={m.theta} min={30} max={90} onChange={(v) => upd({ theta: num(v, 90) })} />
+          </Field>
+          <Field label="Thickness t (in)">
+            <NumberInput value={m.t} min={0.03} onChange={(v) => upd({ t: num(v, 0.075) })} />
+          </Field>
+          <Field label="Inside radius R (in)">
+            <NumberInput value={m.R} min={0} onChange={(v) => upd({ R: num(v, 0.25) })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Layout and roof">
+        <SpansFields spans={m.spans} onChange={(x) => upd({ spans: x.spans ?? m.spans })} cantilevers={false} />
+        <Grid cols={4}>
+          <Field label="Spacing (ft)">
+            <NumberInput value={m.spacing} min={0.5} onChange={(v) => upd({ spacing: num(v, 5) })} />
+          </Field>
+          <Field label="Sag-rod lines per span">
+            <Select
+              value={String(m.sagRods)}
+              options={["0", "1", "2", "3"]}
+              onChange={(v) => upd({ sagRods: Number(v) })}
+            />
+          </Field>
+          <Field label="Roof">
+            <Select
+              value={m.roof}
+              options={[
+                { value: "throughFastened", label: "Through-fastened" },
+                { value: "standingSeam", label: "Standing seam" },
+              ]}
+              onChange={(v) => upd({ roof: v as PurlinSpec["roof"] })}
+            />
+          </Field>
+          {m.spans.length > 1 ? (
+            <Field label="Nested lap each side (ft)">
+              <NumberInput value={m.lap} allowEmpty min={0} onChange={(v) => upd({ lap: v })} />
+            </Field>
+          ) : null}
+        </Grid>
+      </Section>
+      <Section title="Loads (psf on the purlin; self weight added)">
+        <Grid cols={4}>
+          <Field label="Dead (psf)">
+            <NumberInput value={m.deadPsf} min={0} onChange={(v) => upd({ deadPsf: num(v, 3) })} />
+          </Field>
+          <Field label="Roof live (psf)">
+            <NumberInput value={m.roofLive} min={0} onChange={(v) => upd({ roofLive: num(v, 0) })} />
+          </Field>
+          <Field label="Snow (psf)">
+            <NumberInput value={m.snow} min={0} onChange={(v) => upd({ snow: num(v, 0) })} />
+          </Field>
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={m.windZone ?? "entered"}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "1'", label: "Zone 1'" },
+                { value: "1", label: "Zone 1" },
+                { value: "2", label: "Zone 2" },
+                { value: "3", label: "Zone 3" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (v as PurlinSpec["windZone"]) })}
+            />
+          </Field>
+          {m.windZone ? null : (
+            <>
+              <Field label="Wind uplift, C&C (psf)">
+                <NumberInput value={m.Wup} min={0} onChange={(v) => upd({ Wup: num(v, 0) })} />
+              </Field>
+              <Field label="Wind downward, C&C (psf)">
+                <NumberInput value={m.Wdown} min={0} onChange={(v) => upd({ Wdown: num(v, 0) })} />
+              </Field>
+            </>
+          )}
+          <Field label="Deflection limit L /">
+            <Select
+              value={String(m.deflLimit)}
+              options={["120", "150", "180", "240"]}
+              onChange={(v) => upd({ deflLimit: Number(v) })}
+            />
+          </Field>
+          <Field label="C_b">
+            <NumberInput value={m.Cb} min={1} max={2.3} onChange={(v) => upd({ Cb: num(v, 1) })} />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Manufacturer table (blank = AISI S100, computed)">
+        <Grid cols={4}>
+          <Field label="M_a fully braced (lb-in)">
+            <NumberInput value={t?.Ma} allowEmpty min={1} onChange={(v) => setT({ Ma: v })} />
+          </Field>
+          <Field label="M_ad distortional (lb-in)">
+            <NumberInput value={t?.Mad} allowEmpty min={1} onChange={(v) => setT({ Mad: v })} />
+          </Field>
+          <Field label="V_a (lb)">
+            <NumberInput value={t?.Va} allowEmpty min={1} onChange={(v) => setT({ Va: v })} />
+          </Field>
+          <Field label="I_x (in⁴)">
+            <NumberInput value={t?.Ix} allowEmpty min={0.01} onChange={(v) => setT({ Ix: v })} />
+          </Field>
+        </Grid>
+        {t ? (
+          <>
+            <Field label="Table source">
+              <TextInput value={t.source} onChange={(v) => setT({ source: v })} />
+            </Field>
+            <Check
+              checked={t.verified}
+              onChange={(v) => setT({ verified: v })}
+              label="Values checked against the current table"
+            />
+          </>
+        ) : null}
+      </Section>
+    </>
+  );
+}
+
+function CfsOpeningEditor({ p, m, upd }: { p: Project; m: CfsOpeningSpec; upd: Upd<CfsOpeningSpec> }) {
+  const num = (v: number | undefined, d: number) => v ?? d;
+  const piece = (k: "head" | "sill", label: string) => {
+    const x = m[k];
+    const set = (y: Partial<CfsOpeningSpec["head"]>) => upd({ [k]: { ...x, ...y } } as Partial<CfsOpeningSpec>);
+    return (
+      <Grid cols={4}>
+        <Field label={`${label} stud (SSMA)`}>
+          <TextInput value={x.designation} onChange={(v) => set({ designation: v.toUpperCase() })} />
+        </Field>
+        <Field label={`${label} build`}>
+          <Select
+            value={x.build}
+            options={[
+              { value: "single", label: "Single" },
+              { value: "backToBack", label: "Back-to-back (2)" },
+              { value: "boxed", label: "Boxed (stud + track)" },
+            ]}
+            onChange={(v) => set({ build: v as CfsOpeningSpec["head"]["build"] })}
+          />
+        </Field>
+        {x.build === "boxed" ? (
+          <Field label="Track (SSMA)">
+            <TextInput value={x.track ?? ""} onChange={(v) => set({ track: v.toUpperCase() || undefined })} />
+          </Field>
+        ) : null}
+      </Grid>
+    );
+  };
+  return (
+    <>
+      <Section title="Opening (cold-formed steel, wind)">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Opening width (ft)">
+            <NumberInput value={m.width} min={0.5} onChange={(v) => upd({ width: num(v, 6) })} />
+          </Field>
+          <Field label="Head height (ft)">
+            <NumberInput value={m.headHeight} min={1} onChange={(v) => upd({ headHeight: num(v, 7) })} />
+          </Field>
+          <Field label="Sill height (ft, 0 = door)">
+            <NumberInput value={m.sillHeight} min={0} onChange={(v) => upd({ sillHeight: num(v, 0) })} />
+          </Field>
+          <Field label="Wall height (ft)">
+            <NumberInput value={m.wallHeight} min={2} onChange={(v) => upd({ wallHeight: num(v, 12) })} />
+          </Field>
+          <Field label="Stud spacing (in)">
+            <Select
+              value={String(m.spacing)}
+              options={["12", "16", "19.2", "24"]}
+              onChange={(v) => upd({ spacing: Number(v) })}
+            />
+          </Field>
+          <Field label="F_y (psi)">
+            <Select value={String(m.Fy)} options={["33000", "50000"]} onChange={(v) => upd({ Fy: Number(v) })} />
+          </Field>
+          <Field label="Wind zone (site C&C)">
+            <Select
+              value={String(m.windZone ?? "entered")}
+              options={[
+                { value: "entered", label: "Entered psf" },
+                { value: "4", label: "Zone 4 (interior)" },
+                { value: "5", label: "Zone 5 (corner)" },
+              ]}
+              onChange={(v) => upd({ windZone: v === "entered" ? undefined : (Number(v) as 4 | 5) })}
+            />
+          </Field>
+          {m.windZone ? null : (
+            <Field label="Wind W, C&C (psf)">
+              <NumberInput value={m.W} min={0} onChange={(v) => upd({ W: num(v, 0) })} />
+            </Field>
+          )}
+          <Field label="Head / sill deflection L /">
+            <Select
+              value={String(m.headDeflLimit)}
+              options={["240", "360", "600"]}
+              onChange={(v) => upd({ headDeflLimit: Number(v) })}
+            />
+          </Field>
+          <Field label="Jamb deflection H /">
+            <Select
+              value={String(m.jambDeflLimit)}
+              options={["240", "360", "600", "720"]}
+              onChange={(v) => upd({ jambDeflLimit: Number(v) })}
+            />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Members">
+        {piece("head", "Head")}
+        {m.sillHeight > 0 ? piece("sill", "Sill") : null}
+        <Grid cols={4}>
+          <Field label="Jamb stud (SSMA)">
+            <TextInput
+              value={m.jamb.designation}
+              onChange={(v) => upd({ jamb: { ...m.jamb, designation: v.toUpperCase() } })}
+            />
+          </Field>
+          <Field label="Jamb studs each side (blank = required)">
+            <NumberInput value={m.jamb.n} allowEmpty min={1} onChange={(v) => upd({ jamb: { ...m.jamb, n: v } })} />
+          </Field>
+        </Grid>
+      </Section>
+    </>
+  );
+}
+
+function HandCalcEditor({ p, m, upd }: { p: Project; m: HandCalcSpec; upd: Upd<HandCalcSpec> }) {
+  type Row = HandCalcSpec["rows"][number];
+  const setRow = (i: number, r: Row) => upd({ rows: m.rows.map((x, j) => (j === i ? r : x)) });
+  const blank: Record<Row["type"], Row> = {
+    heading: { type: "heading", text: "" },
+    row: { type: "row", label: "", value: "" },
+    table: { type: "table", head: ["", ""], rows: [] },
+  };
+  const btn = "rounded border border-border px-2 py-0.5 text-xs hover:bg-muted";
+  const tableText = (t: Extract<Row, { type: "table" }>) => [t.head, ...t.rows].map((r) => r.join(" | ")).join("\n");
+  const parseTable = (txt: string) => {
+    const lines = txt.split("\n").map((l) => l.split("|").map((c) => c.trim()));
+    return { head: lines[0] ?? [], rows: lines.slice(1) };
+  };
+  return (
+    <>
+      <Section title="Hand calculation sheet">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={4}>
+          <Field label="Sheet title">
+            <TextInput value={m.title} onChange={(v) => upd({ title: v })} />
+          </Field>
+          <Field label="Sheet number (blank = sequence)">
+            <TextInput value={m.sheetLabel ?? ""} onChange={(v) => upd({ sheetLabel: v || undefined })} />
+          </Field>
+          <Field label="Place after">
+            <Select
+              value={m.follows ?? ""}
+              options={[
+                { value: "", label: "Package order" },
+                ...p.members.filter((x) => x.id !== m.id).map((x) => ({ value: x.id, label: x.mark })),
+              ]}
+              onChange={(v) => upd({ follows: v || undefined })}
+            />
+          </Field>
+          <Field label="Result line (blank = none)">
+            <TextInput value={m.result} onChange={(v) => upd({ result: v })} />
+          </Field>
+        </Grid>
+        <p className="text-xs text-muted-foreground">
+          Cross-references: {"{{sheet:BP1}}"} prints the sheet number, {"{{page:BP1}}"} the page (PDF export; sheet
+          number in print).
+        </p>
+      </Section>
+      <Section title="Rows">
+        {m.rows.map((r, i) => (
+          <div key={i} className="space-y-1 border-b border-border pb-2">
+            <div className="flex items-center gap-2">
+              <Select
+                value={r.type}
+                options={[
+                  { value: "heading", label: "Heading" },
+                  { value: "row", label: "Label / value" },
+                  { value: "table", label: "Table" },
+                ]}
+                onChange={(v) => setRow(i, blank[v as Row["type"]])}
+              />
+              <button type="button" className={btn} onClick={() => upd({ rows: m.rows.filter((_, j) => j !== i) })}>
+                Remove
+              </button>
+            </div>
+            {r.type === "heading" ? (
+              <TextInput value={r.text} onChange={(v) => setRow(i, { ...r, text: v })} placeholder="Heading" />
+            ) : r.type === "row" ? (
+              <Grid cols={4}>
+                <Field label="Label">
+                  <TextInput value={r.label} onChange={(v) => setRow(i, { ...r, label: v })} />
+                </Field>
+                <Field label="Value / equation">
+                  <TextInput value={r.value} onChange={(v) => setRow(i, { ...r, value: v })} />
+                </Field>
+                <Field label="D/C (blank = none)">
+                  <NumberInput value={r.ratio} allowEmpty min={0} onChange={(v) => setRow(i, { ...r, ratio: v })} />
+                </Field>
+                <Field label="Result">
+                  <Select
+                    value={r.pass === undefined ? "auto" : r.pass ? "pass" : "fail"}
+                    options={[
+                      { value: "auto", label: "From D/C / none" },
+                      { value: "pass", label: "PASS" },
+                      { value: "fail", label: "FAIL" },
+                    ]}
+                    onChange={(v) => setRow(i, { ...r, pass: v === "auto" ? undefined : v === "pass" })}
+                  />
+                </Field>
+              </Grid>
+            ) : (
+              <>
+                <TextInput
+                  value={r.caption ?? ""}
+                  onChange={(v) => setRow(i, { ...r, caption: v || undefined })}
+                  placeholder="Caption"
+                />
+                <textarea
+                  className={inputCls}
+                  rows={4}
+                  value={tableText(r)}
+                  placeholder="Header 1 | Header 2&#10;value | value"
+                  onChange={(e) => setRow(i, { ...r, ...parseTable(e.target.value) })}
+                />
+              </>
+            )}
+          </div>
+        ))}
+        <div className="flex gap-2">
+          {(["heading", "row", "table"] as const).map((t) => (
+            <button key={t} type="button" className={btn} onClick={() => upd({ rows: [...m.rows, blank[t]] })}>
+              Add {t === "row" ? "label / value" : t}
+            </button>
+          ))}
+        </div>
       </Section>
     </>
   );
@@ -5663,5 +6684,374 @@ function CrawlSpaceEditor({ p, m, upd }: { p: Project; m: CrawlSpaceSpec; upd: U
         />
       </Grid>
     </Section>
+  );
+}
+
+type BoltFields = { d: number; group: "A" | "B" | "A307"; threads: "N" | "X" };
+
+function BoltSpecFields<T extends BoltFields>({ b, set }: { b: T; set: (x: Partial<T>) => void }) {
+  return (
+    <Grid cols={3}>
+      <Num
+        label="Bolt diameter (in)"
+        value={b.d}
+        fallback={0.75}
+        min={0.375}
+        onChange={(v) => set({ d: v } as Partial<T>)}
+      />
+      <Field label="Bolt group (Table J3.2)">
+        <Select
+          value={b.group}
+          options={[
+            { value: "A", label: "Group A (A325)" },
+            { value: "B", label: "Group B (A490)" },
+            { value: "A307", label: "A307" },
+          ]}
+          onChange={(v) => set({ group: v as T["group"] } as Partial<T>)}
+        />
+      </Field>
+      <Field label="Threads">
+        <Select
+          value={b.threads}
+          options={[
+            { value: "N", label: "N — included in shear plane" },
+            { value: "X", label: "X — excluded" },
+          ]}
+          onChange={(v) => set({ threads: v as T["threads"] } as Partial<T>)}
+        />
+      </Field>
+    </Grid>
+  );
+}
+
+const PLATE_GRADES = STEEL_GRADES.filter((g) => g.families === "plate" || (g.families as string[]).includes("W")).map(
+  (g) => ({ value: g.id, label: g.label }),
+);
+
+function AngleBraceEditor({ p, m, upd }: { p: Project; m: AngleBraceSpec; upd: Upd<AngleBraceSpec> }) {
+  const lines = p.lateral?.lines ?? [];
+  const setB = (x: Partial<AngleBraceSpec["bolts"]>) => upd({ bolts: { ...m.bolts, ...x } });
+  const setG = (x: Partial<AngleBraceSpec["gusset"]>) => upd({ gusset: { ...m.gusset, ...x } });
+  return (
+    <>
+      <Section title="Single-angle tension brace">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Angle">
+            <Select
+              value={m.shape}
+              options={ANGLE_NAMES.map((n) => ({ value: n, label: n }))}
+              onChange={(v) => upd({ shape: v })}
+            />
+          </Field>
+          <Field label="Grade">
+            <Select value={m.grade} options={PLATE_GRADES} onChange={(v) => upd({ grade: v })} />
+          </Field>
+          <Field label="Method">
+            <Select
+              value={m.method}
+              options={[
+                { value: "LRFD", label: "LRFD" },
+                { value: "ASD", label: "ASD" },
+              ]}
+              onChange={(v) => upd({ method: v as AngleBraceSpec["method"] })}
+            />
+          </Field>
+          <Num
+            label="Work-point length (ft)"
+            value={m.length}
+            fallback={15}
+            min={1}
+            onChange={(v) => upd({ length: v })}
+          />
+          <Field label="Connected leg">
+            <Select
+              value={m.leg}
+              options={[
+                { value: "long", label: "Long leg" },
+                { value: "short", label: "Short leg" },
+              ]}
+              onChange={(v) => upd({ leg: v as AngleBraceSpec["leg"] })}
+            />
+          </Field>
+          <Field label="Braced bay (lateral line)">
+            <Select
+              value={m.brace?.lineId ?? ""}
+              options={[
+                { value: "", label: "None — entered force" },
+                ...lines.map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              onChange={(v) => upd({ brace: v ? { lineId: v } : undefined })}
+            />
+          </Field>
+        </Grid>
+        <Check
+          checked={m.crossing}
+          onChange={(v) => upd({ crossing: v })}
+          label="X-brace bolted at the crossing (slenderness on L/2)"
+        />
+        <VectorFields label="T (lb)" v={m.T} onChange={(v) => upd({ T: v })} />
+      </Section>
+      <Section title="Bolts and gusset">
+        <BoltSpecFields b={m.bolts} set={setB} />
+        <Grid cols={3}>
+          <Num
+            label="Bolts in the line"
+            value={m.bolts.n}
+            fallback={2}
+            min={2}
+            onChange={(v) => setB({ n: Math.round(v) })}
+          />
+          <Num label="Spacing s (in)" value={m.bolts.s} fallback={3} min={1} onChange={(v) => setB({ s: v })} />
+          <Num
+            label="End distance on angle (in)"
+            value={m.bolts.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setB({ le: v })}
+          />
+          <Num
+            label="Gage from heel g (in)"
+            value={m.bolts.g}
+            fallback={1.75}
+            min={0.5}
+            onChange={(v) => setB({ g: v })}
+          />
+          <Num
+            label="Gusset thickness (in)"
+            value={m.gusset.t}
+            fallback={0.375}
+            min={0.125}
+            onChange={(v) => setG({ t: v })}
+          />
+          <Field label="Gusset grade">
+            <Select value={m.gusset.grade} options={PLATE_GRADES} onChange={(v) => setG({ grade: v })} />
+          </Field>
+          <Num
+            label="End distance on gusset (in)"
+            value={m.gusset.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setG({ le: v })}
+          />
+          <Num
+            label="Bolt line to gusset edge (in)"
+            value={m.gusset.et}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setG({ et: v })}
+          />
+        </Grid>
+        <WeldFields weld={m.gusset.weld} onChange={(w) => setG({ weld: w })} label="Gusset-to-frame fillet weld" />
+      </Section>
+    </>
+  );
+}
+
+function WeldFields({
+  weld,
+  onChange,
+  label,
+}: {
+  weld?: { w: number; L: number; FEXX: number; theta: number };
+  onChange: (w: { w: number; L: number; FEXX: number; theta: number } | undefined) => void;
+  label: string;
+}) {
+  return (
+    <>
+      <Check
+        checked={!!weld}
+        onChange={(v) => onChange(v ? { w: 0.25, L: 12, FEXX: 70, theta: 0 } : undefined)}
+        label={label}
+      />
+      {weld ? (
+        <Grid cols={3}>
+          <Num
+            label="Fillet size w (in)"
+            value={weld.w}
+            fallback={0.25}
+            min={0.125}
+            onChange={(v) => onChange({ ...weld, w: v })}
+          />
+          <Num
+            label="Total length L (in)"
+            value={weld.L}
+            fallback={12}
+            min={1}
+            onChange={(v) => onChange({ ...weld, L: v })}
+          />
+          <Num
+            label="F_EXX (ksi)"
+            value={weld.FEXX}
+            fallback={70}
+            min={60}
+            onChange={(v) => onChange({ ...weld, FEXX: v })}
+          />
+          <Num
+            label="Load angle θ (deg)"
+            value={weld.theta}
+            fallback={0}
+            min={0}
+            onChange={(v) => onChange({ ...weld, theta: v })}
+          />
+        </Grid>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: Upd<ConnectionSpec> }) {
+  const setB = (x: Partial<ConnectionSpec["bolts"]>) => upd({ bolts: { ...m.bolts, ...x } });
+  const setP = (x: Partial<ConnectionSpec["plate"]>) => upd({ plate: { ...m.plate, ...x } });
+  const setM = (x: Partial<ConnectionSpec["member"]>) => upd({ member: { ...m.member, ...x } });
+  const axial = m.type !== "shearTab";
+  return (
+    <>
+      <Section title="Steel connection">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Type">
+            <Select
+              value={m.type}
+              options={[
+                { value: "shearTab", label: "Shear tab" },
+                { value: "knifePlate", label: "Knife plate, through-bolts (HSS)" },
+                { value: "gusset", label: "Brace gusset" },
+                { value: "splice", label: "Truss chord splice" },
+              ]}
+              onChange={(v) => upd({ type: v as ConnectionSpec["type"] })}
+            />
+          </Field>
+          <Field label="Method">
+            <Select
+              value={m.method}
+              options={[
+                { value: "LRFD", label: "LRFD" },
+                { value: "ASD", label: "ASD" },
+              ]}
+              onChange={(v) => upd({ method: v as ConnectionSpec["method"] })}
+            />
+          </Field>
+        </Grid>
+        <Hint>
+          {axial ? "Axial force, + tension" : "Shear"} by load type; reactions linked in the load path below are added.
+        </Hint>
+        <VectorFields label={axial ? "P (lb)" : "V (lb)"} v={m.F} onChange={(v) => upd({ F: v })} />
+        <Collapsible title={`Entered point loads (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+        </Collapsible>
+      </Section>
+      <Section title="Bolts">
+        <BoltSpecFields b={m.bolts} set={setB} />
+        <Grid cols={3}>
+          <Num
+            label="Lines across the force"
+            value={m.bolts.nLines}
+            fallback={1}
+            min={1}
+            onChange={(v) => setB({ nLines: Math.round(v) })}
+          />
+          <Num
+            label="Bolts per line"
+            value={m.bolts.nPerLine}
+            fallback={3}
+            min={1}
+            onChange={(v) => setB({ nPerLine: Math.round(v) })}
+          />
+          <Num label="Spacing s (in)" value={m.bolts.s} fallback={3} min={1} onChange={(v) => setB({ s: v })} />
+          {m.bolts.nLines > 1 ? (
+            <Num
+              label="Gage between lines (in)"
+              value={m.bolts.sg}
+              fallback={3}
+              min={1}
+              onChange={(v) => setB({ sg: v })}
+            />
+          ) : null}
+        </Grid>
+      </Section>
+      <Section title="Plate and connected member">
+        <Grid cols={3}>
+          <Num
+            label="Plate thickness (in)"
+            value={m.plate.t}
+            fallback={0.375}
+            min={0.125}
+            onChange={(v) => setP({ t: v })}
+          />
+          <Field label="Plate grade">
+            <Select value={m.plate.grade} options={PLATE_GRADES} onChange={(v) => setP({ grade: v })} />
+          </Field>
+          <Num
+            label={axial ? "Plate width (in)" : "Tab depth h (in)"}
+            value={m.plate.w}
+            fallback={9}
+            min={1}
+            onChange={(v) => setP({ w: v })}
+          />
+          <Num
+            label="End distance l_e (in)"
+            value={m.plate.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setP({ le: v })}
+          />
+          <Num
+            label="Edge distance (in)"
+            value={m.plate.et}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setP({ et: v })}
+          />
+          {m.type === "splice" ? (
+            <Num
+              label="Splice plates"
+              value={m.plate.n ?? 2}
+              fallback={2}
+              min={1}
+              onChange={(v) => setP({ n: Math.min(2, Math.round(v)) })}
+            />
+          ) : null}
+          {axial ? (
+            <>
+              <Num
+                label="Unbraced length l (in)"
+                value={m.plate.l ?? 0}
+                fallback={0}
+                min={0}
+                onChange={(v) => setP({ l: v })}
+              />
+              <Num label="K" value={m.plate.K ?? 0.65} fallback={0.65} min={0.5} onChange={(v) => setP({ K: v })} />
+            </>
+          ) : null}
+          <Field label="Connected member">
+            <TextInput value={m.member.name} onChange={(v) => setM({ name: v })} />
+          </Field>
+          <Num
+            label="Member ply thickness (in)"
+            value={m.member.t}
+            fallback={0.25}
+            min={0.1}
+            onChange={(v) => setM({ t: v })}
+          />
+          <Num
+            label="Plies (HSS walls)"
+            value={m.member.plies}
+            fallback={1}
+            min={1}
+            onChange={(v) => setM({ plies: Math.min(2, Math.round(v)) })}
+          />
+          <Num label="Member F_u (ksi)" value={m.member.Fu} fallback={65} min={36} onChange={(v) => setM({ Fu: v })} />
+          <Num
+            label="Member end distance (in)"
+            value={m.member.le}
+            fallback={1.5}
+            min={0.5}
+            onChange={(v) => setM({ le: v })}
+          />
+        </Grid>
+        <WeldFields weld={m.weld} onChange={(w) => upd({ weld: w })} label="Plate-to-support fillet weld" />
+      </Section>
+    </>
   );
 }

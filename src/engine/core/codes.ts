@@ -14,7 +14,7 @@
 
 import { DATA_VERSION } from "../version";
 
-export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "OR2022" | "WA2021" | "FL2023" | "NYC2022";
+export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "GA2024" | "OR2022" | "WA2021" | "FL2023" | "NYC2022";
 
 export interface CodeCycle {
   id: CycleId;
@@ -125,6 +125,16 @@ CODE_CYCLES.IBC2021 = basedOn(CODE_CYCLES["2022"], {
   buildingName: "International Building Code",
   residentialName: "International Residential Code",
   existingCode: "2021 IEBC (International Existing Building Code)",
+});
+// shortcut: Georgia DCA amendments are not modelled (only the code name changes); check them by hand.
+CODE_CYCLES.GA2024 = basedOn(CODE_CYCLES["2025"], {
+  id: "GA2024",
+  label: "2024 IBC w/ GA Amendments",
+  building: "2024 IBC with Georgia Amendments",
+  residential: "2024 IRC with Georgia Amendments",
+  buildingName: "International Building Code with Georgia State Amendments",
+  residentialName: "International Residential Code with Georgia State Amendments",
+  existingCode: "2024 IEBC with Georgia State Amendments",
 });
 // shortcut: state editions as known at release; confirm the edition in force on the permit date before issue.
 CODE_CYCLES.OR2022 = basedOn(CODE_CYCLES["2022"], {

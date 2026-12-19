@@ -1,0 +1,1130 @@
+{
+  "schemaVersion": 1,
+  "software": {
+    "engine": "1.0.1-wip.31",
+    "engineHash": "dev",
+    "data": "1.1-wip.27",
+    "dataHash": "dev",
+    "locked": false
+  },
+  "info": {
+    "name": "FuelCo Convenience Store - New 70' x 100' Steel-Framed Building",
+    "address": "Stockbridge, GA",
+    "jobRef": "",
+    "client": "",
+    "jurisdiction": "City of Stockbridge / Henry County, GA",
+    "preparedBy": "",
+    "checkedBy": "",
+    "approvedBy": "",
+    "date": "",
+    "revision": "",
+    "issue": "final"
+  },
+  "cycleId": "2025",
+  "criteria": {
+    "riskCategory": "II",
+    "liveBasis": "IBC",
+    "roofLive": {
+      "L0": 20,
+      "reduce": true
+    },
+    "snow": {
+      "pg": 15,
+      "Ce": 1,
+      "Ct": 1,
+      "Is": 1,
+      "slippery": false
+    },
+    "Kcr": 1,
+    "seismic": {
+      "SDS": 0.2,
+      "SD1": 0.14,
+      "siteClass": "D",
+      "SDC": "C"
+    },
+    "wind": {
+      "V": 150,
+      "exposure": "C",
+      "Kzt": 1
+    },
+    "soil": {
+      "bearing": 1500,
+      "source": "Presumptive, IBC Table 1806.2, Class 5",
+      "class": "5",
+      "density": 110,
+      "frostDepth": 12
+    },
+    "concrete": {
+      "fc": 3000,
+      "fy": 60000,
+      "cover": 3
+    }
+  },
+  "assemblies": [
+    {
+      "id": "RD1",
+      "name": "Roof — asphalt shingles (ceiling carried by ceiling joists)",
+      "kind": "roof",
+      "basis": "sloped",
+      "components": [
+        {
+          "key": "asphalt-shingles",
+          "name": "Asphalt shingles",
+          "psf": 2,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "reroof-overlay",
+          "name": "Future reroof — one shingle overlay",
+          "psf": 2,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "underlayment",
+          "name": "Roofing underlayment (felt / synthetic)",
+          "psf": 0.5,
+          "source": "typical"
+        },
+        {
+          "key": "ply-15/32",
+          "name": "Plywood / OSB sheathing, 15/32 in. (1/2 in.)",
+          "psf": 1.6,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-roof",
+          "name": "Roof framing allowance (rafters / trusses)",
+          "psf": 2,
+          "source": "typical"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 10
+    },
+    {
+      "id": "RD2",
+      "name": "Roof — concrete tile (ceiling carried by ceiling joists)",
+      "kind": "roof",
+      "basis": "sloped",
+      "components": [
+        {
+          "key": "cement-tile",
+          "name": "Cement (concrete) roof tile",
+          "psf": 16,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "underlayment",
+          "name": "Roofing underlayment (felt / synthetic)",
+          "psf": 0.5,
+          "source": "typical"
+        },
+        {
+          "key": "ply-15/32",
+          "name": "Plywood / OSB sheathing, 15/32 in. (1/2 in.)",
+          "psf": 1.6,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-roof",
+          "name": "Roof framing allowance (rafters / trusses)",
+          "psf": 2,
+          "source": "typical"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 22
+    },
+    {
+      "id": "RD3",
+      "name": "Roof — asphalt shingles, vaulted ceiling on rafters",
+      "kind": "roof",
+      "basis": "sloped",
+      "components": [
+        {
+          "key": "asphalt-shingles",
+          "name": "Asphalt shingles",
+          "psf": 2,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "reroof-overlay",
+          "name": "Future reroof — one shingle overlay",
+          "psf": 2,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "underlayment",
+          "name": "Roofing underlayment (felt / synthetic)",
+          "psf": 0.5,
+          "source": "typical"
+        },
+        {
+          "key": "ply-15/32",
+          "name": "Plywood / OSB sheathing, 15/32 in. (1/2 in.)",
+          "psf": 1.6,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-roof",
+          "name": "Roof framing allowance (rafters / trusses)",
+          "psf": 2,
+          "source": "typical"
+        },
+        {
+          "key": "insul-batt",
+          "name": "Insulation, batt or blown (typical allowance)",
+          "psf": 1,
+          "source": "typical"
+        },
+        {
+          "key": "gyp-5/8",
+          "name": "Gypsum board, 5/8 in.",
+          "psf": 2.75,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 15
+    },
+    {
+      "id": "FD1",
+      "name": "Floor — wood framed, wood / carpet finish",
+      "kind": "floor",
+      "basis": "horizontal",
+      "components": [
+        {
+          "key": "hardwood-7/8",
+          "name": "Hardwood flooring, 7/8 in.",
+          "psf": 4,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "ply-23/32",
+          "name": "Plywood / OSB sheathing, 23/32 in. (3/4 in.)",
+          "psf": 2.4,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-floor",
+          "name": "Floor framing allowance (joists / I-joists)",
+          "psf": 3,
+          "source": "typical"
+        },
+        {
+          "key": "gyp-5/8",
+          "name": "Gypsum board, 5/8 in.",
+          "psf": 2.75,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 15
+    },
+    {
+      "id": "FD2",
+      "name": "Floor — wood framed, tile on mortar bed",
+      "kind": "floor",
+      "basis": "horizontal",
+      "components": [
+        {
+          "key": "tile-mortar-1/2",
+          "name": "Ceramic or quarry tile (3/4 in.) on 1/2 in. mortar bed",
+          "psf": 16,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "ply-23/32",
+          "name": "Plywood / OSB sheathing, 23/32 in. (3/4 in.)",
+          "psf": 2.4,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-floor",
+          "name": "Floor framing allowance (joists / I-joists)",
+          "psf": 3,
+          "source": "typical"
+        },
+        {
+          "key": "gyp-5/8",
+          "name": "Gypsum board, 5/8 in.",
+          "psf": 2.75,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 26
+    },
+    {
+      "id": "CD1",
+      "name": "Ceiling — gypsum on ceiling joists, attic insulation",
+      "kind": "ceiling",
+      "basis": "horizontal",
+      "components": [
+        {
+          "key": "gyp-5/8",
+          "name": "Gypsum board, 5/8 in.",
+          "psf": 2.75,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "insul-batt",
+          "name": "Insulation, batt or blown (typical allowance)",
+          "psf": 1,
+          "source": "typical"
+        },
+        {
+          "key": "framing-ceiling",
+          "name": "Ceiling joist allowance",
+          "psf": 1.5,
+          "source": "typical"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 7
+    },
+    {
+      "id": "DD1",
+      "name": "Deck — 2 in. wood decking",
+      "kind": "deck",
+      "basis": "horizontal",
+      "components": [
+        {
+          "key": "decking-2in",
+          "name": "Decking, 2 in. wood (Douglas fir)",
+          "psf": 5,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "framing-floor",
+          "name": "Floor framing allowance (joists / I-joists)",
+          "psf": 3,
+          "source": "typical"
+        },
+        {
+          "key": "misc",
+          "name": "Miscellaneous, mechanical and electrical",
+          "psf": 1.5,
+          "source": "typical"
+        }
+      ],
+      "designValue": 10
+    },
+    {
+      "id": "WD1",
+      "name": "Exterior wall — 2x6 @ 16 in., stucco",
+      "kind": "wall",
+      "basis": "wall",
+      "components": [
+        {
+          "key": "wall-ext-2x6",
+          "name": "Exterior stud wall 2x6 @ 16 in., 5/8 in. gypsum, insulated, 3/8 in. siding",
+          "psf": 12,
+          "source": "C3.1-1a"
+        },
+        {
+          "key": "stucco-7/8",
+          "name": "Portland cement plaster (stucco), 7/8 in. on lath — add to stud wall",
+          "psf": 10,
+          "source": "typical"
+        }
+      ],
+      "designValue": 22
+    },
+    {
+      "id": "WD2",
+      "name": "Interior wall — 2x4 @ 16 in., gypsum both sides",
+      "kind": "wall",
+      "basis": "wall",
+      "components": [
+        {
+          "key": "wall-int-2x4",
+          "name": "Interior partition, wood studs, 1/2 in. gypsum each side",
+          "psf": 8,
+          "source": "C3.1-1a"
+        }
+      ],
+      "designValue": 10
+    }
+  ],
+  "structures": [
+    {
+      "id": "S1",
+      "name": "Main house",
+      "levels": [
+        {
+          "id": "L1",
+          "name": "First floor",
+          "number": 1
+        },
+        {
+          "id": "RF",
+          "name": "Roof",
+          "number": 2
+        }
+      ]
+    }
+  ],
+  "members": [
+    {
+      "kind": "steelBeam",
+      "id": "m-mwf0dv1h-l",
+      "mark": "B1",
+      "description": "Perimeter roof beam / eave strut, grids 1 & 8 (worst span C-D)",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "role": "beam",
+      "shape": "HSS6x6x1/4",
+      "grade": "A500C",
+      "method": "LRFD",
+      "spans": [
+        16.666667
+      ],
+      "area": [
+        {
+          "label": "Tributary area",
+          "trib": 8.65,
+          "dead": {
+            "psf": 25
+          },
+          "roofLive": true
+        }
+      ],
+      "walls": [],
+      "extra": [],
+      "Lb": 4.79,
+      "deflection": {
+        "preset": "roof-no-ceiling"
+      },
+      "selfWeight": true,
+      "bearing": [
+        {
+          "lb": 5.5,
+          "support": "steel",
+          "species": "DF-L",
+          "grade": "No.1",
+          "size": "6x6"
+        },
+        {
+          "lb": 5.5,
+          "support": "steel",
+          "species": "DF-L",
+          "grade": "No.1",
+          "size": "6x6"
+        }
+      ]
+    },
+    {
+      "kind": "steelColumn",
+      "id": "m-mwf0dv1j-m",
+      "mark": "C1",
+      "description": "HSS column, all columns (worst case grid F/7, truss T1 reaction)",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "shape": "HSS6x6x1/4",
+      "grade": "A500C",
+      "method": "LRFD",
+      "height": 17.33,
+      "Kx": 1,
+      "Ky": 1,
+      "extra": [
+        {
+          "kind": "point",
+          "type": "D",
+          "label": "11,900 lb D at 0 ft",
+          "P": 11900,
+          "x": 0
+        },
+        {
+          "kind": "point",
+          "type": "Lr",
+          "label": "6,800 lb Lr at 0 ft",
+          "P": 6800,
+          "x": 0
+        }
+      ],
+      "ex": 0,
+      "ey": 0,
+      "selfWeight": true
+    },
+    {
+      "kind": "footing",
+      "id": "m-mwf0dv1k-n",
+      "mark": "F1",
+      "description": "Spread footing, all 24 columns (worst case grid F/7)",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "type": "pad",
+      "B": 4,
+      "L": 4,
+      "h": 18,
+      "depth": 18,
+      "c1": 6,
+      "c2": 5.5,
+      "rebar": {
+        "size": "#5",
+        "count": 6
+      },
+      "extra": [
+        {
+          "kind": "point",
+          "type": "D",
+          "label": "11,900 lb D at 0 ft",
+          "P": 11900,
+          "x": 0
+        },
+        {
+          "kind": "point",
+          "type": "Lr",
+          "label": "6,800 lb Lr at 0 ft",
+          "P": 6800,
+          "x": 0
+        }
+      ],
+      "stories": 1
+    },
+    {
+      "kind": "footing",
+      "id": "m-mwf0dv1n-o",
+      "mark": "WF1",
+      "description": "Perimeter turndown footing under CFS exterior wall",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "type": "strip",
+      "B": 1.25,
+      "h": 18,
+      "depth": 12,
+      "c1": 6,
+      "longitudinal": {
+        "size": "#5",
+        "top": 2,
+        "bottom": 2
+      },
+      "extra": [
+        {
+          "kind": "line",
+          "type": "D",
+          "label": "222 plf D",
+          "w": 222
+        }
+      ],
+      "stories": 1
+    },
+    {
+      "kind": "steelTruss",
+      "id": "m-mwf0lxrl-p",
+      "mark": "T1",
+      "description": "Steel roof truss, grids 6 & 7 (A to F), single-slope 1/4:12, level bottom chord; depth 5'-0\" @ A to 3'-7 1/16\" @ F (mid-span c/c chords 3.79 ft)",
+      "structureId": "S1",
+      "levelId": "RF",
+      "status": "new",
+      "links": [],
+      "pattern": "pitched-parallel",
+      "span": 67.75,
+      "rise": 0.01,
+      "chordDepth": 3.79,
+      "overhang": 0,
+      "panels": 14,
+      "spacing": 13.21,
+      "method": "LRFD",
+      "sections": {
+        "TC": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "BC": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "EV": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "V": {
+          "shape": "HSS3x3x3/16",
+          "grade": "A500C"
+        },
+        "D": {
+          "shape": "HSS3x3x3/16",
+          "grade": "A500C"
+        }
+      },
+      "topBracing": 0,
+      "bottomBracing": 22.58,
+      "roofDead": {
+        "psf": 25,
+        "basis": "sloped"
+      },
+      "ceilingDead": {
+        "psf": 0
+      },
+      "roofLive": true,
+      "snow": true,
+      "windDown": 0,
+      "windUplift": 40.7,
+      "selfWeight": false,
+      "netArea": 1,
+      "U": 1,
+      "deflection": {
+        "preset": "roof-no-ceiling"
+      }
+    },
+    {
+      "kind": "steelTruss",
+      "id": "m-mwf0pw12-q",
+      "mark": "T2",
+      "description": "Steel roof truss, grids 2, 3, 4 & 5 (B to F), single-slope 1/4:12, level bottom chord; depth 4'-9 7/16\" @ B to 3'-7 1/16\" @ F (mid-span c/c chords 3.69 ft)",
+      "structureId": "S1",
+      "levelId": "RF",
+      "status": "new",
+      "links": [],
+      "pattern": "pitched-parallel",
+      "span": 57.5,
+      "rise": 0.01,
+      "chordDepth": 3.69,
+      "overhang": 0,
+      "panels": 12,
+      "spacing": 16,
+      "method": "LRFD",
+      "sections": {
+        "TC": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "BC": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "EV": {
+          "shape": "HSS6x6x1/4",
+          "grade": "A500C"
+        },
+        "V": {
+          "shape": "HSS3x3x3/16",
+          "grade": "A500C"
+        },
+        "D": {
+          "shape": "HSS3x3x3/16",
+          "grade": "A500C"
+        }
+      },
+      "topBracing": 0,
+      "bottomBracing": 19.17,
+      "roofDead": {
+        "psf": 25,
+        "basis": "sloped"
+      },
+      "ceilingDead": {
+        "psf": 0
+      },
+      "roofLive": true,
+      "snow": true,
+      "windDown": 0,
+      "windUplift": 40.7,
+      "selfWeight": false,
+      "netArea": 1,
+      "U": 1,
+      "deflection": {
+        "preset": "roof-no-ceiling"
+      }
+    },
+    {
+      "kind": "basePlate",
+      "id": "m-mwf0s6si-r",
+      "mark": "BP1",
+      "description": "Column base plate at C1, all columns (envelope: max net uplift at A/6-A/7, max brace shear 15.25 k at grid 1 & 8 braced bays)",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "method": "LRFD",
+      "sourceId": "m-mwf0dv1j-m",
+      "column": "HSS6x6x1/4",
+      "P": {
+        "D": 0,
+        "L": 0,
+        "Lr": 0,
+        "S": 0,
+        "W": -28820,
+        "E": 0
+      },
+      "M": {
+        "D": 0,
+        "L": 0,
+        "Lr": 0,
+        "S": 0,
+        "W": 0,
+        "E": 0
+      },
+      "V": {
+        "D": 0,
+        "L": 0,
+        "Lr": 0,
+        "S": 0,
+        "W": 15250,
+        "E": 0
+      },
+      "plate": {
+        "N": 12,
+        "B": 12,
+        "tp": 0.75,
+        "grade": "A36-PL"
+      },
+      "rod": {
+        "d": 0.75,
+        "steel": 0,
+        "nx": 2,
+        "ny": 2,
+        "sx": 8,
+        "sy": 8,
+        "e1": 2,
+        "hef": 12,
+        "type": "headed",
+        "Abrg": 0.7,
+        "eh": 3,
+        "washer": 0,
+        "groutPad": false
+      },
+      "foundation": {
+        "edges": [
+          9,
+          9,
+          9,
+          9
+        ],
+        "ha": 36,
+        "cracked": true,
+        "condition": "A"
+      },
+      "weld": {
+        "w": 0.25,
+        "FEXX": 70
+      }
+    },
+    {
+      "kind": "cfsWall",
+      "id": "m-mwf0uu8y-s",
+      "mark": "S1",
+      "description": "Exterior non-load-bearing stud wall, 17'-4\" slab to roof, wind only; corner zone 5 (within 7'-0\" of building corners), studs @ 12\" o.c.",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "designation": "600S200-97",
+      "lip": 0.625,
+      "Fy": 50000,
+      "height": 17.33,
+      "spacing": 12,
+      "extra": [],
+      "W": 57.3,
+      "deflWindFactor": 0.42,
+      "deflLimit": 600,
+      "table": {
+        "Pa": 1000,
+        "Ma": 57170,
+        "Va": 4052,
+        "source": "ICC-ES ESR-4540, Table 3A, 600S200-97 (50 ksi): Ixe = 5.729 in4, Mal = 57.17 in-k, Mad = 57.18 in-k, Va(net) = 4,052 lb",
+        "verified": true
+      },
+      "IxTable": 5.729,
+      "K": 1
+    },
+    {
+      "kind": "cfsWall",
+      "id": "m-mwf12pja-t",
+      "mark": "S1 (field)",
+      "description": "Exterior non-load-bearing stud wall, 17'-4\" slab to roof, wind only; field zone 4 (beyond 7'-0\" from corners), studs @ 16\" o.c.",
+      "structureId": "S1",
+      "levelId": "L1",
+      "status": "new",
+      "links": [],
+      "designation": "600S200-97",
+      "lip": 0.625,
+      "Fy": 50000,
+      "height": 17.33,
+      "spacing": 16,
+      "extra": [],
+      "W": 47.8,
+      "deflWindFactor": 0.42,
+      "deflLimit": 600,
+      "table": {
+        "Pa": 1000,
+        "Ma": 57170,
+        "Va": 4052,
+        "source": "ICC-ES ESR-4540, Table 3A, 600S200-97 (50 ksi): Ixe = 5.729 in4, Mal = 57.17 in-k, Mad = 57.18 in-k, Va(net) = 4,052 lb",
+        "verified": true
+      },
+      "IxTable": 5.729,
+      "K": 1
+    }
+  ],
+  "marks": {
+    "joist": "FJ-{n}",
+    "rafter": "R-{n}",
+    "ceilingJoist": "CJ-{n}",
+    "ijoist": "IJ-{n}",
+    "beam": "B-{n}",
+    "header": "H-{n}",
+    "ridge": "RB-{n}",
+    "flush": "FB-{n}",
+    "dropped": "DB-{n}",
+    "wall": "{L}W-{n}",
+    "post": "P-{n}",
+    "truss": "T-{n}",
+    "connector": "CN-{n}",
+    "footing": "F-{n}",
+    "pad": "PF-{n}",
+    "shearWall": "{L}SW-{n}",
+    "steelBeam": "SB-{n}",
+    "steelColumn": "SC-{n}",
+    "basePlate": "BP-{n}",
+    "roofDiaphragm": "RD-{n}",
+    "floorDiaphragm": "FD-{n}",
+    "transfer": "ST-{n}",
+    "uplift": "UP-{n}",
+    "ledger": "LG-{n}",
+    "masonryWall": "CW-{n}",
+    "holdownFooting": "HF-{n}",
+    "tieIn": "TI-{n}",
+    "retainingWall": "RW-{n}",
+    "guardPost": "GP-{n}",
+    "cfsWall": "CS-{n}",
+    "steelTruss": "STR-{n}",
+    "shearPanel": "{L}SSW-{n}"
+  },
+  "hardware": [
+    {
+      "id": "HDU2-SDS2.5",
+      "model": "HDU2-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU2-SDS2.5 hold-down",
+      "fasteners": "(6) SDS 1/4 × 2-1/2 in.",
+      "report": "ICC-ES ESR-2330",
+      "tension": 3075,
+      "deflection": 0.088,
+      "anchorDia": 0.625,
+      "minPost": 3,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HDU4-SDS2.5",
+      "model": "HDU4-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU4-SDS2.5 hold-down",
+      "fasteners": "(10) SDS 1/4 × 2-1/2 in.",
+      "report": "ICC-ES ESR-2330",
+      "tension": 4565,
+      "deflection": 0.114,
+      "anchorDia": 0.625,
+      "minPost": 3,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HDU5-SDS2.5",
+      "model": "HDU5-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU5-SDS2.5 hold-down",
+      "fasteners": "(14) SDS 1/4 × 2-1/2 in.",
+      "report": "ICC-ES ESR-2330",
+      "tension": 5645,
+      "deflection": 0.115,
+      "anchorDia": 0.625,
+      "minPost": 3,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HDU8-SDS2.5",
+      "model": "HDU8-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU8-SDS2.5 hold-down",
+      "fasteners": "(20) SDS 1/4 × 2-1/2 in.",
+      "report": "ICC-ES ESR-2330",
+      "tension": 6970,
+      "deflection": 0.116,
+      "anchorDia": 0.875,
+      "minPost": 3,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HDU11-SDS2.5",
+      "model": "HDU11-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU11-SDS2.5 hold-down",
+      "fasteners": "(30) SDS 1/4 × 2-1/2 in. (3-1/2 × 5-1/2 in. post)",
+      "report": "ICC-ES ESR-2330",
+      "tension": 9335,
+      "deflection": 0.137,
+      "anchorDia": 1,
+      "minPost": 3.5,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HDU14-SDS2.5",
+      "model": "HDU14-SDS2.5",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HDU14 hold-down (on a 6x6 post: 14,445 lb, 0.172 in.)",
+      "fasteners": "(36) SDS 1/4 × 2-1/2 in. (3-1/2 × 7-1/4 in. post)",
+      "report": "ICC-ES ESR-2330",
+      "tension": 14390,
+      "deflection": 0.177,
+      "anchorDia": 1,
+      "minPost": 3.5,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "HTT4",
+      "model": "HTT4",
+      "kind": "holdown",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HTT4 tension tie (nailed; 4,455 lb with (18) #10 × 1-1/2 in. SD screws)",
+      "fasteners": "(18) 0.162 × 2-1/2 in. nails",
+      "report": "ICC-ES ESR-2613",
+      "tension": 4235,
+      "deflection": 0.123,
+      "anchorDia": 0.625,
+      "minPost": 3,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "H2.5A",
+      "model": "H2.5A",
+      "kind": "tie",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "H2.5A hurricane tie, rafter / truss to plate",
+      "fasteners": "(10) 8d × 1-1/2 in. nails",
+      "report": "ICC-ES ESR-2613",
+      "uplift": 535,
+      "F1": 110,
+      "F2": 110,
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — F1 / F2 110 lb confirmed (C-C-2019); uplift 535 lb (C-2008) is below the C-C-2019 value of 565 lb with 0.131 × 2-1/2 in. nails — confirm the fastener used"
+    },
+    {
+      "id": "CS16",
+      "model": "CS16",
+      "kind": "strap",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "CS16 coiled strap, 16 ga",
+      "fasteners": "(20) 0.148 × 2-1/2 in. nails (11 in. end length) or (22) 0.131 × 2-1/2 in. (13 in.)",
+      "report": "ICC-ES ESR-2105",
+      "tension": 1705,
+      "checked": true,
+      "source": "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition"
+    },
+    {
+      "id": "LUS26",
+      "model": "LUS26",
+      "kind": "hanger",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "LUS26 face-mount hanger, 2x6",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "LUS28",
+      "model": "LUS28",
+      "kind": "hanger",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "LUS28 face-mount hanger, 2x8",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "LUS210",
+      "model": "LUS210",
+      "kind": "hanger",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "LUS210 face-mount hanger, 2x10",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "HUS210",
+      "model": "HUS210",
+      "kind": "hanger",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "HUS210 face-mount hanger, 2x10",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "BC4",
+      "model": "BC4",
+      "kind": "post-cap",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "BC4 post cap, 4x post",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "BC6",
+      "model": "BC6",
+      "kind": "post-cap",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "BC6 post cap, 6x post",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "ABU44",
+      "model": "ABU44",
+      "kind": "post-base",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "ABU44 adjustable post base, 4x4",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "ABU66",
+      "model": "ABU66",
+      "kind": "post-base",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "ABU66 adjustable post base, 6x6",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "A35",
+      "model": "A35",
+      "kind": "angle",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "A35 framing angle",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    },
+    {
+      "id": "H1",
+      "model": "H1",
+      "kind": "tie",
+      "manufacturer": "Simpson Strong-Tie",
+      "description": "H1 hurricane tie",
+      "fasteners": "per catalogue",
+      "report": "",
+      "checked": false,
+      "source": "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP) — enter the published values"
+    }
+  ],
+  "lateral": {
+    "enabled": false,
+    "system": "wsp",
+    "rho": 1.3,
+    "TL": 8,
+    "driftLowRise": false,
+    "Lx": 40,
+    "Ly": 30,
+    "ridge": "X",
+    "pitch": 4,
+    "roofRise": 5,
+    "Ke": 1,
+    "stories": [
+      {
+        "id": "ST1",
+        "name": "First story",
+        "height": 9,
+        "items": [
+          {
+            "label": "Roof (RD1), plan area",
+            "kind": "area",
+            "qty": 1200,
+            "assemblyId": "RD1",
+            "sloped": true
+          },
+          {
+            "label": "Ceiling (CD1)",
+            "kind": "area",
+            "qty": 1200,
+            "assemblyId": "CD1"
+          },
+          {
+            "label": "Exterior walls, half story above and below",
+            "kind": "wall",
+            "qty": 140,
+            "height": 4.5,
+            "assemblyId": "WD1"
+          },
+          {
+            "label": "Interior walls (estimated length = half the perimeter)",
+            "kind": "wall",
+            "qty": 70,
+            "height": 4.5,
+            "assemblyId": "WD2"
+          }
+        ]
+      }
+    ],
+    "lines": [],
+    "distribution": "flexible"
+  },
+  "drawings": [],
+  "review": [],
+  "notes": ""
+}

@@ -23,6 +23,8 @@ export interface SiteSnow {
   slippery: boolean;
   /** ASCE 7-22 winter wind parameter W2 (drifts) */
   W2?: number;
+  /** source of p_g (ASCE Hazard Tool, value, date) */
+  pgSource?: string;
 }
 
 export interface DesignContext {
@@ -35,7 +37,8 @@ export interface DesignContext {
   Kcr: number;
   SDS: number;
   /** site wind for components and cladding (from the lateral criteria), when set up */
-  windCC?: { qEff: number; thetaDeg: number; h: number; expr: string };
+  /** site C&C wind: q_h, q_h K_d (qEff) at the mean roof height h, roof angle, internal pressure GCpi */
+  windCC?: { qEff: number; q?: number; Kz?: number; thetaDeg: number; h: number; expr: string; GCpi?: number };
   /** concrete for anchorage (from the foundation criteria) */
   concrete?: { fc: number; fy: number };
   /** project hardware list (connectors, hold-downs) */
@@ -141,6 +144,7 @@ export function resolveSnow(ctx: DesignContext, rise: number, W: number, gable: 
     W,
     gable,
     W2: ctx.snow.W2,
+    pgSource: ctx.snow.pgSource,
   });
 }
 

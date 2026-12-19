@@ -20,13 +20,18 @@ export interface LaidOut {
   done(): void;
 }
 
-export async function layoutPackage(project: Project, design: ProjectDesign, entries: SheetEntry[]): Promise<LaidOut> {
+export async function layoutPackage(
+  project: Project,
+  design: ProjectDesign,
+  entries: SheetEntry[],
+  pages?: Record<string, number>,
+): Promise<LaidOut> {
   const host = document.createElement("div");
   host.className = "export-layout report-preview";
   host.setAttribute("aria-hidden", "true");
   document.body.appendChild(host);
   const root = createRoot(host);
-  flushSync(() => root.render(<ReportPackage project={project} design={design} entries={entries} />));
+  flushSync(() => root.render(<ReportPackage project={project} design={design} entries={entries} pages={pages} />));
   await document.fonts?.ready;
   return {
     sheets: Array.from(host.querySelectorAll<HTMLElement>("article.report-root")),

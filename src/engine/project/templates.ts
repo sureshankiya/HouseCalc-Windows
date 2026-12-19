@@ -29,8 +29,13 @@ import type {
   SillAnchorSpec,
   LintelSpec,
   BeamBearingSpec,
+  AngleBraceSpec,
+  ConnectionSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
+  PurlinSpec,
+  CfsOpeningSpec,
+  HandCalcSpec,
   HoldownFootingSpec,
   TieInSpec,
   WoodTrussSpec,
@@ -72,10 +77,15 @@ export type NewMemberKind =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
+  | "cfsOpening"
+  | "handCalc"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
-  | "beamBearing";
+  | "beamBearing"
+  | "angleBrace"
+  | "connection";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -111,10 +121,15 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   retainingWall: "Cantilever retaining wall (RW)",
   guardPost: "Deck guard post (GP)",
   cfsWall: "Cold-formed steel stud wall (CS)",
+  purlin: "Cold-formed steel Z / C purlin (PU)",
+  cfsOpening: "Cold-formed steel opening — head, sill, jambs for wind (H)",
+  handCalc: "Hand calculation sheet — free rows (HC)",
   sillAnchor: "Sill anchorage — wind sill shear (SA)",
   lintel: "Lintel in a concrete foundation wall (LN)",
   crawlSpace: "Crawl space — vents, access, clearances (CR)",
   beamBearing: "Steel beam bearing plate on concrete / CMU wall (BB)",
+  angleBrace: "Single-angle tension brace + gusset (BR)",
+  connection: "Steel connection — shear tab / knife plate / gusset / splice (CX)",
 };
 
 let counter = 0;
@@ -686,6 +701,57 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         },
         K: 1,
       } satisfies CfsWallSpec;
+    case "purlin":
+      return {
+        kind: "purlin",
+        ...base,
+        shape: "Z",
+        D: 8,
+        B: 2.5,
+        d: 0.91,
+        theta: 50,
+        t: 0.075,
+        R: 0.25,
+        Fy: 55000,
+        spans: [20],
+        spacing: 5,
+        sagRods: 1,
+        roof: "throughFastened",
+        deadPsf: 3,
+        roofLive: 20,
+        snow: 0,
+        Wup: 0,
+        Wdown: 0,
+        deflWindFactor: 0.42,
+        deflLimit: 180,
+        Cb: 1,
+      } satisfies PurlinSpec;
+    case "cfsOpening":
+      return {
+        kind: "cfsOpening",
+        ...base,
+        width: 6,
+        headHeight: 7,
+        sillHeight: 3,
+        wallHeight: 12,
+        spacing: 16,
+        Fy: 50000,
+        W: 30,
+        deflWindFactor: 0.42,
+        head: { designation: "600S162-54", build: "backToBack" },
+        sill: { designation: "600S162-54", build: "single" },
+        jamb: { designation: "600S162-54" },
+        headDeflLimit: 360,
+        jambDeflLimit: 600,
+      } satisfies CfsOpeningSpec;
+    case "handCalc":
+      return {
+        kind: "handCalc",
+        ...base,
+        title: "Hand calculation",
+        rows: [{ type: "heading", text: "Design check" }],
+        result: "",
+      } satisfies HandCalcSpec;
     case "sillAnchor":
       return {
         kind: "sillAnchor",
@@ -756,6 +822,33 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
           condition: "B",
         },
       } satisfies BeamBearingSpec;
+    case "angleBrace":
+      return {
+        kind: "angleBrace",
+        ...base,
+        shape: "L3x3x1/4",
+        grade: "A36",
+        method: "LRFD",
+        length: 15,
+        crossing: true,
+        leg: "long",
+        T: zeroLoads(),
+        bolts: { d: 0.75, group: "A", threads: "N", n: 2, s: 3, le: 1.5, g: 1.75 },
+        gusset: { t: 0.375, grade: "A36-PL", le: 1.5, et: 1.5 },
+      } satisfies AngleBraceSpec;
+    case "connection":
+      return {
+        kind: "connection",
+        ...base,
+        type: "shearTab",
+        method: "LRFD",
+        F: zeroLoads(),
+        extra: [],
+        bolts: { d: 0.75, group: "A", threads: "N", nLines: 1, nPerLine: 3, s: 3, sg: 0 },
+        plate: { t: 0.375, grade: "A36-PL", w: 9, le: 1.5, et: 1.5 },
+        member: { name: "beam web", t: 0.25, plies: 1, Fu: 65, le: 1.5 },
+        weld: { w: 0.25, L: 18, FEXX: 70, theta: 0 },
+      } satisfies ConnectionSpec;
   }
 }
 
@@ -792,6 +885,10 @@ export function supportCount(m: MemberSpec): number {
     case "sillAnchor":
     case "lintel":
     case "crawlSpace":
+    case "angleBrace":
+    case "connection":
+    case "cfsOpening":
+    case "handCalc":
       return 0;
     case "beamBearing":
       return 1;

@@ -12,14 +12,22 @@ export interface SheetMeta {
   project: Project;
   cycle: CodeCycle;
   sheetNo: number;
+  /** printed sheet number */
+  label?: string;
   totalSheets: number;
   /** e.g. "R-1 — Rafter" */
   section: string;
   first?: boolean;
 }
 
-export function metaFor(project: Project, sheetNo: number, totalSheets: number, section: string): SheetMeta {
-  return { project, cycle: getCycle(project.cycleId), sheetNo, totalSheets, section, first: sheetNo === 1 };
+export function metaFor(
+  project: Project,
+  sheetNo: number,
+  totalSheets: number,
+  section: string,
+  label?: string,
+): SheetMeta {
+  return { project, cycle: getCycle(project.cycleId), sheetNo, label, totalSheets, section, first: sheetNo === 1 };
 }
 
 export function titleFields(m: SheetMeta): TitleFields {
@@ -29,20 +37,85 @@ export function titleFields(m: SheetMeta): TitleFields {
     projectAddress: i.address,
     section: m.section,
     jobRef: i.jobRef,
-    sheet: String(m.sheetNo),
+    sheet: m.label ?? String(m.sheetNo),
     revision: i.revision,
     preparedBy: i.preparedBy,
     date: i.date,
     checkedBy: i.checkedBy,
     approvedBy: i.approvedBy,
+    hideJobRef: i.report?.hideJobRef !== false,
   };
+}
+
+const NON_WOOD = new Set([
+  "steelBeam",
+  "steelColumn",
+  "basePlate",
+  "steelTruss",
+  "beamBearing",
+  "cfsWall",
+  "purlin",
+  "cfsOpening",
+  "footing",
+  "holdownFooting",
+  "retainingWall",
+  "masonryWall",
+  "tieIn",
+  "lintel",
+]);
+
+/** Material families present in the package (drives the standards line and the wood-only items). */
+export function materialsUsed(p: Project) {
+  const k = new Set<string>(p.members.map((x) => x.kind));
+  const has = (...xs: string[]) => xs.some((x) => k.has(x));
+  return {
+    wood: p.members.some((x) => !NON_WOOD.has(x.kind)),
+    steel: has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing"),
+    cfs: has("cfsWall", "purlin", "cfsOpening"),
+    concrete: has(
+      "footing",
+      "holdownFooting",
+      "retainingWall",
+      "masonryWall",
+      "tieIn",
+      "lintel",
+      "basePlate",
+      "beamBearing",
+      "shearWall",
+      "sillAnchor",
+      "crawlSpace",
+    ),
+    masonry: p.members.some(
+      (x) =>
+        (x.kind === "masonryWall" && x.material === "cmu") || (x.kind === "retainingWall" && x.stem.material === "cmu"),
+    ),
+  };
+}
+
+/** Referenced standards actually used by the members in the package. */
+export function referencedStandards(p: Project, c: CodeCycle): string {
+  const u = materialsUsed(p);
+  return [
+    c.asce7,
+    u.wood ? `ANSI/AWC ${c.nds} and ${c.ndsSupplement}` : "",
+    u.wood && p.members.some((x) => ["shearWall", "diaphragm", "transfer", "shearPanel"].includes(x.kind))
+      ? c.sdpws
+      : "",
+    u.concrete ? c.aci318 : "",
+    u.steel ? c.aisc360 : "",
+    u.cfs ? "AISI S100-16 (2020) / AISI S240-20" : "",
+    u.masonry ? c.tms402 : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 export function footers(m: SheetMeta) {
   const i = m.project.info;
   return {
     left: `${i.name} — ${m.section}`,
-    center: `${i.issue === "check" ? `Rev. ${i.revision}  |  ` : ""}${i.date}  |  ${m.cycle.label}`,
+    // short code name (base-code parenthesis dropped) so the centre box stays clear of the page number
+    center: `${i.issue === "check" ? `Rev. ${i.revision}  |  ` : ""}${i.date}  |  ${m.cycle.label.replace(/\s*\([^)]*\)\s*$/, "")}`,
   };
 }
 

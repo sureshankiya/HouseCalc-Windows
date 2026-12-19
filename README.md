@@ -129,8 +129,9 @@ Claude Desktop: add to `claude_desktop_config.json` (use the absolute path of th
 { "mcpServers": { "housecalc": { "command": "bun", "args": ["/path/to/CAL/mcp/server.ts"] } } }
 ```
 
-Self-check: `bun run mcp:smoke`. The PDF / DOCX report still renders in the app (it is laid out by
-the browser); the connector edits, designs and saves the project that the app prints.
+Self-check: `bun run mcp:smoke`. `export_pdf` prints the full package to PDF (US Letter, the app's
+print layout) in a headless browser — Edge on Windows, else Playwright's Chromium — from the static
+build, so run `bun run build:static` once first. The DOCX report still exports from the app.
 
 ## Use
 

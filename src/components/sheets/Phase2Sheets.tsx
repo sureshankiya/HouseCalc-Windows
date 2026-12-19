@@ -871,6 +871,46 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
         bars={f.rebar}
         longitudinal={f.longitudinal}
       />
+      {r.schedule ? (
+        <>
+          <SectionHead title="Footing schedule" />
+          <DataTable
+            head={["Type", "Size and reinforcement", "Locations"]}
+            align={["left", "left", "left"]}
+            small
+            rows={r.schedule.map((x) => [x.mark, x.callout, x.locations.join(", ") || "—"])}
+          />
+          <DataTable
+            caption="Column loads by location (service; P and q at the governing bearing combination)"
+            head={[
+              "Location",
+              "Type",
+              "Trib (ft²)",
+              `P (${u})`,
+              "q (psf)",
+              `Uplift (${u})`,
+              `Resistance (${u})`,
+              "D/C",
+            ]}
+            align={["left", "left", "right", "right", "right", "right", "right", "right"]}
+            small
+            rows={r.locations!.map((x) => [
+              x.label,
+              `${x.type}${x.assigned ? "" : " (auto)"}`,
+              x.trib !== undefined ? f0(x.trib) : "—",
+              f0(x.P),
+              f0(x.q),
+              x.up !== undefined ? f0(x.up) : "—",
+              x.res !== undefined ? f0(x.res) : "—",
+              `${f3(x.ratio)} ${x.pass ? "OK" : "FAIL"}`,
+            ])}
+          />
+          <TR
+            desc="Calculation below"
+            expr={<>Governing location (largest D/C); the other locations are summarised above</>}
+          />
+        </>
+      ) : null}
       <LoadLines lines={r.loadLines} title={`Loads on the footing (${strip ? "per ft" : "total"})`} />
       <LoadPathRows received={received} />
       <SectionHead title="Soil bearing — service loads (ASCE 7 §2.4)" />
@@ -891,10 +931,21 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
         }
         pass={r.serviceGov.ratio <= 1}
       />
-      {r.uplift ? (
-        <TR desc="Net uplift" expr={<Flag>{`${f0(-r.uplift.P)} ${u} (${r.uplift.combo})`}</Flag>} pass={false} />
+      {r.upliftCheck ? (
+        <TR
+          desc="Uplift vs dead-load resistance"
+          expr={
+            <>
+              Upward {f0(r.upliftCheck.up)} {u} ≤ resistance {f0(r.upliftCheck.res)} {u} (footing{" "}
+              {f0(r.weights.footing)}, {f.pier ? "pier" : "stem"} {f0(r.weights.stem)}, soil {f0(r.weights.soil)}
+              {r.weights.gradeBeam ? `, grade beam ${f0(r.weights.gradeBeam)}` : ""} {u} and applied dead load,
+              factored); D/C {f3(r.upliftCheck.ratio)} ({r.upliftCheck.combo})
+            </>
+          }
+          pass={r.upliftCheck.ratio <= 1}
+        />
       ) : (
-        <TR desc="Uplift" expr={<>No net uplift (minimum P ≥ 0)</>} pass />
+        <TR desc="Uplift" expr={<>No upward load on the footing</>} pass />
       )}
       <SectionHead
         title={`Concrete design — strength (ASCE 7 §2.3), ${c.plain ? "plain concrete, ACI 318 Ch. 14" : "ACI 318 Ch. 13, 22"}`}
@@ -977,6 +1028,32 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           />
         </>
       )}
+      {c.top ? (
+        <>
+          <SubHead title="Top flexure under uplift (footing hangs from the column)" />
+          <TR
+            desc={`Load on the cantilever${per}`}
+            expr={
+              <>
+                q = min(T<sub>u</sub>, γ<sub>D</sub> (W<sub>ftg</sub> + W<sub>soil</sub>)) / A = min({f0(c.top.Tu)},{" "}
+                {f0(c.top.cap)}) / {f3(r.area)}
+                {eq(`${f0(c.top.q)} psf`)} ({c.top.combo})
+              </>
+            }
+          />
+          <TR
+            desc={c.top.plain ? "Plain section, top tension (ACI 318 14.5.2.1a)" : "Top bars (ACI 318 22.2)"}
+            expr={
+              <>
+                M<sub>u</sub> = q c² / 2{strip ? "" : " × L"} = {f1(c.top.Mu / 12)} lb-ft ≤ φM<sub>n</sub> ={" "}
+                {f1(c.top.phiMn / 12)} lb-ft
+                {c.top.plain ? "" : ` (A_s = ${f3(c.top.As!)} in², d = ${f2(c.top.d!)} in)`}
+              </>
+            }
+            pass={c.top.Mu <= c.top.phiMn}
+          />
+        </>
+      ) : null}
       <SubHead title="One-way shear" />
       <TR
         desc={`At ${c.plain ? "h" : "d"} = ${f2(c.oneWay.at)} in from the face`}

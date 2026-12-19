@@ -20,6 +20,48 @@ export const bar = (size: string) => {
   return b;
 };
 
+/**
+ * Standard-hook development length in tension, ACI 318-19 25.4.3.1:
+ * l_dh = max((f_y ψ_e ψ_r ψ_o ψ_c / (55 λ √f'c)) d_b^1.5, 8 d_b, 6 in).
+ * ψ_r = 1.0 with confining ties (25.4.3.3) or s ≥ 6 d_b, else 1.6; ψ_o = 1.0 with side cover
+ * ≥ 2.5 in. (or ≥ 6 d_b), else 1.25; ψ_c = f'c/15,000 + 0.6 below 6,000 psi (Table 25.4.3.2).
+ */
+export function hookedLdh(
+  size: string,
+  fy: number,
+  fc: number,
+  o: { confinedOrSpaced: boolean; sideCover: number; epoxy?: boolean; lambda?: number },
+) {
+  const db = bar(size).d;
+  const psi = {
+    e: o.epoxy ? 1.2 : 1.0,
+    r: o.confinedOrSpaced ? 1.0 : 1.6,
+    o: o.sideCover >= 2.5 || o.sideCover >= 6 * db ? 1.0 : 1.25,
+    c: fc < 6000 ? fc / 15000 + 0.6 : 1.0,
+  };
+  const raw = ((fy * psi.e * psi.r * psi.o * psi.c) / (55 * (o.lambda ?? 1) * Math.sqrt(fc))) * db ** 1.5;
+  return { db, psi, raw, ld: Math.max(raw, 8 * db, 6) };
+}
+
+/**
+ * Straight development length in tension, ACI 318-19 Table 25.4.2.3 (clear spacing ≥ d_b,
+ * cover ≥ d_b, code-minimum ties): (f_y ψ_t ψ_e ψ_g / (25 λ √f'c)) d_b for No. 6 and smaller,
+ * / 20 for No. 7 and larger; ≥ 12 in. No A_s,req / A_s,prov reduction (anchorage, 25.4.10.2).
+ */
+export function straightLd(
+  size: string,
+  fy: number,
+  fc: number,
+  o: { top?: boolean; epoxy?: boolean; lambda?: number } = {},
+) {
+  const db = bar(size).d;
+  const psiG = fy <= 60000 ? 1.0 : fy <= 80000 ? 1.15 : 1.3;
+  const psiT = o.top ? 1.3 : 1.0;
+  const psiE = Math.min(o.epoxy ? 1.5 : 1.0, 1.7 / psiT);
+  const raw = ((fy * psiT * psiE * psiG) / ((db <= 0.75 ? 25 : 20) * (o.lambda ?? 1) * Math.sqrt(fc))) * db;
+  return { db, raw, ld: Math.max(raw, 12) };
+}
+
 /** β1 (Table 22.2.2.4.3). */
 export function beta1(fc: number): number {
   if (fc <= 4000) return 0.85;

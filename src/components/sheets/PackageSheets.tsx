@@ -10,12 +10,20 @@ import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/de
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS, liveLoad } from "@/engine/loads/live";
 import { snowLoads } from "@/engine/loads/snow";
+import { ccTable } from "@/engine/loads/wind";
 import { hardwareLabel } from "@/engine/data/hardware";
 import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { issuedNoteLine } from "@/engine/project/drawingData";
 import { STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
-import { generateNotes, hardwareSchedule, type AnyResult, type Project, type ProjectDesign } from "@/engine/project";
+import {
+  contextOf,
+  generateNotes,
+  hardwareSchedule,
+  type AnyResult,
+  type Project,
+  type ProjectDesign,
+} from "@/engine/project";
 import {
   B,
   DataTable,
@@ -32,7 +40,20 @@ import {
 } from "../report/primitives";
 import { issuedAssumptions, issuedSource } from "./blocks";
 import type { PackageCheck, SheetEntry } from "../report/package";
-import { DESIGN_AID, DesignBasis, f0, f1, f2, f3, footers, rich, titleFields, type SheetMeta } from "./common";
+import {
+  DESIGN_AID,
+  DesignBasis,
+  f0,
+  f1,
+  f2,
+  f3,
+  footers,
+  materialsUsed,
+  referencedStandards,
+  rich,
+  titleFields,
+  type SheetMeta,
+} from "./common";
 
 export function spansText(r: AnyResult): string {
   switch (r.kind) {
@@ -73,6 +94,12 @@ export function spansText(r: AnyResult): string {
       return `${fmt(r.input.guardHeight, 0)} in. guard`;
     case "cfsWall":
       return `${fmtFtIn(r.input.height)} high`;
+    case "purlin":
+      return `${r.input.spans.map((s) => fmtFtIn(s)).join(" + ")} @ ${fmtFtIn(r.input.spacing)} o.c.`;
+    case "cfsOpening":
+      return `${fmtFtIn(r.input.width)} opening`;
+    case "handCalc":
+      return "—";
     case "sillAnchor":
       return `bolts @ ${fmt(r.input.bolt.spacing, 0)} in.`;
     case "lintel":
@@ -81,6 +108,10 @@ export function spansText(r: AnyResult): string {
       return `${r.input.wall.material === "cmu" ? "CMU" : "concrete"} wall`;
     case "crawlSpace":
       return `${fmt(r.input.area, 0)} ft²`;
+    case "angleBrace":
+      return `${fmtFtIn(r.input.length)} long`;
+    case "connection":
+      return r.title;
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
@@ -103,7 +134,7 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first id="sheet-cover">
       <tr>
-        <td colSpan={2} className="px-3 pt-6 pb-2 text-center text-[18pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
           Structural calculations
         </td>
       </tr>
@@ -116,17 +147,16 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <DataTable
         head={["Item", "Information"]}
         rows={[
-          ["Client", p.info.client || "—"],
+          ...(final && p.info.report?.hideClient !== false ? [] : [["Client", p.info.client || "—"]]),
           ["Jurisdiction", p.info.jurisdiction || "—"],
-          ["Job reference", p.info.jobRef || "—"],
+          ...(final && p.info.report?.hideJobRef !== false ? [] : [["Job reference", p.info.jobRef || "—"]]),
           final ? ["Date", p.info.date || "—"] : ["Date / revision", `${p.info.date || "—"} / Rev. ${p.info.revision}`],
           ["Prepared by", p.info.preparedBy || "—"],
           ["Code cycle", <b key="c">{c.label}</b>],
-          ["Building / residential code", `${c.building}; ${c.residential}`],
-          [
-            "Referenced standards",
-            `${c.asce7}; ANSI/AWC ${c.nds} and ${c.ndsSupplement}; ${c.sdpws}; ${c.aci318}; ${c.aisc360}; ${c.tms402}`,
-          ],
+          p.criteria.liveBasis === "IRC"
+            ? ["Building / residential code", `${c.building}; ${c.residential}`]
+            : ["Building code", c.building],
+          ["Referenced standards", referencedStandards(p, c)],
           ["Software", softwareText(c.id, final)],
           ["Scope of this package", [...counts.entries()].map(([k, n]) => `${k} × ${n}`).join("; ") || "—"],
           ["Sheets in this package", String(entries.length)],
@@ -135,7 +165,7 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <SectionHead title="Engineer of Record" />
       <tr className="avoid-break">
         <td colSpan={2} className="px-3 pb-3">
-          <div className="grid grid-cols-[1fr_2.2in] gap-4">
+          <div className="grid grid-cols-[1fr_1.8in] gap-4">
             <div className="text-[9.5pt] leading-snug">
               {final ? (
                 <p>
@@ -151,14 +181,14 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
                   </p>
                 </>
               )}
-              <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 text-[9pt]">
+              <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 text-[9pt]">
                 <div className="border-t border-black pt-1">Engineer of Record</div>
                 <div className="border-t border-black pt-1">License no. / expiration</div>
                 <div className="border-t border-black pt-1">Signature</div>
                 <div className="border-t border-black pt-1">Date</div>
               </div>
             </div>
-            <div className="flex h-[2.2in] items-center justify-center border border-black text-[9pt]">
+            <div className="flex h-[1.8in] items-center justify-center border border-black text-[9pt]">
               Seal / stamp
             </div>
           </div>
@@ -195,7 +225,7 @@ export function SummarySheet({
         o?.error ?? "",
         "—",
         "—",
-        String(e.sheetNo),
+        e.label,
         <Flag key="r">ERR</Flag>,
       ]);
       continue;
@@ -208,7 +238,7 @@ export function SummarySheet({
       r.callout,
       spansText(r),
       f3(r.governing.ratio),
-      String(e.sheetNo),
+      e.label,
       <b key="p" className="italic">
         {r.pass ? "PASS" : "FAIL"}
       </b>,
@@ -222,7 +252,7 @@ export function SummarySheet({
         head={["Sheet", "Contents"]}
         align={["right", "left"]}
         small
-        rows={entries.map((e) => [String(e.sheetNo), e.group ? `${e.group}: ${e.title}` : e.title])}
+        rows={entries.map((e) => [e.label, e.group ? `${e.group}: ${e.title}` : e.title])}
       />
       <DataTable
         caption="Framing schedule — summary of member checks"
@@ -298,7 +328,13 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
         `${x!.shape.name}: ${x!.gradeLabel}`,
       ]);
     case "cfsWall":
-      return [["Cold-formed steel", `${r.input.designation}, F_y = ${r.input.Fy} ksi (AISI S100)`]];
+      return [["Cold-formed steel", `${r.input.designation}, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
+    case "cfsOpening":
+      return [
+        ["Cold-formed steel", `${r.text.head} / ${r.text.jamb}, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`],
+      ];
+    case "purlin":
+      return [["Cold-formed steel", `${r.input.shape} purlin, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
     case "connector":
       return [["Connectors", `${r.item.manufacturer} connectors`]];
     case "transfer":
@@ -320,6 +356,8 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
 export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const p = m.project;
   const cr = p.criteria;
+  const wood = materialsUsed(p).wood;
+  const wcc = contextOf(p).windCC;
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -337,16 +375,21 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         title="Design criteria"
         subtitle={
           <>
-            Engineered design per {m.cycle.building}; dwellings per {m.cycle.residential}
+            Engineered design per {m.cycle.building}
+            {cr.liveBasis === "IRC" ? `; dwellings per ${m.cycle.residential}` : ""}
           </>
         }
       />
       <DesignBasis
         m={m}
         material={
-          <>
-            ANSI/AWC {m.cycle.nds} and {m.cycle.ndsSupplement}; manufacturer ESRs for SCL and I-joists
-          </>
+          wood ? (
+            <>
+              ANSI/AWC {m.cycle.nds} and {m.cycle.ndsSupplement}; manufacturer ESRs for SCL and I-joists
+            </>
+          ) : (
+            <>{referencedStandards(p, m.cycle)}</>
+          )
         }
         tables={["ibc-1607.1", "ibc-1604.3", "asce7-C3.1"]}
       />
@@ -398,6 +441,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           <>
             p<sub>g</sub>
             {eq(`${f0(cr.snow.pg)} psf`)} {cr.snow.pg === 0 ? "— no snow load at this site" : ""}
+            {cr.snow.pg > 0 && cr.snow.pgSource ? ` (${cr.snow.pgSource})` : ""}
           </>
         }
       />
@@ -426,6 +470,34 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           </>
         }
       />
+      {wcc ? (
+        <>
+          <TR
+            desc={`Velocity pressure at h = ${f2(wcc.h)} ft (${m.cycle.asce7} Eq. 26.10-1)`}
+            expr={
+              <>
+                K<sub>h</sub> = {f3(wcc.Kz ?? 0)}; q<sub>h</sub> = {f1(wcc.q ?? 0)} psf; q<sub>h</sub> K<sub>d</sub> ={" "}
+                {f1(wcc.qEff)} psf; GC<sub>pi</sub> = ±{f2(wcc.GCpi ?? 0.18)}
+              </>
+            }
+          />
+          <DataTable
+            caption={`Components and cladding, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
+            head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
+            align={["left", "right", "right", "right"]}
+            small
+            rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi).map((r) => [
+              `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
+              `${f2(r.pos)} / ${f2(r.neg)}`,
+              `+${f1(r.pPos)}`,
+              `−${f1(r.pNeg)}`,
+            ])}
+          />
+          {wcc.thetaDeg > 7 ? (
+            <TextRow italic>Roof C&amp;C for θ &gt; 7° (gable / hip) is not tabulated here.</TextRow>
+          ) : null}
+        </>
+      ) : null}
       <TR
         desc="Seismic"
         expr={
@@ -471,12 +543,12 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         ))}
       <SectionHead title="Load combinations — ASCE 7 §2.4.1 and §2.4.5 (ASD)" />
       <DataTable
-        head={["Ref.", "Combination", "C_D (NDS Table 2.3.2)"]}
+        head={wood ? ["Ref.", "Combination", "C_D (NDS Table 2.3.2)"] : ["Ref.", "Combination"]}
         small
-        rows={combos.map((c) => [c.ref, c.label, f2(loadDurationFactor(c))])}
+        rows={combos.map((c) => (wood ? [c.ref, c.label, f2(loadDurationFactor(c))] : [c.ref, c.label]))}
       />
       <TextRow italic>
-        {CD_TABLE_NOTE}. Each member lists only the combinations relevant to the loads it carries.
+        {wood ? `${CD_TABLE_NOTE}. ` : ""}Each member lists only the combinations relevant to the loads it carries.
       </TextRow>
     </Sheet>
   );
@@ -584,7 +656,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
             />
           );
         })}
-      {p.assemblies.some((a) => !usedAssemblies.has(a.id)) ? (
+      {!final && p.assemblies.some((a) => !usedAssemblies.has(a.id)) ? (
         <TextRow italic>
           Assemblies defined but not used by any member:{" "}
           {p.assemblies
@@ -725,6 +797,8 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const rws = of("retainingWall");
   const gps = of("guardPost");
   const css = of("cfsWall");
+  const pus = of("purlin");
+  const ops = of("cfsOpening");
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),
     ...sws.flatMap((x) => (x.holdown ? [x.holdown.item.id] : [])),
@@ -1283,8 +1357,43 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             `${f0(r.input.spacing)}" o.c.`,
             fmtFtIn(r.input.height),
             f1(r.input.W),
-            `${f0(r.input.table.Pa)} lb / ${f0(r.input.table.Ma)} lb-in`,
+            `${f0(r.input.table.Pa)} lb / ${f0(r.Ma)} lb-in`,
             f3(r.gov.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {ops.length ? (
+        <DataTable
+          caption="Cold-formed steel opening schedule (head / sill / jambs, wind)"
+          head={["Mark", "Opening W × H", "Head", "Sill", "Jambs (each side)", "Wind (psf)", "Max D/C", "Result"]}
+          small
+          rows={ops.map((r) => [
+            r.mark,
+            `${fmtFtIn(r.input.width)} × ${fmtFtIn(r.input.headHeight - r.input.sillHeight)}`,
+            r.text.head,
+            r.text.sill ?? "— (door)",
+            r.text.jamb,
+            f1(Math.max(r.head.W, r.jamb.W)),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {pus.length ? (
+        <DataTable
+          caption="Cold-formed steel purlin schedule"
+          head={["Mark", "Section", "F_y", "Spacing", "Spans", "Sag rods / span", "Nested lap", "Max D/C", "Result"]}
+          small
+          rows={pus.map((r) => [
+            r.mark,
+            `${r.input.shape} ${f3(r.input.D)} × ${f3(r.input.B)} × ${r.input.t.toFixed(4)}"`,
+            `${f0(r.input.Fy / 1000)} ksi`,
+            fmtFtIn(r.input.spacing),
+            r.input.spans.map((s) => fmtFtIn(s)).join(" + "),
+            String(r.input.sagRods),
+            r.nested.length ? `${fmtFtIn(r.input.lap ?? 0)} each side` : "—",
+            f3(r.governing.ratio),
             pf(r),
           ])}
         />

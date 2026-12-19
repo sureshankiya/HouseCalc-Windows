@@ -119,6 +119,8 @@ const common = {
   /** existing lumber without a legible grade stamp: grade assumed */
   ungraded: z.boolean().optional(),
   existingNote: z.string().optional(),
+  /** note printed in a box at the member's result (colour: project info.report.noteColor) */
+  notes: z.string().optional(),
   /** inputs still to be entered (e.g. from a drawing-data conversion); each prints VERIFY */
   pendingInputs: z.array(z.string()).optional(),
   links: z.array(linkedLoadSchema).default([]),
@@ -398,6 +400,12 @@ export const footingSpecSchema = z.object({
   c2: pos.optional(),
   stem: z.object({ width: pos, height: pos }).optional(),
   rebar: z.object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() }).optional(),
+  /** top bars for negative moment under uplift */
+  rebarTop: z
+    .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+    .optional(),
+  /** pad: monolithic grade beam counted as uplift dead load (length ft, weight plf) */
+  gradeBeam: z.object({ length: pos, w: pos }).optional(),
   longitudinal: z
     .object({ size: z.string(), top: z.number().int().min(0), bottom: z.number().int().min(0) })
     .optional(),
@@ -408,6 +416,35 @@ export const footingSpecSchema = z.object({
   thickened: z.boolean().optional(),
   /** project frost depth applies (absent: strip footings yes, pads no — interior crawl-space pads) */
   frost: z.boolean().optional(),
+  /** footing types (F1, F2 …) placed at the locations below; empty: the member's own geometry */
+  types: z
+    .array(
+      z.object({
+        mark: z.string().min(1),
+        B: pos,
+        L: pos.optional(),
+        h: pos,
+        rebar: z
+          .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+          .optional(),
+        rebarTop: z
+          .object({ size: z.string(), spacing: pos.optional(), count: z.number().int().min(2).optional() })
+          .optional(),
+      }),
+    )
+    .optional(),
+  /** locations (column lines) each with its own links and assigned type (absent: smallest passing) */
+  locations: z
+    .array(
+      z.object({
+        label: z.string().min(1),
+        type: z.string().optional(),
+        trib: nonneg.optional(),
+        links: z.array(linkedLoadSchema).default([]),
+        extra: z.array(extraLoadSchema).default([]),
+      }),
+    )
+    .optional(),
   /** pad: concrete pier c1 × c2 on the pad */
   pier: z
     .object({
@@ -530,6 +567,16 @@ export const steelBeamSpecSchema = z.object({
       }),
     )
     .min(1),
+  /** collector / wall-top beam: axial load (lb, + compression), weak-axis line load (plf), compression lengths (ft) */
+  combined: z
+    .object({ P: loadVectorSchema, wy: loadVectorSchema, Lcx: pos.optional(), Lcy: pos.optional() })
+    .optional(),
+  /** axial load from a diaphragm collector line: W = F_W, E = Ω0 F_E where required */
+  collector: z.object({ diaphragmId: z.string(), line: z.string() }).optional(),
+  /** girt / storefront head: site C&C wind over a tributary height (ft), wall zone, bending axis */
+  girt: z
+    .object({ trib: pos, zone: z.union([z.literal(4), z.literal(5)]), axis: z.enum(["strong", "weak"]) })
+    .optional(),
 });
 
 export const steelColumnSpecSchema = z.object({
@@ -584,7 +631,42 @@ export const basePlateSpecSchema = z.object({
     cracked: z.boolean(),
     condition: z.enum(["A", "B"]),
   }),
+  /** concrete pier under the plate: edges and h_a are derived from it (plate centred) */
+  pier: z
+    .object({
+      bx: pos,
+      by: pos,
+      height: pos,
+      fc: pos.optional(),
+      fy: pos.optional(),
+      bars: z.object({ size: z.string(), n: z.number().int().min(4) }),
+      tie: z.object({ size: z.string(), s: pos }),
+      clr: pos,
+      hookTop: z.boolean(),
+      clrTop: nonneg,
+      confined: z.boolean().optional(),
+      footingDepth: pos.optional(),
+      footingCover: pos.optional(),
+    })
+    .optional(),
+  /** anchor reinforcement (ACI 318 17.5.2.1): tension = pier verticals, shear = hairpins */
+  anchorReinf: z
+    .object({
+      tension: z.boolean(),
+      shear: z
+        .object({
+          bar: z.string(),
+          nPerDir: z.number().int().min(1),
+          legs: z.number().int().min(1),
+          legLength: pos,
+          hook: z.boolean(),
+        })
+        .optional(),
+    })
+    .optional(),
   weld: z.object({ w: pos, FEXX: pos }),
+  /** column at a braced bay of a lateral line: brace foot (uplift V h/b + shear V) or the compression column (V h/b) */
+  brace: z.object({ lineId: z.string(), side: z.enum(["uplift", "compression"]) }).optional(),
 });
 
 export const diaphragmSpecSchema = z.object({
@@ -937,6 +1019,68 @@ export const crawlSpaceSpecSchema = z.object({
   treated: z.boolean().default(false),
 });
 
+export const angleBraceSpecSchema = z.object({
+  kind: z.literal("angleBrace"),
+  ...common,
+  shape: z.string(),
+  grade: z.string(),
+  method: steelMethodSchema,
+  length: pos,
+  crossing: z.boolean(),
+  leg: z.enum(["long", "short"]),
+  /** entered brace tension by load type, lb */
+  T: loadVectorSchema,
+  /** braced bay of a lateral line: adds the bay tension T = V_bay L / b (W, E) */
+  brace: z.object({ lineId: z.string() }).optional(),
+  bolts: z.object({
+    d: pos,
+    group: z.enum(["A", "B", "A307"]),
+    threads: z.enum(["N", "X"]),
+    n: z.number().int().min(2),
+    s: pos,
+    le: pos,
+    g: pos,
+  }),
+  gusset: z.object({
+    t: pos,
+    grade: z.string(),
+    le: pos,
+    et: pos,
+    weld: z.object({ w: pos, L: pos, FEXX: pos, theta: nonneg }).optional(),
+  }),
+});
+
+export const connectionSpecSchema = z.object({
+  kind: z.literal("connection"),
+  ...common,
+  type: z.enum(["shearTab", "knifePlate", "gusset", "splice"]),
+  method: steelMethodSchema,
+  /** entered force by load type, lb (shear tab: shear; others: axial, + tension); links add to it */
+  F: loadVectorSchema,
+  extra: z.array(extraLoadSchema).default([]),
+  bolts: z.object({
+    d: pos,
+    group: z.enum(["A", "B", "A307"]),
+    threads: z.enum(["N", "X"]),
+    nLines: z.number().int().min(1),
+    nPerLine: z.number().int().min(1),
+    s: pos,
+    sg: nonneg,
+  }),
+  plate: z.object({
+    t: pos,
+    grade: z.string(),
+    w: pos,
+    le: pos,
+    et: pos,
+    n: z.number().int().min(1).max(2).optional(),
+    l: nonneg.optional(),
+    K: pos.optional(),
+  }),
+  member: z.object({ name: z.string(), t: pos, plies: z.number().int().min(1).max(2), Fu: pos, le: pos }),
+  weld: z.object({ w: pos, L: pos, FEXX: pos, theta: nonneg }).optional(),
+});
+
 export const cfsWallSpecSchema = z.object({
   kind: z.literal("cfsWall"),
   ...common,
@@ -947,11 +1091,14 @@ export const cfsWallSpecSchema = z.object({
   spacing: pos,
   extra: z.array(extraLoadSchema).default([]),
   W: nonneg,
+  /** wall C&C zone: W from the site wind (ASCE 7 Fig. 30.3-1) instead of the entered psf */
+  windZone: z.union([z.literal(4), z.literal(5)]).optional(),
   deflWindFactor: pos.default(0.42),
   deflLimit: pos.default(240),
   table: z.object({
     Pa: pos,
-    Ma: pos,
+    /** blank: computed per AISI S100 */
+    Ma: pos.optional(),
     Va: pos.optional(),
     Pwc: pos.optional(),
     source: z.string(),
@@ -959,6 +1106,124 @@ export const cfsWallSpecSchema = z.object({
   }),
   IxTable: pos.optional(),
   K: pos.default(1),
+  /** parapet: stud cantilevered above the top support */
+  cantilever: z.object({ length: pos, W: nonneg, deflLimit: pos.default(180) }).optional(),
+  /** stud top connection (AISI S100 J4.3 screws; track / clip allowables from the manufacturer) */
+  top: z
+    .object({
+      type: z.enum(["screwedTrack", "deflectionTrack", "slipClip"]),
+      trackPa: pos.optional(),
+      clip: z.object({ model: z.string(), Pa: pos }).optional(),
+      source: z.string().optional(),
+      screws: z
+        .object({
+          n: z.number().int().min(1),
+          size: z.string(),
+          t1: pos,
+          Fu1: pos,
+          t2: pos,
+          Fu2: pos,
+          Pss: pos.optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+export const purlinSpecSchema = z.object({
+  kind: z.literal("purlin"),
+  ...common,
+  shape: z.enum(["Z", "C"]),
+  D: pos,
+  B: pos,
+  d: pos,
+  theta: pos.default(90),
+  t: pos,
+  R: nonneg,
+  Fy: pos,
+  spans: z.array(pos).min(1),
+  spacing: pos,
+  sagRods: z.number().int().min(0).max(6).default(0),
+  roof: z.enum(["throughFastened", "standingSeam"]),
+  /** nested (lapped) length each side of every interior support, ft */
+  lap: nonneg.optional(),
+  deadPsf: nonneg,
+  roofLive: nonneg.default(0),
+  snow: nonneg.default(0),
+  Wup: nonneg.default(0),
+  Wdown: nonneg.default(0),
+  /** roof C&C zone: wind from the site (ASCE 7 Ch. 30) instead of the entered psf */
+  windZone: z.enum(["1'", "1", "2", "3"]).optional(),
+  deflWindFactor: pos.default(0.42),
+  deflLimit: pos.default(180),
+  Cb: pos.default(1),
+  /** manufacturer table values (override the computed AISI S100 strengths) */
+  table: z
+    .object({
+      Ma: pos.optional(),
+      Mad: pos.optional(),
+      Va: pos.optional(),
+      Ix: pos.optional(),
+      source: z.string(),
+      verified: z.boolean(),
+    })
+    .optional(),
+});
+
+const openingMemberSchema = z.object({
+  designation: z.string(),
+  build: z.enum(["single", "backToBack", "boxed"]),
+  track: z.string().optional(),
+});
+
+export const cfsOpeningSpecSchema = z.object({
+  kind: z.literal("cfsOpening"),
+  ...common,
+  width: pos,
+  headHeight: pos,
+  /** 0 = door (no sill) */
+  sillHeight: nonneg,
+  wallHeight: pos,
+  spacing: pos,
+  Fy: pos,
+  W: nonneg,
+  windZone: z.union([z.literal(4), z.literal(5)]).optional(),
+  deflWindFactor: pos.default(0.42),
+  head: openingMemberSchema,
+  sill: openingMemberSchema,
+  /** n blank: the number of studs required */
+  jamb: z.object({ designation: z.string(), n: z.number().int().min(1).optional() }),
+  headDeflLimit: pos.default(360),
+  jambDeflLimit: pos.default(600),
+});
+
+export const handCalcRowSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("heading"), text: z.string() }),
+  z.object({
+    type: z.literal("row"),
+    label: z.string(),
+    value: z.string(),
+    ratio: nonneg.optional(),
+    pass: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("table"),
+    caption: z.string().optional(),
+    head: z.array(z.string()),
+    rows: z.array(z.array(z.string())),
+  }),
+]);
+
+export const handCalcSpecSchema = z.object({
+  kind: z.literal("handCalc"),
+  ...common,
+  title: z.string().default(""),
+  /** printed sheet number, e.g. "11A" (blank = package sequence) */
+  sheetLabel: z.string().optional(),
+  /** member id this sheet follows in the package */
+  follows: z.string().optional(),
+  rows: z.array(handCalcRowSchema).default([]),
+  result: z.string().default(""),
 });
 
 export const woodTrussSpecSchema = z.object({
@@ -1003,6 +1268,12 @@ export const woodTrussSpecSchema = z.object({
 
 const steelTrussSectionSchema = z.object({ shape: z.string(), grade: z.string() });
 
+const trussTensionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("welded") }),
+  z.object({ kind: z.literal("gusset"), l: pos, slot: pos }),
+  z.object({ kind: z.literal("entered") }),
+]);
+
 export const steelTrussSpecSchema = z.object({
   kind: z.literal("steelTruss"),
   ...common,
@@ -1022,7 +1293,8 @@ export const steelTrussSpecSchema = z.object({
     "pitched-parallel",
   ]),
   span: pos,
-  rise: pos,
+  /** 0 allowed for a flat parallel-chord truss ("pitched-parallel" with a chord depth) */
+  rise: nonneg,
   chordDepth: nonneg,
   overhang: nonneg,
   panels: z.number().int().min(4).max(16),
@@ -1046,6 +1318,8 @@ export const steelTrussSpecSchema = z.object({
   selfWeight: z.boolean(),
   netArea: pos.max(1),
   U: pos.max(1),
+  /** tension end connection of chords and webs (absent: the entered A_n / A_g and U) */
+  tensionConn: z.object({ chord: trussTensionSchema, web: trussTensionSchema }).optional(),
   deflection: deflectionSchema,
 });
 
@@ -1077,10 +1351,15 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   retainingWallSpecSchema,
   guardPostSpecSchema,
   cfsWallSpecSchema,
+  purlinSpecSchema,
+  cfsOpeningSpecSchema,
+  handCalcSpecSchema,
   sillAnchorSpecSchema,
   lintelSpecSchema,
   crawlSpaceSpecSchema,
   beamBearingSpecSchema,
+  angleBraceSpecSchema,
+  connectionSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1175,6 +1454,8 @@ export const lateralSchema = z.object({
       length: pos.optional(),
       /** door / window openings along the line, ft from the line start */
       openings: z.array(wallLineOpeningSchema).optional(),
+      /** braced frame line: n tension-only X-braced bays of width b and height h, ft */
+      bays: z.object({ n: z.number().int().min(1), width: pos, height: pos }).optional(),
     }),
   ),
   distribution: z.enum(["flexible", "rigid", "envelope", "semirigid"]).default("flexible"),
@@ -1258,16 +1539,46 @@ export const projectSchema = z.object({
     constructionType: z.string().optional(),
     /** printed issue (absent = "final"): "final" = issued calculations (no VERIFY / review wording); "check" = working copy */
     issue: z.enum(["final", "check"]).optional(),
+    /** final-issue switches (absent = on: client and job ref not printed, no design input log) */
+    report: z
+      .object({
+        hideClient: z.boolean().optional(),
+        hideJobRef: z.boolean().optional(),
+        includeInputLog: z.boolean().optional(),
+        /** member note box colour (CSS colour; absent = black) */
+        noteColor: z.string().optional(),
+      })
+      .optional(),
   }),
   cycleId: z.preprocess((v) => (typeof v === "string" && CYCLE_ALIASES[v]) || v, z.enum(CYCLE_IDS)),
   criteria: z.object({
     riskCategory: z.enum(["I", "II", "III", "IV"]),
     liveBasis: z.enum(["IRC", "IBC"]),
     roofLive: z.object({ L0: pos, reduce: z.boolean() }),
-    snow: z.object({ pg: nonneg, Ce: pos, Ct: pos, Is: pos, slippery: z.boolean(), W2: pos.optional() }),
+    snow: z.object({
+      pg: nonneg,
+      Ce: pos,
+      Ct: pos,
+      Is: pos,
+      slippery: z.boolean(),
+      W2: pos.optional(),
+      /** where p_g comes from, e.g. "ASCE Hazard Tool, 2026-12-01" (ASCE 7-22 risk-targeted value) */
+      pgSource: z.string().optional(),
+    }),
     Kcr: pos,
     seismic: z.object({ SDS: nonneg, SD1: nonneg, siteClass: z.string(), SDC: z.string() }),
-    wind: z.object({ V: pos, exposure: z.enum(["B", "C", "D"]), Kzt: pos }),
+    wind: z.object({
+      V: pos,
+      exposure: z.enum(["B", "C", "D"]),
+      Kzt: pos,
+      /** mean roof height, ft, and roof pitch, in 12 (absent: from the lateral model) */
+      h: pos.optional(),
+      pitch: nonneg.optional(),
+      /** ground elevation factor K_e (absent: lateral model value, else 1.0) */
+      Ke: pos.optional(),
+      /** Table 26.13-1: enclosed (GCpi ±0.18, default) or partially enclosed (±0.55) */
+      enclosure: z.enum(["enclosed", "partial"]).optional(),
+    }),
     soil: z.object({
       bearing: pos,
       source: z.string(),
@@ -1366,6 +1677,11 @@ export type LintelSpec = z.infer<typeof lintelSpecSchema>;
 export type BeamBearingSpec = z.infer<typeof beamBearingSpecSchema>;
 export type CrawlSpaceSpec = z.infer<typeof crawlSpaceSpecSchema>;
 export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
+export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
+export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
+export type HandCalcSpec = z.infer<typeof handCalcSpecSchema>;
+export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
+export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
 export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;
 export type HardwareSpec = z.infer<typeof hardwareItemSchema>;
@@ -1373,3 +1689,39 @@ export type LinkedLoad = z.infer<typeof linkedLoadSchema>;
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
 export type DrawingMeta = z.infer<typeof drawingSchema>;
 export type Structure = z.infer<typeof structureSchema>;
+
+/** Closest allowed value to a mistyped one (case / punctuation first, then edit distance ≤ 1/3 of its length). */
+export function closestOption(received: string, options: readonly string[]): string | undefined {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exact = options.find((o) => norm(o) === norm(received));
+  if (exact) return exact;
+  const dist = (a: string, b: string) => {
+    const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = d[0];
+      d[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const t = d[j];
+        d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = t;
+      }
+    }
+    return d[b.length];
+  };
+  const best = options
+    .map((o) => ({ o, d: dist(norm(received), norm(o)) }))
+    .reduce((a, b) => (b.d < a.d ? b : a), { o: "", d: Infinity });
+  return best.d <= Math.max(1, norm(received).length / 3) ? best.o : undefined;
+}
+
+/** One validation issue as text; bad enum values list the allowed values and the closest match. */
+export function issueText(i: z.ZodIssue): string {
+  const at = i.path.join(".") || "(root)";
+  if (i.code === "invalid_enum_value" || i.code === "invalid_union_discriminator") {
+    const opts = i.options.map(String);
+    const got = i.code === "invalid_enum_value" ? String(i.received) : undefined;
+    const near = got !== undefined ? closestOption(got, opts) : undefined;
+    return `${at}: ${got !== undefined ? `"${got}" is not allowed` : "invalid value"}${near ? ` — did you mean "${near}"?` : ""} Allowed: ${opts.join(", ")}`;
+  }
+  return `${at}: ${i.message}`;
+}

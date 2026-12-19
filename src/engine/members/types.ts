@@ -33,10 +33,15 @@ export type MemberKind =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
+  | "cfsOpening"
+  | "handCalc"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
-  | "beamBearing";
+  | "beamBearing"
+  | "angleBrace"
+  | "connection";
 
 export interface MemberReaction {
   support: number;

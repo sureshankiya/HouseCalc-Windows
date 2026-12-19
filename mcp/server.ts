@@ -6,8 +6,11 @@
  * Run: bun mcp/server.ts   (stdout is the protocol channel — log to stderr only)
  */
 
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { PDFDocument } from "pdf-lib";
+import { chromium, type Browser } from "playwright";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -20,6 +23,7 @@ import {
   newMemberSpec,
   newProject,
   parseProject,
+  issueText,
   projectSchema,
   projectToMarkdown,
   sanMiguelProject,
@@ -67,7 +71,7 @@ function merge(base: unknown, patch: unknown): unknown {
 /** Keep the candidate only if the whole project still validates. */
 function commit(candidate: unknown): string[] | undefined {
   const r = projectSchema.safeParse(candidate);
-  if (!r.success) return r.error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
+  if (!r.success) return r.error.issues.slice(0, 10).map(issueText);
   project = r.data;
   return undefined;
 }
@@ -334,6 +338,60 @@ tool(
       lateralError: d.lateralError,
       members: rows,
     });
+  },
+);
+
+/** Headless browser for export_pdf: Edge on Windows (always installed), else Playwright's Chromium. */
+async function launchBrowser(): Promise<Browser> {
+  const tries =
+    process.platform === "win32" ? [{ channel: "msedge" }, {}] : [{}, { executablePath: "/opt/pw-browsers/chromium" }];
+  let last: unknown;
+  for (const opts of tries) {
+    try {
+      return await chromium.launch(opts);
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
+}
+
+tool(
+  "export_pdf",
+  {
+    description:
+      "Print the full calculation package of the project in memory to PDF (US Letter, the app's print layout) in a headless browser. Default path: next to the project file. Needs the static app build (bun run build:static).",
+    inputSchema: { path: z.string().optional() },
+  },
+  async ({ path }) => {
+    const target = path ? resolve(path) : filePath?.replace(/(\.housecalc)?\.json$/i, "") + ".pdf";
+    if (!path && !filePath) return fail("No file path — pass path (e.g. ./my-job.pdf) or save_project first.");
+    const dist = join(import.meta.dirname, "..", "dist-static");
+    if (!existsSync(join(dist, "index.html"))) return fail(`No app build at ${dist} — run: bun run build:static`);
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+      // serve the static build from a fake origin (module scripts do not load from file://)
+      await page.route("http://housecalc.local/**", (r) => {
+        const p = new URL(r.request().url()).pathname;
+        return r.fulfill({ path: join(dist, p === "/" ? "index.html" : p) });
+      });
+      // the app restores the autosaved project on start
+      await page.addInitScript(
+        (text) => localStorage.setItem("housecalc:autosave:v1", text),
+        serializeProject(project),
+      );
+      await page.goto("http://housecalc.local/", { waitUntil: "networkidle" });
+      await page.getByRole("button", { name: /Full package/ }).click();
+      await page.locator("article.report-root").first().waitFor();
+      await page.waitForTimeout(1500);
+      const sheets = await page.locator("article.report-root").count();
+      await page.emulateMedia({ media: "print" });
+      const pdf = await page.pdf({ path: target, format: "Letter", printBackground: true, preferCSSPageSize: true });
+      return ok({ saved: target, sheets, pages: (await PDFDocument.load(pdf)).getPageCount() });
+    } finally {
+      await browser.close();
+    }
   },
 );
 

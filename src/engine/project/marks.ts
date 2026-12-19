@@ -37,12 +37,17 @@ export type MarkKey =
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
+  | "purlin"
+  | "cfsOpening"
+  | "handCalc"
   | "steelTruss"
   | "shearPanel"
   | "sillAnchor"
   | "lintel"
   | "crawlSpace"
-  | "beamBearing";
+  | "beamBearing"
+  | "angleBrace"
+  | "connection";
 
 export const DEFAULT_MARKS: Record<MarkKey, string> = {
   joist: "FJ-{n}",
@@ -75,12 +80,17 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   retainingWall: "RW-{n}",
   guardPost: "GP-{n}",
   cfsWall: "CS-{n}",
+  purlin: "PU-{n}",
+  cfsOpening: "H{n}",
+  handCalc: "HC-{n}",
   steelTruss: "STR-{n}",
   shearPanel: "{L}SSW-{n}",
   sillAnchor: "SA-{n}",
   lintel: "LN-{n}",
   crawlSpace: "CR-{n}",
   beamBearing: "BB-{n}",
+  angleBrace: "BR-{n}",
+  connection: "CX-{n}",
 };
 
 export const markKeyOf = (m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string }): MarkKey =>

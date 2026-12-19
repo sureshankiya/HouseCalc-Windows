@@ -7,9 +7,13 @@ import { RetainingRebar } from "../report/rebarDiagrams";
 import { Dim, Figure, Grade, INK, LW, TS } from "../report/drafting";
 import type React from "react";
 import type { CfsWallResult } from "@/engine/members/cfsWall";
+import type { PurlinResult } from "@/engine/members/purlin";
+import type { CfsOpeningResult, OpeningSpanResult } from "@/engine/members/cfsOpening";
+import type { HandCalcResult } from "@/engine/members/handCalc";
+import { useContext } from "react";
 import type { GuardPostResult } from "@/engine/members/guardPost";
 import type { RetainingWallResult } from "@/engine/members/retainingWall";
-import { B, DataTable, SectionHead, SubHead, TR } from "../report/primitives";
+import { B, DataTable, RefsContext, SectionHead, SubHead, TR, VerifyRow } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, rich } from "./common";
 import { AssumptionRows, ChecksSummary, FinalSummary, LimitationNotes, LoadLines, MemberResult } from "./blocks";
 import { Frame, LoadPath, verifyText } from "./Phase3Sheets";
@@ -667,12 +671,72 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
         desc="Table values"
         expr={
           <>
-            P<sub>a</sub> = {f0(w.table.Pa)} lb; M<sub>a</sub> = {f0(w.table.Ma)} lb-in
-            {w.table.Va ? `; V_a = ${f0(w.table.Va)} lb` : ""}
-            {w.table.Pwc ? `; web crippling ${f0(w.table.Pwc)} lb` : ""} ({w.table.source})
+            P<sub>a</sub> = {f0(w.table.Pa)} lb ({w.table.source}); M<sub>a</sub> = {f0(r.Ma)} lb-in (
+            {w.table.Ma ? w.table.source : "AISI S100, computed"}); V<sub>a</sub> = {f0(r.Va)} lb (
+            {w.table.Va ? w.table.source : "AISI S100 G2.1, computed"})
+            {w.table.Pwc ? `; web crippling ${f0(w.table.Pwc)} lb` : ""}
           </>
         }
       />
+      {w.table.Ma === undefined || w.table.Va === undefined
+        ? (() => {
+            const c = r.computed;
+            const d = c.dist;
+            return (
+              <>
+                <SectionHead title="Section strength — AISI S100-16 (computed)" />
+                <TR
+                  desc="Gross"
+                  expr={
+                    <>
+                      A = {f3(c.props.A)} in²; I<sub>x</sub> = {f3(c.props.Ix)} in⁴; S<sub>x</sub> = {f3(c.props.Sx)}{" "}
+                      in³; J = {c.props.J.toExponential(3)} in⁴; C<sub>w</sub> = {f3(c.props.Cw)} in⁶; x<sub>o</sub> ={" "}
+                      {f3(c.props.xo)} in
+                    </>
+                  }
+                />
+                {c.local.lines.map((t, i) => (
+                  <TR key={`ew${i}`} desc={i ? "" : "Effective width (App. 1)"} expr={<>{rich(t)}</>} />
+                ))}
+                <TR
+                  desc="Local (F2.3.1)"
+                  expr={
+                    <>
+                      S<sub>e</sub> = {f3(c.Sxe)} in³ at f = {f2(c.local.f)} ksi; M<sub>a</sub> = S<sub>e</sub>F
+                      <sub>y</sub>
+                      /1.67 = {f0(c.Ma)} lb-in
+                    </>
+                  }
+                />
+                {d ? (
+                  <TR
+                    desc="Distortional (F4.1)"
+                    expr={
+                      <>
+                        L<sub>cr</sub> = {f1(d.Lcr)} in, k<sub>φ</sub> = 0; F<sub>crd</sub> = {f2(d.Fcrd)} ksi; M
+                        <sub>crd</sub> = S<sub>f</sub>F<sub>crd</sub> = {f2(d.Mcrd)} kip-in; λ<sub>d</sub> = {f3(d.ld)};
+                        M<sub>ad</sub> = M<sub>nd</sub>/1.67 = {f0(c.Mad ?? 0)} lb-in
+                      </>
+                    }
+                  />
+                ) : null}
+                <TR
+                  desc="Shear (G2.1)"
+                  expr={
+                    <>
+                      h/t = {f1(c.shear.ht)}; F<sub>v</sub> = {f2(c.shear.Fv)} ksi; V<sub>a</sub> = F<sub>v</sub> h t
+                      /1.60 = {f0(c.Va)} lb; I<sub>xe</sub> = {f3(c.Ixe)} in⁴ at M<sub>a</sub>
+                    </>
+                  }
+                />
+                <VerifyRow>
+                  <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100
+                  or the SSMA / manufacturer table before issue.
+                </VerifyRow>
+              </>
+            );
+          })()
+        : null}
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} />
       <TR
@@ -704,12 +768,154 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
         desc="Combined (H1.2)"
         expr={
           <>
-            {f0(r.gov.P)} / {f0(w.table.Pa)} + {f3(r.gov.B1)} × {f0(r.gov.M)} / {f0(w.table.Ma)} = {f3(r.gov.ratio)} ≤
-            1.00 ({r.gov.combo.label})
+            {f0(r.gov.P)} / {f0(w.table.Pa)} + {f3(r.gov.B1)} × {f0(r.gov.M)} / {f0(r.Ma)} = {f3(r.gov.ratio)} ≤ 1.00 (
+            {r.gov.combo.label})
           </>
         }
         pass={r.gov.ratio <= 1}
       />
+      {w.cantilever && r.cantDefl
+        ? (() => {
+            const c = w.cantilever;
+            const ms = r.rows.reduce((a, b) => ((b.Ms ?? 0) > (a.Ms ?? 0) ? b : a));
+            const rt = r.rows.reduce((a, b) => ((b.Rtop ?? 0) > (a.Rtop ?? 0) ? b : a));
+            return (
+              <>
+                <SectionHead title="Parapet — stud cantilevered above the top support" />
+                <TR
+                  desc="Model"
+                  expr={
+                    <>
+                      Simple span H = {f2(w.height)} ft from the base to the top support (bypass clip) with a cantilever
+                      a = {f3(c.length)} ft; parapet pressure {f1(c.W)} psf (strength) on the cantilever; back-span
+                      moment w<sub>b</sub>H²/8 with the parapet relief ignored
+                    </>
+                  }
+                />
+                <TR
+                  desc="Support moment"
+                  expr={
+                    <>
+                      M<sub>s</sub> = w<sub>p</sub> a² / 2 = {f0(ms.Ms ?? 0)} lb-in ({ms.combo.label}) ≤ M<sub>a</sub> ={" "}
+                      {f0(r.Ma)} lb-in; D/C = {f3((ms.Ms ?? 0) / r.Ma)}
+                    </>
+                  }
+                  pass={(ms.Ms ?? 0) <= r.Ma}
+                />
+                <TR
+                  desc="Bypass clip reaction"
+                  expr={
+                    <>
+                      R<sub>top</sub> = w<sub>b</sub>H/2 + w<sub>p</sub>a(H + a/2)/H = {f0(rt.Rtop ?? 0)} lb per stud (
+                      {rt.combo.label})
+                    </>
+                  }
+                />
+                <TR
+                  desc="Tip deflection"
+                  expr={
+                    <>
+                      Δ = w a⁴/(8EI) + a M<sub>s</sub> H/(3EI) at {f2(w.deflWindFactor)}W = {f3(r.cantDefl.d)} in ≤ 2a /{" "}
+                      {f0(c.deflLimit)} = {f3(r.cantDefl.allow)} in (L = 2a, IBC Table 1604.3)
+                    </>
+                  }
+                  pass={r.cantDefl.d <= r.cantDefl.allow}
+                />
+              </>
+            );
+          })()
+        : null}
+      {w.top && r.top
+        ? (() => {
+            const tc = w.top;
+            const t = r.top;
+            const sc = t.screw;
+            const label = {
+              screwedTrack: "screwed to the track",
+              deflectionTrack: "deflection track",
+              slipClip: "slip clip",
+            }[tc.type];
+            return (
+              <>
+                <SectionHead title={`Stud top connection — ${label}`} />
+                <TR
+                  desc="Reaction"
+                  expr={
+                    <>
+                      R = {f0(t.R)} lb per stud ({t.combo})
+                      {w.cantilever ? " — bypass reaction with the parapet" : " = w H / 2"}
+                    </>
+                  }
+                />
+                {tc.type === "deflectionTrack" ? (
+                  <TR
+                    desc="Track legs"
+                    expr={
+                      tc.trackPa ? (
+                        <>
+                          R = {f0(t.R)} lb ≤ {f0(tc.trackPa)} lb ({tc.source ?? "manufacturer / SFIA"}); D/C ={" "}
+                          {f3(t.R / tc.trackPa)}
+                          {t.R > tc.trackPa ? " — track alone insufficient: slip clip required" : ""}
+                        </>
+                      ) : (
+                        <>Track-leg allowable not entered — not checked (manufacturer table / SFIA method)</>
+                      )
+                    }
+                    pass={tc.trackPa ? t.R <= tc.trackPa : false}
+                  />
+                ) : null}
+                {tc.type === "slipClip" && tc.clip ? (
+                  <TR
+                    desc="Clip"
+                    expr={
+                      <>
+                        {tc.clip.model}: R = {f0(t.R)} lb ≤ {f0(tc.clip.Pa)} lb ({tc.source ?? "manufacturer"}); D/C ={" "}
+                        {f3(t.R / tc.clip.Pa)}
+                      </>
+                    }
+                    pass={t.R <= tc.clip.Pa}
+                  />
+                ) : null}
+                {sc && tc.screws ? (
+                  <>
+                    <TR
+                      desc="Screws (J4.3.1)"
+                      expr={
+                        <>
+                          {tc.screws.size}, d = {f3(sc.d)} in; t₁ = {tc.screws.t1.toFixed(4)} in, t₂ ={" "}
+                          {tc.screws.t2.toFixed(4)} in, t₂/t₁ = {f2(sc.ratio)}; tilting 4.2√(t₂³d)F<sub>u2</sub> ={" "}
+                          {f3(sc.tilt)} k; bearing 2.7t₁dF<sub>u1</sub> = {f3(sc.b1)} k, 2.7t₂dF<sub>u2</sub> ={" "}
+                          {f3(sc.b2)} k
+                        </>
+                      }
+                    />
+                    <TR
+                      desc="Per screw"
+                      expr={
+                        <>
+                          P<sub>ns</sub> = {f3(sc.Pns)} k
+                          {sc.ratio > 1 && sc.ratio < 2.5 ? " (interpolated, 1.0 < t₂/t₁ < 2.5)" : ""}; P<sub>a</sub> =
+                          min(P
+                          <sub>ns</sub>, P<sub>ss</sub>)/3.0 = {f0(sc.Pa * 1000)} lb ({sc.governs})
+                        </>
+                      }
+                    />
+                    <TR
+                      desc="Group"
+                      expr={
+                        <>
+                          R = {f0(t.R)} lb ≤ {sc.n} × {f0(sc.Pa * 1000)} = {f0(sc.n * sc.Pa * 1000)} lb; D/C ={" "}
+                          {f3(t.R / (sc.n * sc.Pa * 1000))}
+                        </>
+                      }
+                      pass={t.R <= sc.n * sc.Pa * 1000}
+                    />
+                  </>
+                ) : null}
+              </>
+            );
+          })()
+        : null}
       {w.W ? (
         <TR
           desc="Deflection"
@@ -734,10 +940,438 @@ export function CfsWallSheet({ m, r, index, total, received, connections }: Shee
       <AssumptionRows items={r.assumptions} />
       <LimitationNotes
         notes={[
-          "The section strength (effective width, distortional and global buckling) is the load table's; HouseCalc checks the demands against it and adds the second-order amplification.",
+          w.table.Ma === undefined || w.table.Va === undefined
+            ? "M_a / V_a are computed per AISI S100-16 for a fully braced stud (no LTB) without rotational restraint from the sheathing; P_a is the load table's. HouseCalc adds the second-order amplification."
+            : "The section strength (effective width, distortional and global buckling) is the load table's; HouseCalc checks the demands against it and adds the second-order amplification.",
           "Tracks, track-to-structure fasteners, bridging and headers / jambs at openings are detailed per AISI S240 and the manufacturer.",
         ]}
       />
+    </Frame>
+  );
+}
+
+export function PurlinSheet({ m, r, index, total, received, connections }: SheetProps<PurlinResult>) {
+  const u = r.input;
+  const c = r.computed;
+  const p = c.props;
+  const tb = u.table;
+  const tf = u.roof === "throughFastened";
+  const rowLabel = (x: PurlinResult["rows"][number]) => x.combo.label + (x.wind ? ` (W ${x.wind})` : "");
+  return (
+    <Frame
+      m={m}
+      r={r}
+      title={`Cold-formed steel ${u.shape} purlin (AISI S100-16, ${m.cycle.asce7} ASD)`}
+      subtitle={
+        <>
+          {u.spans.length > 1 ? "Continuous" : "Simple"} span, {tf ? "through-fastened" : "standing-seam"} roof — member{" "}
+          {index} of {total}: {r.mark}
+        </>
+      }
+    >
+      <DesignBasis
+        m={m}
+        material={<>AISI S100-16 Ch. F (F2, F3, F4), G2, H2, I6.2.1; ASCE 7 Ch. 30 (C&C)</>}
+        combos={<>{m.cycle.asce7} §2.4 (ASD)</>}
+      />
+      <SectionHead title="Purlin" />
+      <TR desc="Mark" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
+      <TR
+        desc="Section"
+        expr={
+          <>
+            {u.shape === "Z" ? "Lipped Z" : "Lipped C"}: D = {f3(u.D)} in; B = {f3(u.B)} in; lip d = {f3(u.d)} in at{" "}
+            {f0(u.theta)}°; t = {u.t.toFixed(4)} in; R = {f3(u.R)} in; F<sub>y</sub> = {f0(u.Fy / 1000)} ksi; E = 29,500
+            ksi
+          </>
+        }
+      />
+      <TR
+        desc="Gross (rounded corners)"
+        expr={
+          <>
+            A = {f3(p.A)} in²; I<sub>x</sub> = {f2(p.Ix)} in⁴; S<sub>x</sub> = {f3(p.Sx)} in³; I<sub>y</sub> ={" "}
+            {f3(p.Iy)} in⁴; J = {p.J.toExponential(3)} in⁴; C<sub>w</sub> = {f2(p.Cw)} in⁶
+            {tb?.Ix ? `; I_x = ${f2(tb.Ix)} in⁴ (${tb.source})` : ""}
+          </>
+        }
+      />
+      <TR
+        desc="Layout"
+        expr={
+          <>
+            Spans {u.spans.map((s) => f2(s)).join(" + ")} ft; spacing {f2(u.spacing)} ft; {u.sagRods} sag-rod line(s)
+            per span{r.nested.length ? `; nested ${f2(u.lap ?? 0)} ft each side of the interior supports` : ""}
+          </>
+        }
+      />
+      <SectionHead title="Section strength — AISI S100-16" />
+      {c.local.lines.map((t, i) => (
+        <TR key={`ew${i}`} desc={i ? "" : "Effective width (App. 1)"} expr={<>{rich(t)}</>} />
+      ))}
+      <TR
+        desc="Local (F3 / F2.3.1)"
+        expr={
+          <>
+            S<sub>e</sub> = {f3(c.Sxe)} in³ at f = {f2(c.local.f)} ksi; M<sub>aℓ</sub> = S<sub>e</sub>F<sub>y</sub>/1.67
+            = {f0(c.Ma)} lb-in{tb?.Ma ? `; table M_a = ${f0(tb.Ma)} lb-in used (${tb.source})` : ""}
+          </>
+        }
+      />
+      <DataTable
+        caption="Flexural strength by span (ASD, lb-in, single purlin)"
+        head={[
+          "Span (ft)",
+          "L_y (in)",
+          "F_cre (ksi)",
+          "F_n (ksi)",
+          "M_a,LTB",
+          "M_ad",
+          "R",
+          "Top flange comp.",
+          "Bottom, gravity",
+          "Bottom, uplift",
+        ].map((h) => rich(h))}
+        align={["right", "right", "right", "right", "right", "right", "right", "right", "right", "right"]}
+        small
+        rows={r.spans.map((s) => [
+          f2(s.span),
+          f1(s.Ly),
+          f1(s.Fcre),
+          f2(s.Fn),
+          f0(s.MaLtb),
+          f0(s.Mad),
+          s.R === undefined ? "—" : f2(s.R),
+          f0(s.top),
+          f0(s.bottomGravity),
+          f0(s.bottomUplift),
+        ])}
+      />
+      <TR
+        desc="Basis"
+        expr={
+          <>
+            F2.1: F<sub>cre</sub> = {u.shape === "Z" ? "C_b π² E D I_yc / (2 S_f L_y²)" : "C_b r_o A √(σ_ey σ_t) / S_f"}
+            , C<sub>b</sub> = {f2(u.Cb)}; M<sub>a,LTB</sub> = S<sub>e</sub>(F<sub>n</sub>) F<sub>n</sub>/1.67. F4: L =
+            min(L
+            <sub>cr</sub> = {f1(c.dist?.Lcr ?? 0)} in, L<sub>y</sub>), k<sub>φ</sub> = 0.{" "}
+            {tf
+              ? "Top flange braced by the through-fastened deck: min(local, distortional)."
+              : "Standing seam without a base test: both flanges braced only at the sag rods."}
+          </>
+        }
+      />
+      {tf ? (
+        <DataTable
+          caption="R-factor method limits (I6.2.1)"
+          head={["Limit", "Status"]}
+          align={["left", "left"]}
+          small
+          rows={r.rLimits.map((l) => [rich(l.label), l.ok ? "OK" : "NOT MET"])}
+        />
+      ) : null}
+      <TR
+        desc="Shear (G2.1)"
+        expr={
+          <>
+            h/t = {f1(c.shear.ht)}; F<sub>v</sub> = {f2(c.shear.Fv)} ksi; V<sub>a</sub> = F<sub>v</sub> h t /1.60 ={" "}
+            {f0(c.Va)} lb{tb?.Va ? `; table V_a = ${f0(tb.Va)} lb used` : ""}
+          </>
+        }
+      />
+      <VerifyRow>
+        <B>VERIFY</B>: AISI S100-16 provisions (App. 1, F2–F4, I6.2.1 R values and limits) entered without the
+        Specification text — confirm against S100 or the manufacturer's table before issue.
+      </VerifyRow>
+      <LoadPath received={received} connections={connections} />
+      <LoadLines lines={r.loadLines} />
+      <TR
+        desc="On the purlin"
+        expr={
+          <>
+            w<sub>D</sub> = {f1(r.w.D)} plf; w<sub>Lr</sub> = {f1(r.w.Lr)} plf; w<sub>S</sub> = {f1(r.w.S)} plf; w
+            <sub>W</sub> = −{f1(r.w.Wup)} (uplift) / +{f1(r.w.Wdown)} plf
+          </>
+        }
+      />
+      {r.nested.length ? (
+        <TR
+          desc="Nested zones"
+          expr={
+            <>
+              {r.nested.map(([a, b]) => `${f2(Math.max(0, a))} to ${f2(b)} ft`).join("; ")} — M<sub>a</sub> × 2 within
+              these lengths only; single-purlin strength outside
+            </>
+          }
+        />
+      ) : null}
+      <SectionHead title="Analysis — continuous beam, per ASD combination" />
+      <DataTable
+        caption="Envelope along the purlin"
+        head={["Combination", "w (plf)", "M+ (lb-in)", "M− (lb-in)", "V (lb)", "Gov. x (ft)", "M / M_a"].map((h) =>
+          rich(h),
+        )}
+        align={["left", "right", "right", "right", "right", "right", "right"]}
+        small
+        rows={r.rows.map((x) => [rowLabel(x), f1(x.w), f0(x.Mpos), f0(x.Mneg), f0(x.V), f2(x.x), f3(x.ratio)])}
+      />
+      <TR
+        desc="Governing flexure"
+        expr={
+          <>
+            |M| = {f0(Math.abs(r.gov.M))} lb-in at x = {f2(r.gov.x)} ft ({rowLabel(r.gov)}); {rich(r.gov.basis)}; M
+            <sub>a</sub> = {f0(r.gov.Ma)} lb-in; D/C = {f3(r.gov.ratio)}
+          </>
+        }
+        pass={r.gov.ratio <= 1}
+      />
+      {r.interaction ? (
+        <TR
+          desc="Bending + shear (H2)"
+          expr={
+            <>
+              ({f0(r.interaction.M)} / {f0(r.interaction.Ma)})² + ({f0(r.interaction.V)} / {f0(r.interaction.Va)})² ={" "}
+              {f3(r.interaction.ratio)} ≤ 1.00 at x = {f2(r.interaction.x)} ft ({r.interaction.combo})
+            </>
+          }
+          pass={r.interaction.ratio <= 1}
+        />
+      ) : null}
+      <TR
+        desc="Deflection"
+        expr={
+          <>
+            Δ<sub>Lr/S</sub> = {f3(r.defl.live)} in; Δ<sub>{f2(u.deflWindFactor)}W</sub> = {f3(r.defl.wind)} in ≤ L /{" "}
+            {f0(u.deflLimit)} = {f3(r.defl.allow)} in (span {f2(r.defl.span)} ft; I = {f2(r.Idefl)} in⁴)
+          </>
+        }
+        pass={Math.max(r.defl.live, r.defl.wind) <= r.defl.allow}
+      />
+      <ChecksSummary checks={r.checks} />
+      <MemberResult r={r} />
+      <FinalSummary
+        rows={[
+          ["Purlin", r.callout],
+          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)}`],
+          ["Field / EOR verification", verifyText(r)],
+        ]}
+      />
+      <AssumptionRows items={r.assumptions} />
+      <LimitationNotes
+        notes={[
+          "Uniform EI analysis: the lap stiffness is ignored (it attracts support moment); web crippling at the supports, anti-roll clips, sag-rod forces and the weak-axis load component are not checked.",
+          "Distortional buckling is taken with no rotational restraint from the deck (k_φ = 0) — conservative for through-fastened roofs.",
+        ]}
+      />
+    </Frame>
+  );
+}
+
+function OpeningSpanRows({
+  s,
+  deflWindFactor,
+  limit,
+}: {
+  s: OpeningSpanResult;
+  deflWindFactor: number;
+  limit: number;
+}) {
+  const st = s.strength;
+  const jamb = s.role === "jamb";
+  const n = s.n ?? 1;
+  return (
+    <>
+      {st.pieces.map((p, i) => (
+        <TR
+          key={`pc${i}`}
+          desc={i ? "" : "Pieces (AISI S100)"}
+          expr={
+            <>
+              {p.designation}: M<sub>a</sub> = min(M<sub>nℓ</sub>, M<sub>nd</sub>)/1.67 = {f0(p.Ma)} lb-in; V
+              <sub>a</sub> = {f0(p.Va)} lb; I<sub>xe</sub> = {f3(p.Ixe)} in⁴
+            </>
+          }
+        />
+      ))}
+      <TR
+        desc="Load"
+        expr={
+          jamb ? (
+            <>
+              Stud-side strip {f1(s.W)} psf × s/2 over H = {f2(s.span)} ft, plus the head and sill reactions at their
+              heights (tributary width opening/2 + s/2 = {f3(s.trib)} ft)
+            </>
+          ) : (
+            <>
+              w = {f1(s.W)} psf × {f3(s.trib)} ft = {f1(s.w)} plf over L = {f2(s.span)} ft
+            </>
+          )
+        }
+      />
+      <TR
+        desc="Bending (0.6W)"
+        expr={
+          <>
+            M = {f0(s.M)} lb-in ≤ {jamb ? `${n} × ` : ""}M<sub>a</sub> = {f0(n * st.Ma)} lb-in; D/C ={" "}
+            {f3(s.M / (n * st.Ma))}
+            {jamb && s.Muniform !== undefined ? ` (uniform-tributary check 0.6 w H²/8 = ${f0(s.Muniform)} lb-in)` : ""}
+          </>
+        }
+        pass={s.M <= n * st.Ma}
+      />
+      <TR
+        desc="Shear (0.6W)"
+        expr={
+          <>
+            V = {f0(s.V)} lb ≤ {jamb ? `${n} × ` : ""}V<sub>a</sub> = {f0(n * st.Va)} lb; D/C = {f3(s.V / (n * st.Va))}
+          </>
+        }
+        pass={s.V <= n * st.Va}
+      />
+      <TR
+        desc="Deflection"
+        expr={
+          <>
+            Δ at {f2(deflWindFactor)}W = {f3(s.d)} in ≤ L / {f0(limit)} = {f3(s.allow)} in
+          </>
+        }
+        pass={s.d <= s.allow}
+      />
+      {jamb ? (
+        <TR
+          desc="Studs required"
+          expr={
+            <>
+              n = max(M / M<sub>a</sub>, V / V<sub>a</sub>, Δ<sub>1</sub> / Δ<sub>allow</sub>) rounded up = {s.nReq};
+              used <B>{n}</B>
+            </>
+          }
+          pass={n >= (s.nReq ?? 1)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+export function CfsOpeningSheet({ m, r, index, total, received, connections }: SheetProps<CfsOpeningResult>) {
+  const u = r.input;
+  return (
+    <Frame
+      m={m}
+      r={r}
+      title={`Cold-formed steel opening framing — wind (AISI S100-16, ${m.cycle.asce7} ASD)`}
+      subtitle={
+        <>
+          Head, sill and jambs — member {index} of {total}: {r.mark}
+        </>
+      }
+    >
+      <DesignBasis
+        m={m}
+        material={<>AISI S100-16 F2.3, F4, G2.1; AISI S240; ASCE 7 Ch. 30 (C&C)</>}
+        combos={<>0.6W (ASD); deflection {f2(u.deflWindFactor)} × C&C (IBC Table 1604.3 note f)</>}
+      />
+      <SectionHead title="Opening" />
+      <TR desc="Mark" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
+      <TR
+        desc="Geometry"
+        expr={
+          <>
+            Width {f2(u.width)} ft; head at {f2(u.headHeight)} ft; sill at {f2(u.sillHeight)} ft
+            {u.sillHeight ? "" : " (door)"}; wall height H = {f2(u.wallHeight)} ft; studs @ {f0(u.spacing)} in o.c.; F
+            <sub>y</sub> = {f0(u.Fy / 1000)} ksi
+          </>
+        }
+      />
+      <TR
+        desc="Tributary"
+        expr={
+          <>
+            Head (H − h<sub>head</sub>)/2 + (h<sub>head</sub> − h<sub>sill</sub>)/2 = {f3(r.head.trib)} ft
+            {r.sill ? `; sill h_sill/2 + (h_head − h_sill)/2 = ${f3(r.sill.trib)} ft` : ""}; jamb opening/2 + s/2 ={" "}
+            {f3(r.jamb.trib)} ft
+          </>
+        }
+      />
+      <LoadPath received={received} connections={connections} />
+      <LoadLines lines={r.loadLines} />
+      <SectionHead title={`Head — ${r.text.head}`} />
+      <OpeningSpanRows s={r.head} deflWindFactor={u.deflWindFactor} limit={u.headDeflLimit} />
+      {r.sill ? (
+        <>
+          <SectionHead title={`Sill — ${r.text.sill}`} />
+          <OpeningSpanRows s={r.sill} deflWindFactor={u.deflWindFactor} limit={u.headDeflLimit} />
+        </>
+      ) : null}
+      <SectionHead title={`Jambs — ${r.text.jamb} each side`} />
+      <OpeningSpanRows s={r.jamb} deflWindFactor={u.deflWindFactor} limit={u.jambDeflLimit} />
+      <VerifyRow>
+        <B>VERIFY</B>: AISI S100-16 provisions entered without the Specification text — confirm against S100 or the SSMA
+        / manufacturer table before issue.
+      </VerifyRow>
+      <ChecksSummary checks={r.checks} />
+      <MemberResult r={r} />
+      <FinalSummary
+        rows={[
+          ["Head", r.text.head],
+          ...(r.text.sill ? [["Sill", r.text.sill] as [string, string]] : []),
+          ["Jambs", `${r.text.jamb} each side, continuous track to track`],
+          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)}`],
+          ["Field / EOR verification", verifyText(r)],
+        ]}
+      />
+      <AssumptionRows items={r.assumptions} />
+      <LimitationNotes
+        notes={[
+          "Wind (out-of-plane) only: header gravity loads and jamb axial loads are designed separately.",
+          "Head / sill clips to the jambs and jamb-to-track connections are detailed for the reactions shown (not checked here).",
+        ]}
+      />
+    </Frame>
+  );
+}
+
+export function HandCalcSheet({ m, r, index, total }: SheetProps<HandCalcResult>) {
+  const ref = useContext(RefsContext);
+  const u = r.input;
+  return (
+    <Frame
+      m={m}
+      r={r}
+      title={ref(u.title || "Hand calculation")}
+      subtitle={
+        <>
+          {u.description ? `${ref(u.description)} — ` : ""}member {index} of {total}: {r.mark}
+        </>
+      }
+    >
+      {u.rows.map((x, i) =>
+        x.type === "heading" ? (
+          <SectionHead key={i} title={ref(x.text)} />
+        ) : x.type === "row" ? (
+          <TR
+            key={i}
+            desc={ref(x.label)}
+            expr={
+              <>
+                {rich(ref(x.value))}
+                {x.ratio !== undefined ? `; D/C = ${f3(x.ratio)}` : ""}
+              </>
+            }
+            pass={x.ratio !== undefined || x.pass !== undefined ? (x.pass ?? x.ratio! <= 1 + 1e-9) : undefined}
+          />
+        ) : (
+          <DataTable
+            key={i}
+            caption={x.caption ? ref(x.caption) : undefined}
+            head={x.head.map((h) => rich(ref(h)))}
+            small
+            rows={x.rows.map((row) => row.map((c) => rich(ref(c))))}
+          />
+        ),
+      )}
+      {r.checks.length ? <ChecksSummary checks={r.checks} /> : null}
+      {u.result ? <MemberResult r={r} /> : null}
     </Frame>
   );
 }

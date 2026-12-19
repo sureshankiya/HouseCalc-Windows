@@ -16,12 +16,18 @@ export const RED: React.CSSProperties = { color: "#c00000" };
  */
 export const IssueContext = createContext<{ final: boolean }>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
+/** {{sheet:…}} / {{page:…}} cross-reference resolver for user text */
+export const RefsContext = createContext<(s: string) => string>((s) => s);
+/** member notes by result id and the note box colour (project settings) */
+export const NotesContext = createContext<{ byId: Record<string, string>; color: string }>({ byId: {}, color: "#000" });
 
 const SCRUB: Array<[RegExp, string]> = [
   [/\s*[—–-]\s*corroborated(?: by secondary sources)?;\s*VERIFY[^;)\]]*/g, ""],
   [/HouseCalc template values in use/g, ""],
   [/;?\s*results are not valid until entered\.?/g, "."],
   [/\s*\(\s*VERIFY\b[^)]*\)/g, ""],
+  // "— VERIFY: <reason>" to the end of the clause (CFS_VERIFY, K_VERIFY)
+  [/\s*[—–]?\s*\bVERIFY:[^;)\]]*/g, ""],
   [
     /\s*(?:[—–,;/]|\bor\b)?\s*\bVERIFY\b(?:\s+(?:against|with|basis|method|connection|Table|the|applicability|product)\b[^;.)\]]*)?/g,
     "",
@@ -103,6 +109,8 @@ export interface TitleFields {
   date: string;
   checkedBy: string;
   approvedBy: string;
+  /** final issue without the Job Ref. cell (Project widens to fill it) */
+  hideJobRef?: boolean;
 }
 
 export function TitleBlock({ f }: { f: TitleFields }) {
@@ -117,17 +125,19 @@ export function TitleBlock({ f }: { f: TitleFields }) {
           <td rowSpan={3} className={`${cellBase} w-[110px] text-center`}>
             <div className="text-[9pt] font-bold">CALC</div>
           </td>
-          <td className={cellBase} colSpan={4}>
+          <td className={cellBase} colSpan={final && f.hideJobRef ? 6 : 4}>
             <div className={label}>Project</div>
             <div className={value}>
               {f.projectName}
               {f.projectAddress ? `, ${f.projectAddress}` : ""}
             </div>
           </td>
-          <td className={cellBase} colSpan={2}>
-            <div className={label}>Job Ref.</div>
-            <div className={value}>{f.jobRef || " "}</div>
-          </td>
+          {final && f.hideJobRef ? null : (
+            <td className={cellBase} colSpan={2}>
+              <div className={label}>Job Ref.</div>
+              <div className={value}>{f.jobRef || " "}</div>
+            </td>
+          )}
         </tr>
         <tr>
           <td className={cellBase} colSpan={4}>
@@ -250,6 +260,18 @@ export const eq = (v: string) => (
 /** Red text for overrides and VERIFY items (plain text, VERIFY wording removed, when issued as final). */
 export function Flag({ children }: { children: React.ReactNode }) {
   return useFinal() ? <span>{scrub(children)}</span> : <span style={RED}>{children}</span>;
+}
+
+/** Working-copy note row (red); not printed in the final issue — the item stays in the package checks. */
+export function VerifyRow({ children }: { children: React.ReactNode }) {
+  return useFinal() ? null : (
+    <tr className="avoid-break align-baseline">
+      <td className="w-[55%] px-3 py-[3px] text-[10pt] leading-snug">Note</td>
+      <td className="px-3 py-[3px] text-[10pt] leading-snug" style={RED}>
+        {children}
+      </td>
+    </tr>
+  );
 }
 
 export type SummaryRow = [string, string, string, string, boolean];

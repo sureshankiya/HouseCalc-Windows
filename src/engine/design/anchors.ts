@@ -35,6 +35,18 @@ export function effectiveArea(d: number): number {
   return (Math.PI / 4) * (d - 0.9743 / nt) ** 2;
 }
 
+/**
+ * h_ef' for anchors in narrow members (ACI 318-19 17.6.2.1.2): with three or more
+ * edge distances below 1.5 h_ef, h_ef' = max(c_a,max / 1.5, s_max / 3), where c_a,max is
+ * the largest of the influencing edge distances (those ≤ 1.5 h_ef). Breakout only.
+ */
+export function hefPrime(hef: number, edges: number[], sMax: number): number {
+  const near = edges.filter((c) => c < 1.5 * hef);
+  if (near.length < 3) return hef;
+  const infl = edges.filter((c) => c <= 1.5 * hef);
+  return Math.min(hef, Math.max(Math.max(...infl) / 1.5, sMax / 3));
+}
+
 export interface AnchorSteel {
   label: string;
   fya: number;
@@ -63,6 +75,8 @@ export interface ConcreteAnchorInput {
 }
 
 export interface ConcreteTension {
+  /** h_ef used for breakout (h_ef' in a narrow member), in */
+  hefBreakout: number;
   Ase: number;
   futa: number;
   Nsa: number;
@@ -91,13 +105,15 @@ export function anchorTension(i: ConcreteAnchorInput): ConcreteTension {
   const futa = Math.min(i.steel.futa, 1.9 * i.steel.fya, 125000);
   const Nsa = Ase * futa;
   const phiNsa = 0.75 * Nsa;
-  const c = i.edges.map((e) => Math.min(e, 1.5 * i.hef));
+  // breakout uses h_ef' in narrow members (17.6.2.1.2); pullout and side-face blowout keep h_ef
+  const hb = hefPrime(i.hef, i.edges, 0);
+  const c = i.edges.map((e) => Math.min(e, 1.5 * hb));
   const ANc = (c[0] + c[1]) * (c[2] + c[3]);
-  const ANco = 9 * i.hef * i.hef;
+  const ANco = 9 * hb * hb;
   const caMin = Math.min(...i.edges);
-  const psiEd = caMin >= 1.5 * i.hef ? 1 : 0.7 + (0.3 * caMin) / (1.5 * i.hef);
+  const psiEd = caMin >= 1.5 * hb ? 1 : 0.7 + (0.3 * caMin) / (1.5 * hb);
   const psiC = i.cracked ? 1.0 : 1.25;
-  const Nb = i.hef <= 11 ? 24 * lam * Math.sqrt(i.fc) * i.hef ** 1.5 : 16 * lam * Math.sqrt(i.fc) * i.hef ** (5 / 3);
+  const Nb = hb <= 11 ? 24 * lam * Math.sqrt(i.fc) * hb ** 1.5 : 16 * lam * Math.sqrt(i.fc) * hb ** (5 / 3);
   const Ncb = (Math.min(ANc, ANco) / ANco) * psiEd * psiC * Nb;
   const sf = i.seismic ? 0.75 : 1;
   const phiNcb = 0.7 * Ncb * sf;
@@ -118,6 +134,7 @@ export function anchorTension(i: ConcreteAnchorInput): ConcreteTension {
   if (phiNsb !== undefined) cands.push(["side-face blowout (17.6.4)", phiNsb]);
   const gov = cands.reduce((a, b) => (b[1] < a[1] ? b : a));
   return {
+    hefBreakout: hb,
     Ase,
     futa,
     Nsa,

@@ -2,7 +2,7 @@
 
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
-import type { LateralResult } from "@/engine/lateral/analysis";
+import { bayForces, type LateralResult } from "@/engine/lateral/analysis";
 import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, TextRow, TR, eq } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, footers, titleFields, type SheetMeta } from "./common";
 
@@ -442,6 +442,43 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
               l.governs,
             ])}
           />
+          {L.lines.some((l) => l.line.bays) ? (
+            <>
+              <SectionHead title="Braced bays — tension-only X-bracing (strength level)" />
+              <DataTable
+                head={[
+                  "Line",
+                  "Bays",
+                  "b × h (ft)",
+                  "Brace L (ft)",
+                  "Load",
+                  "V_bay (lb)",
+                  "T = V L/b (lb)",
+                  "C = V h/b (lb)",
+                ]}
+                align={["left", "center", "right", "right", "center", "right", "right", "right"]}
+                small
+                rows={L.lines.flatMap((l) => {
+                  const bf = bayForces(l);
+                  if (!bf) return [];
+                  return (["W", "E"] as const).map((t) => [
+                    l.line.name,
+                    String(bf.n),
+                    `${f2(bf.b)} × ${f2(bf.h)}`,
+                    f2(bf.L),
+                    t === "W" ? "W" : "E_h",
+                    f0(bf[t].V),
+                    f0(bf[t].T),
+                    f0(bf[t].C),
+                  ]);
+                })}
+              />
+              <TextRow italic>
+                V_bay = V_line / n; C acts as uplift at the brace foot and compression at the other column of the bay.
+                ASD: 0.6W, 0.7E_h.
+              </TextRow>
+            </>
+          ) : null}
           {L.rigid?.length ? (
             <>
               <SectionHead title="Rigid diaphragm — centre of rigidity and torsion (§12.8.4)" />

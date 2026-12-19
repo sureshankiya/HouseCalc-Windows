@@ -17,7 +17,7 @@ import type { WoodTrussResult } from "@/engine/members/woodTruss";
 import { STEEL_TRUSS_GROUPS, STEEL_TRUSS_PATTERNS, type SteelTrussResult } from "@/engine/members/steelTruss";
 import type { TrussGeometry } from "@/engine/analysis/trussGeometry";
 import { factorText, PHI } from "@/engine/design/steel";
-import { B, DataTable, SectionHead, SubHead, TextRow, TR } from "../report/primitives";
+import { B, DataTable, SectionHead, SubHead, TextRow, TR, VerifyRow } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, rich } from "./common";
 import {
   AssumptionRows,
@@ -1436,7 +1436,8 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
         if (!x) return null;
         const s = r.mats[grp]!;
         const PnY = s.Fy * s.shape.A;
-        const PnR = s.Fu * t.U * t.netArea * s.shape.A;
+        const Ae = x.net.U * x.net.net * s.shape.A;
+        const PnR = s.Fu * Ae;
         return (
           <TR
             key={`t${grp}`}
@@ -1444,8 +1445,8 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
             expr={
               <>
                 P<sub>n</sub> = F<sub>y</sub>A<sub>g</sub> = {f0(s.Fy)} × {f3(s.shape.A)} = {f2(PnY)} kip (D2-1); P
-                <sub>n</sub> = F<sub>u</sub>A<sub>e</sub> = {f0(s.Fu)} × {f3(t.U * t.netArea * s.shape.A)} = {f2(PnR)}{" "}
-                kip (D2-2); {rich(av)} = {f2(x.Pt)} kip, {x.tLimit}; P<sub>r</sub> = {k(x.Tmax)} kip ({x.Tcombo}); D/C ={" "}
+                <sub>n</sub> = F<sub>u</sub>A<sub>e</sub> = {f0(s.Fu)} × {f3(Ae)} = {f2(PnR)} kip (D2-2; {x.net.text});{" "}
+                {rich(av)} = {f2(x.Pt)} kip, {x.tLimit}; P<sub>r</sub> = {k(x.Tmax)} kip ({x.Tcombo}); D/C ={" "}
                 {f3(x.Tmax / 1000 / x.Pt)}
               </>
             }
@@ -1522,6 +1523,76 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
             }
             pass={r.tail.ratio <= 1}
           />
+        </>
+      ) : null}
+      {r.joints?.length ? (
+        <>
+          <SectionHead title={`Web-to-chord joints — ${m.cycle.aisc360} Ch. K, Table K3.2 (rectangular HSS)`} />
+          <TR
+            desc="Basis"
+            expr={
+              <>
+                Branches fully welded, centerlines on the chord centerline (e = 0), M<sub>ro</sub> = 0; Q<sub>f</sub>{" "}
+                from P<sub>ro</sub> on the lower-compression side.
+              </>
+            }
+          />
+          <VerifyRow>
+            <B>VERIFY</B>: Table K3.2 equations entered from AISC 360-16 without the Specification text — check against{" "}
+            {m.cycle.aisc360} Ch. K before issue.
+          </VerifyRow>
+          <DataTable
+            caption="Joint checks, governing combination"
+            head={[
+              "Joint",
+              "Type",
+              "Chord",
+              "Branches",
+              "Governing limit state",
+              "Demand (k)",
+              "Available (k)",
+              "D/C",
+              "Combination",
+            ].map((h) => rich(h))}
+            align={["left", "left", "left", "left", "left", "right", "right", "right", "left"]}
+            small
+            rows={r.joints.map((j) => [
+              j.node,
+              j.type,
+              j.chord,
+              j.branches,
+              j.error ?? (j.limits.length ? `outside Table K3.2A: ${j.limits.join("; ")}` : rich(j.ls[0].label)),
+              j.ls[0] ? f2(j.ls[0].demand) : "—",
+              j.ls[0] && Number.isFinite(j.ratio) ? f2(j.ls[0].design) : "—",
+              Number.isFinite(j.ratio) ? f3(j.ratio) : "NG",
+              j.combo,
+            ])}
+          />
+          {(() => {
+            const j = worst(
+              r.joints.filter((q) => Number.isFinite(q.ratio)),
+              (q) => q.ratio,
+            );
+            return j
+              ? j.ls.map((x) => (
+                  <TR
+                    key={`${j.node}${x.key}${x.label}`}
+                    desc={`${j.node} ${x.label}`}
+                    expr={
+                      <>
+                        {x.lines.map((t, i) => (
+                          <span key={i}>
+                            {rich(t)}
+                            {i < x.lines.length - 1 ? "; " : ""}
+                          </span>
+                        ))}
+                      </>
+                    }
+                    pass={x.ratio <= 1}
+                  />
+                ))
+              : null;
+          })()}
         </>
       ) : null}
       <SectionHead title="Deflection — service loads, direct stiffness" />
