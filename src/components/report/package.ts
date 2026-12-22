@@ -17,6 +17,7 @@ export type SheetKind =
   | "loads"
   | "lateral"
   | "member"
+  | "member-summary"
   | "loadpath"
   | "frame"
   | "building"
@@ -32,6 +33,8 @@ export interface SheetEntry {
   /** contents line */
   title: string;
   memberId?: string;
+  /** summary report: the members on a results sheet */
+  memberIds?: string[];
   group?: string;
   sheetNo: number;
   /** printed sheet number: the sequence, or a hand-calc sheet's own label (e.g. "11A") */
@@ -109,7 +112,39 @@ export function levelGroups(p: Project): Array<{ key: string; title: string; mem
   return groups;
 }
 
-export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
+export type ReportFormat = NonNullable<NonNullable<Project["info"]["report"]>["format"]>;
+
+/** summary report: cover, contents and member summary, criteria, result cards by level, schedules */
+function summaryPackage(p: Project): SheetEntry[] {
+  const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
+    { key: "cover", kind: "cover", section: "Cover", title: "Cover — project, code cycle, Engineer of Record" },
+    {
+      key: "summary",
+      kind: "summary",
+      section: "Contents & summary",
+      title: "Table of contents, member summary and package checks",
+    },
+    { key: "criteria", kind: "criteria", section: "Design criteria", title: "Design criteria" },
+    ...levelGroups(p).map((g) => ({
+      key: `results-${g.key}`,
+      kind: "member-summary" as const,
+      section: `Member results — ${g.title}`,
+      title: `Member results — ${g.title} (${g.members.length})`,
+      memberIds: g.members.map((m) => m.id),
+      group: g.title,
+    })),
+    {
+      key: "schedules",
+      kind: "schedules",
+      section: "Schedules",
+      title: "Framing, beam, wall, post, shear wall, hold-down, connector and foundation schedules",
+    },
+  ];
+  return out.map((s, i) => ({ ...s, sheetNo: i + 1, label: String(i + 1) }));
+}
+
+export function buildPackage(p: Project, design: ProjectDesign, format: ReportFormat = "full"): SheetEntry[] {
+  if (format === "summary") return summaryPackage(p);
   const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
     { key: "cover", kind: "cover", section: "Cover", title: "Cover — project, code cycle, Engineer of Record" },
     {
@@ -218,7 +253,7 @@ export function refResolver(p: Project, entries: SheetEntry[], pages?: Record<st
       (e) =>
         e.key.toLowerCase() === key ||
         e.label.toLowerCase() === key ||
-        (e.memberId && p.members.find((m) => m.id === e.memberId)?.mark.toLowerCase() === key),
+        p.members.some((m) => m.mark.toLowerCase() === key && (e.memberId === m.id || e.memberIds?.includes(m.id))),
     );
   };
   return (s: string) =>

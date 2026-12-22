@@ -1226,19 +1226,7 @@ export function WoodMemberSheet({
           </>
         }
       />
-      <ResultDiagrams
-        g={geomD}
-        x={d.diagrams.x}
-        Mmax={d.diagrams.Mmax}
-        Mmin={d.diagrams.Mmin}
-        shearX={d.diagrams.shearX}
-        Vmax={d.diagrams.Vmax}
-        Vmin={d.diagrams.Vmin}
-        defl={d.diagrams.defl}
-        comboLabel={d.diagrams.comboLabel}
-        deflLabel={d.diagrams.deflLabel}
-        patterned={d.diagrams.patterned}
-      />
+      <ResultDiagrams g={geomD} d={d.diagrams} />
       <SectionHead title="Strength in bending — NDS 3.3" />
       <BendingRows d={d} />
       {d.bendingNeg ? <BendingRows d={d} neg /> : null}

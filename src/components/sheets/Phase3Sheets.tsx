@@ -4,10 +4,12 @@
  * wind uplift path and ledgers — in the Tedds-style layout of the other sheets.
  */
 
+import { LoadingDiagram, ResultDiagrams } from "../report/diagrams";
 import { BasePlatePlan, ColumnElevation, SteelSection } from "../report/geometryDiagrams";
 import type React from "react";
 import { Fragment } from "react";
 import { fmt, fmtInFraction } from "@/engine/core/fmt";
+import { LOAD_TYPES } from "@/engine/core/loads";
 import { factorText, PHI } from "@/engine/design/steel";
 import type { DiaphragmResult } from "@/engine/members/diaphragm";
 import type { LedgerResult } from "@/engine/members/ledger";
@@ -256,6 +258,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
   const gv = r.rows.reduce((a, x) => (x.ratioV > a.ratioV ? x : a), r.rows[0]);
   const flex = gm.gov.flex;
   const spans = b.spans.map((x) => `${f2(x)} ft`).join(" + ");
+  const diagramG = { total: r.totalLength, supports: r.supports, names: r.reactions.map((x) => x.name) };
   const supportsText = `${b.fixedLeft ? "fixed" : "pinned"} / ${b.fixedRight ? "fixed" : "pinned"}`;
   return (
     <Frame
@@ -298,6 +301,13 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} title="Unfactored loads" />
       <SteelSection s={r.shape} grade={b.grade} />
+      <LoadingDiagram
+        g={diagramG}
+        loads={LOAD_TYPES.flatMap((t) => r.analysis.byType[t]?.loads ?? [])}
+        reactions={r.reactions.map((x) => `R = ${kip(x.maxDown / 1000)}`)}
+      />
+      <SectionHead title="Analysis" />
+      <ResultDiagrams g={diagramG} d={r.diagrams} kip />
       <SectionHead title="Analysis results per combination" />
       <DataTable
         head={[

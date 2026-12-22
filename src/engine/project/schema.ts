@@ -1643,6 +1643,8 @@ export const projectSchema = z.object({
         hideClient: z.boolean().optional(),
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
+        /** full = every calculation sheet (default); summary = short report, one result card per member */
+        format: z.enum(["full", "summary"]).optional(),
         /** member note box colour (CSS colour; absent = black) */
         noteColor: z.string().optional(),
       })

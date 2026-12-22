@@ -2,7 +2,7 @@
  * Member sheet diagrams in the manner of Tekla Tedds output (drafting kit in drafting.tsx):
  * the loading diagram (load blocks by case on the member, supports, span dimensions) and the
  * shear, moment and deflection diagrams from the analysis (envelopes where the live load is
- * pattern-loaded), drawn as black line graphs with a light fill and the extreme values.
+ * pattern-loaded), one colour per quantity, with the extreme values and where they occur.
  */
 
 import type React from "react";
@@ -190,178 +190,225 @@ export function LoadingDiagram({
   );
 }
 
-function scaleOf(values: number[]) {
-  return Math.max(1e-9, ...values.map((v) => Math.abs(v)));
-}
-
+/** points of one curve, with the largest value on each side */
 function extreme(xs: number[], ys: number[], sign: 1 | -1) {
-  let best = -1;
-  for (let i = 0; i < ys.length; i++) if (best < 0 || sign * ys[i] > sign * ys[best]) best = i;
-  return best < 0 ? { x: 0, y: 0 } : { x: xs[best], y: ys[best] };
+  let best = 0;
+  for (let i = 1; i < ys.length; i++) if (sign * ys[i] > sign * ys[best] + 1e-9) best = i;
+  return ys.length ? { x: xs[best], y: ys[best] } : { x: 0, y: 0 };
 }
 
-export function ResultDiagrams({
+/** ordinate of a curve at x (stations ascending; steps have two stations at one x) */
+function ordinate(xs: number[], ys: number[], x: number) {
+  const i = xs.findIndex((v) => v >= x);
+  if (i <= 0) return ys[Math.max(i, 0)] ?? 0;
+  const dx = xs[i] - xs[i - 1];
+  return dx < 1e-9 ? ys[i] : ys[i - 1] + ((ys[i] - ys[i - 1]) * (x - xs[i - 1])) / dx;
+}
+
+const PLOT_H = 74;
+
+/** one analysis diagram: ordinates hatched and tinted in the quantity colour, extremes marked with value and position */
+function Plot({
   g,
-  x,
-  Mmax,
-  Mmin,
-  shearX,
-  Vmax,
-  Vmin,
-  defl,
-  comboLabel,
-  deflLabel,
-  patterned,
+  title,
+  xs,
+  hi,
+  lo,
+  color,
+  up,
+  digits,
+  unit,
+  dashLo,
 }: {
   g: DiagramGeometry;
-  x: number[];
-  Mmax: number[];
-  Mmin: number[];
-  shearX: number[];
-  Vmax: number[];
-  Vmin: number[];
-  defl: number[];
-  comboLabel: string;
-  deflLabel: string;
-  patterned: boolean;
+  title: string;
+  xs: number[];
+  /** the curve, or the upper envelope */
+  hi: number[];
+  /** the lower envelope, when it differs */
+  lo?: number[];
+  color: string;
+  /** 1 = positive ordinates plot upward, -1 = downward */
+  up: 1 | -1;
+  digits: number;
+  unit: string;
+  dashLo?: boolean;
 }) {
   const sx = (v: number) => X0 + (v / g.total) * (X1 - X0);
-  const plot = (xs: number[], ys: number[], axis: number, amp: number, s: number, flip: 1 | -1) =>
-    xs.map((xx, i) => `${sx(xx)},${axis + flip * (ys[i] / s) * amp}`).join(" ");
-  const area = (xs: number[], ys: number[], axis: number, amp: number, s: number, flip: 1 | -1, c: string) =>
-    xs.length ? (
-      <polygon
-        points={`${sx(xs[0])},${axis} ${plot(xs, ys, axis, amp, s, flip)} ${sx(xs[xs.length - 1])},${axis}`}
-        fill={c}
-        fillOpacity={0.16}
-        stroke="none"
-      />
-    ) : null;
-
-  const vS = scaleOf([...Vmax, ...Vmin]);
-  const mS = scaleOf([...Mmax, ...Mmin]);
-  const dS = scaleOf(defl);
-  const vHi = extreme(shearX, Vmax, 1);
-  const vLo = extreme(shearX, Vmin, -1);
-  const mHi = extreme(x, Mmax, 1);
-  const mLo = extreme(x, Mmin, -1);
-  const dHi = extreme(x, defl, 1);
-  const dLo = extreme(x, defl, -1);
-  /** value axis at the left with the scale ticks, Tedds-like */
-  const valueAxis = (axis: number, amp: number, s: number, flip: 1 | -1, digits: number) => (
-    <g>
-      <line x1={X0 - 8} y1={axis - amp} x2={X0 - 8} y2={axis + amp} stroke={INK} strokeWidth={LW.thin} />
-      {[-1, 0, 1].map((k) => (
-        <g key={k}>
-          <line x1={X0 - 11} y1={axis + k * amp} x2={X0 - 8} y2={axis + k * amp} stroke={INK} strokeWidth={LW.thin} />
-          <text x={X0 - 13} y={axis + k * amp + 2.5} textAnchor="end" style={{ ...TS, fontSize: 6.5 }}>
-            {k === 0 ? fmt(0, digits) : fmt(k * flip * s, digits)}
-          </text>
-        </g>
-      ))}
-    </g>
+  const all = lo ? [...hi, ...lo] : hi;
+  const top = Math.max(0, ...all.map((v) => v * up));
+  const bot = Math.max(0, ...all.map((v) => -v * up));
+  const range = top + bot || 1;
+  // the side that is only numerical noise keeps no height
+  const y0 = 16 + (top / range) * PLOT_H;
+  const sy = (v: number) => y0 - ((v * up) / range) * PLOT_H;
+  const tiny = 1e-3 * range;
+  const grid = [top, top / 2, 0, -bot / 2, -bot].filter(
+    (v, i, a) => a.indexOf(v) === i && (v === 0 || Math.abs(v) > 0.12 * range),
   );
-  const supportsAt = (axis: number, amp: number) =>
-    g.supports.map((xs, i) => (
-      <g key={i}>
-        <line
-          x1={sx(xs)}
-          y1={axis - amp}
-          x2={sx(xs)}
-          y2={axis + amp}
-          stroke={INK}
-          strokeWidth={LW.hatch}
-          strokeDasharray="2 2"
-        />
-      </g>
-    ));
-  const label = (xx: number, y: number, t: string, c: string) => (
-    <text
-      x={Math.min(Math.max(sx(xx), X0 + 24), X1 - 24)}
-      y={y}
-      textAnchor="middle"
-      style={{ ...TS, fill: c, fontWeight: 700 }}
-    >
-      {t}
-    </text>
+  const curve = (ys: number[]) => xs.map((x, i) => `${sx(x)},${sy(ys[i])}`).join(" ");
+  const curves = lo ? [hi, lo] : [hi];
+  const n = 48;
+  const peaks = [extreme(xs, hi, 1), extreme(xs, lo ?? hi, -1)].filter(
+    (p, i) => (i ? -p.y : p.y) > Math.max(tiny, 0.004 * range),
   );
-  const row = (title: string, height: number, body: React.ReactNode) => (
+  return (
     <tr className="avoid-break">
       <td colSpan={2} className="px-3 pb-1">
-        <Frame title={title} height={height}>
-          {body}
+        <Frame title={title} height={PLOT_H + 34}>
+          <rect x={X0} y={16} width={X1 - X0} height={PLOT_H} fill="#f8fafc" />
+          {grid.map((v) => (
+            <g key={v}>
+              <line x1={X0} y1={sy(v * up)} x2={X1} y2={sy(v * up)} stroke="#cbd5e1" strokeWidth={LW.hatch} />
+              <text x={X0 - 5} y={sy(v * up) + 2.4} textAnchor="end" style={{ ...TS, fontSize: 6.5, fill: "#475569" }}>
+                {fmt(v * up === 0 ? 0 : v * up, digits)}
+              </text>
+            </g>
+          ))}
+          {g.supports.map((x, i) => (
+            <line
+              key={i}
+              x1={sx(x)}
+              y1={16}
+              x2={sx(x)}
+              y2={16 + PLOT_H}
+              stroke="#64748b"
+              strokeWidth={LW.hatch}
+              strokeDasharray="2 2"
+            />
+          ))}
+          {xs.length
+            ? curves.map((ys, k) => (
+                <polygon
+                  key={k}
+                  points={`${sx(xs[0])},${y0} ${curve(ys)} ${sx(xs[xs.length - 1])},${y0}`}
+                  fill={color}
+                  fillOpacity={DC.tint}
+                />
+              ))
+            : null}
+          {Array.from({ length: n + 1 }, (_, i) => {
+            const x = (g.total * i) / n;
+            const a = Math.max(0, ...curves.map((ys) => ordinate(xs, ys, x)));
+            const b = Math.min(0, ...curves.map((ys) => ordinate(xs, ys, x)));
+            return (
+              <line
+                key={i}
+                x1={sx(x)}
+                y1={sy(a)}
+                x2={sx(x)}
+                y2={sy(b)}
+                stroke={color}
+                strokeOpacity={0.45}
+                strokeWidth={LW.hatch}
+              />
+            );
+          })}
+          <line x1={X0} y1={y0} x2={X1} y2={y0} stroke={INK} strokeWidth={LW.object} />
+          {curves.map((ys, k) => (
+            <polyline
+              key={k}
+              points={curve(ys)}
+              stroke={color}
+              strokeWidth={k ? 0.9 : 1.6}
+              strokeDasharray={k && dashLo ? "4 2" : undefined}
+              strokeLinejoin="round"
+              fill="none"
+            />
+          ))}
+          {peaks.map((p, i) => {
+            const above = p.y * up > 0;
+            return (
+              <g key={i}>
+                <circle cx={sx(p.x)} cy={sy(p.y)} r={2.2} fill={color} stroke="#fff" strokeWidth={0.7} />
+                <text
+                  x={Math.min(Math.max(sx(p.x), X0 + 36), X1 - 36)}
+                  y={above ? sy(p.y) - 4.5 : sy(p.y) + 9.5}
+                  textAnchor="middle"
+                  style={{ ...TS, fontWeight: 700 }}
+                >
+                  {fmt(p.y, digits)} {unit}
+                  <tspan style={{ fontWeight: 400, fill: "#475569" }}> at {fmt(p.x, 2)} ft</tspan>
+                </text>
+              </g>
+            );
+          })}
+          {g.supports.map((x, i) => (
+            <text key={i} x={sx(x)} y={PLOT_H + 32} textAnchor="middle" style={{ ...TS, fontWeight: 700 }}>
+              {g.names[i]}
+            </text>
+          ))}
         </Frame>
       </td>
     </tr>
   );
-  const tinyV = 1e-3 * vS;
-  const tinyM = 1e-3 * mS;
-  const tinyD = 1e-3 * dS;
+}
+
+export function ResultDiagrams({
+  g,
+  d,
+  kip,
+}: {
+  g: DiagramGeometry;
+  d: {
+    x: number[];
+    Mmax: number[];
+    Mmin: number[];
+    shearX: number[];
+    Vmax: number[];
+    Vmin: number[];
+    defl: number[];
+    comboLabel: string;
+    deflLabel: string;
+    patterned: boolean;
+  };
+  /** print kips and kip-ft (steel sheets) */
+  kip?: boolean;
+}) {
+  const k = (v: number[]) => (kip ? v.map((x) => x / 1000) : v);
+  const digits = kip ? 2 : 0;
+  const env = d.patterned ? ", envelope" : "";
+  const hog = d.patterned || d.Mmin.some((v, i) => Math.abs(v - d.Mmax[i]) > 1e-3 * Math.max(1, Math.abs(v)));
   return (
     <>
-      {row(
-        `Shear force (lb) — ${comboLabel}${patterned ? ", envelope" : ""}`,
-        96,
-        <>
-          {area(shearX, Vmax, 46, 34, vS, -1, DC.shear)}
-          {patterned ? area(shearX, Vmin, 46, 34, vS, -1, DC.shear) : null}
-          {valueAxis(46, 34, vS, -1, 0)}
-          {supportsAt(46, 36)}
-          <line x1={X0} y1={46} x2={X1} y2={46} stroke={INK} strokeWidth={LW.object} />
-          <polyline points={plot(shearX, Vmax, 46, 34, vS, -1)} stroke={DC.shear} strokeWidth={1.2} fill="none" />
-          {patterned ? (
-            <polyline
-              points={plot(shearX, Vmin, 46, 34, vS, -1)}
-              stroke={DC.shear}
-              strokeWidth={LW.thin}
-              strokeDasharray="4 2"
-              fill="none"
-            />
-          ) : null}
-          {vHi.y > tinyV ? label(vHi.x, 46 - 34 - 2, fmt(vHi.y, 0), DC.shear) : null}
-          {vLo.y < -tinyV ? label(vLo.x, 46 + 34 + 9, fmt(vLo.y, 0), DC.shear) : null}
-        </>,
-      )}
-      {row(
-        `Bending moment (lb-ft) — ${comboLabel}${patterned ? ", envelope" : ""}`,
-        104,
-        <>
-          {area(x, Mmax, 48, 36, mS, 1, DC.moment)}
-          {patterned || Mmin.some((v) => v < -tinyM) ? area(x, Mmin, 48, 36, mS, 1, DC.moment) : null}
-          {valueAxis(48, 36, mS, 1, 0)}
-          {supportsAt(48, 38)}
-          <line x1={X0} y1={48} x2={X1} y2={48} stroke={INK} strokeWidth={LW.object} />
-          <polyline points={plot(x, Mmax, 48, 36, mS, 1)} stroke={DC.moment} strokeWidth={1.2} fill="none" />
-          {patterned || Mmin.some((v) => v < -tinyM) ? (
-            <polyline
-              points={plot(x, Mmin, 48, 36, mS, 1)}
-              stroke={DC.moment}
-              strokeWidth={LW.thin}
-              strokeDasharray={patterned ? "4 2" : undefined}
-              fill="none"
-            />
-          ) : null}
-          {mHi.y > tinyM ? label(mHi.x, 48 + 36 + 10, fmt(mHi.y, 0), DC.moment) : null}
-          {mLo.y < -tinyM ? label(mLo.x, 48 - 36 - 3, fmt(mLo.y, 0), DC.moment) : null}
-        </>,
-      )}
-      {row(
-        `Deflection (in) — ${deflLabel}`,
-        84,
-        <>
-          {area(x, defl, 36, 26, dS, 1, DC.defl)}
-          {valueAxis(36, 26, dS, 1, 3)}
-          {supportsAt(36, 28)}
-          <line x1={X0} y1={36} x2={X1} y2={36} stroke={INK} strokeWidth={LW.object} />
-          <polyline points={plot(x, defl, 36, 26, dS, 1)} stroke={DC.defl} strokeWidth={1.3} fill="none" />
-          {dHi.y > tinyD ? label(dHi.x, 36 + 26 + 10, fmt(dHi.y, 3), DC.defl) : null}
-          {dLo.y < -tinyD ? label(dLo.x, 36 - 26 - 2, `${fmt(-dLo.y, 3)} (up)`, DC.defl) : null}
-        </>,
-      )}
+      <Plot
+        g={g}
+        title={`Shear force V (${kip ? "kip" : "lb"}) — ${d.comboLabel}${env}`}
+        xs={d.shearX}
+        hi={k(d.Vmax)}
+        lo={d.patterned ? k(d.Vmin) : undefined}
+        color={DC.shear}
+        up={1}
+        digits={digits}
+        unit={kip ? "kip" : "lb"}
+        dashLo
+      />
+      <Plot
+        g={g}
+        title={`Bending moment M (${kip ? "kip-ft" : "lb-ft"}) — ${d.comboLabel}${env}`}
+        xs={d.x}
+        hi={k(d.Mmax)}
+        lo={hog ? k(d.Mmin) : undefined}
+        color={DC.moment}
+        up={-1}
+        digits={digits}
+        unit={kip ? "kip-ft" : "lb-ft"}
+        dashLo={d.patterned}
+      />
+      <Plot
+        g={g}
+        title={`Deflection Δ (in) — ${d.deflLabel}`}
+        xs={d.x}
+        hi={d.defl}
+        color={DC.defl}
+        up={-1}
+        digits={3}
+        unit="in"
+      />
       <tr className="avoid-break">
         <td colSpan={2} className="px-3 pb-2 text-[8.5pt] italic">
           Sagging moment and downward deflection plotted below the axis.
-          {patterned ? " Dashed line: minimum envelope under pattern live load (ASCE 7 §4.3.3)." : ""}
+          {d.patterned ? " Dashed line: minimum envelope under pattern live load (ASCE 7 §4.3.3)." : ""}
         </td>
       </tr>
     </>

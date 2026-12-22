@@ -159,10 +159,20 @@ export function SteelSection({ s, grade, title = "Section" }: { s: SteelShape; g
       {!hss ? (
         <>
           <text x={cx + (s.bf * sc) / 2 + 6} y={y0 + 4} style={TS}>
-            t_f = {inch(s.tf)}
+            t
+            <tspan dy="1.5" fontSize="5">
+              f
+            </tspan>
+            <tspan dy="-1.5"> = </tspan>
+            {inch(s.tf)}
           </text>
           <text x={cx + 4} y={cy + 3} style={TS}>
-            t_w = {inch(s.tw)}
+            t
+            <tspan dy="1.5" fontSize="5">
+              w
+            </tspan>
+            <tspan dy="-1.5"> = </tspan>
+            {inch(s.tw)}
           </text>
         </>
       ) : (

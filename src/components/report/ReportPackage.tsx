@@ -29,6 +29,7 @@ import {
   SchedulesSheet,
   SummarySheet,
 } from "../sheets/PackageSheets";
+import { MemberSummarySheet } from "../sheets/MemberSummarySheet";
 import { WoodMemberSheet } from "../sheets/WoodMemberSheet";
 import {
   ConnectorSheet,
@@ -181,6 +182,8 @@ function SheetSwitch({
       return <GeneralNotesSheet m={meta} design={design} />;
     case "assumptions":
       return <AssumptionLogSheet m={meta} design={design} />;
+    case "member-summary":
+      return <MemberSummarySheet m={meta} design={design} ids={entry.memberIds ?? []} level={entry.group ?? ""} />;
     case "member": {
       const o = design.outcomes.get(entry.memberId!);
       const members = entries.filter((e) => e.kind === "member");

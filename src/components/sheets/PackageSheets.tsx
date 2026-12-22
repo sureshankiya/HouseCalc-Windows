@@ -16,13 +16,7 @@ import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { issuedNoteLine } from "@/engine/project/drawingData";
 import { STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
-import {
-  contextOf,
-  generateNotes,
-  hardwareSchedule,
-  type AnyResult,
-  type ProjectDesign,
-} from "@/engine/project";
+import { contextOf, generateNotes, hardwareSchedule, type AnyResult, type ProjectDesign } from "@/engine/project";
 import {
   B,
   DataTable,
@@ -34,10 +28,13 @@ import {
   Status,
   TextRow,
   TR,
+  UtilBar,
   eq,
   scrubText,
   useFinal,
 } from "../report/primitives";
+import { buildModel3D } from "@/lib/model3d";
+import { Figure, PhysicalFigure, RatioLegend } from "./FrameFigures";
 import { issuedAssumptions, issuedSource } from "./blocks";
 import type { PackageCheck, SheetEntry } from "../report/package";
 import {
@@ -140,6 +137,11 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <tr>
         <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
           Structural calculations
+          {entries.some((e) => e.kind === "member-summary") ? (
+            <div className="text-[10pt] font-normal normal-case tracking-normal">
+              Summary report — governing results only; detailed calculations are in the full report
+            </div>
+          ) : null}
         </td>
       </tr>
       <tr>
@@ -217,9 +219,12 @@ export function SummarySheet({
   const final = useFinal();
   const rows: React.ReactNode[][] = [];
   let i = 0;
-  for (const e of entries) {
-    if (e.kind !== "member") continue;
-    const o = design.outcomes.get(e.memberId!);
+  const listed = entries.flatMap((e) =>
+    (e.memberIds ?? (e.memberId ? [e.memberId] : [])).map((id) => ({ id, label: e.label })),
+  );
+  const model = buildModel3D(m.project, design);
+  for (const e of listed) {
+    const o = design.outcomes.get(e.id);
     i += 1;
     if (!o?.result) {
       rows.push([
@@ -241,7 +246,7 @@ export function SummarySheet({
       r.title,
       r.callout,
       spansText(r),
-      f3(r.governing.ratio),
+      <UtilBar key="u" ratio={r.governing.ratio} text={f3(r.governing.ratio)} />,
       e.label,
       <Status key="p" pass={r.pass} />,
     ]);
@@ -254,8 +259,13 @@ export function SummarySheet({
         head={["Sheet", "Contents"]}
         align={["right", "left"]}
         small
-        rows={entries.map((e) => [e.label, e.group ? `${e.group}: ${e.title}` : e.title])}
+        rows={entries.map((e) => [e.label, e.group && e.memberId ? `${e.group}: ${e.title}` : e.title])}
       />
+      {model?.members.length ? (
+        <Figure n={1} title="Structural model coloured by governing D/C (isometric)" note={<RatioLegend />}>
+          <PhysicalFigure model={model} dc />
+        </Figure>
+      ) : null}
       <DataTable
         caption="Framing schedule — summary of member checks"
         head={["#", "Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}

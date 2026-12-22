@@ -2,7 +2,9 @@
 
 export function fmt(v: number, d = 2): string {
   if (!Number.isFinite(v)) return "—";
-  return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+  // no "-0.000"
+  const n = Number(v.toFixed(d)) === 0 ? 0 : v;
+  return n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 /** Nearest 1/16 in. as a mixed fraction, e.g. 11.875 → 11-7/8. */

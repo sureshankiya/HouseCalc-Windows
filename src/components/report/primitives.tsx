@@ -2,14 +2,16 @@
  * Tedds-style report primitives, copied from the JoistCalc / StudCalc /
  * TrussCalc report layout: repeating title block, description / expression
  * rows with bold-italic PASS / FAIL, section heads, verdict lines, summary and
- * data tables. Black on white; status in colour only: PASS / OK green, FAIL red,
- * warnings (overrides, VERIFY data, open items) orange.
+ * data tables. Black on white; colour only for the status (and in the diagrams):
+ * PASS / OK green, FAIL red, warnings (overrides, VERIFY data, open items) orange.
  */
 
 import React, { createContext, useContext } from "react";
+import { Expr } from "./math";
 
 /** status colours: PASS / OK green, FAIL red, warnings orange */
 export const STATUS = { pass: "#1a7f37", fail: "#c62828", warn: "#d97706" } as const;
+const RULE = "border border-black";
 export const RED: React.CSSProperties = { color: STATUS.warn };
 
 /** bold-italic PASS / FAIL (or the given text) in the status colour */
@@ -198,9 +200,11 @@ export function TR({ desc, expr, pass }: { desc?: React.ReactNode; expr: React.R
   expr = is(expr);
   return (
     <tr className="avoid-break align-baseline">
-      <td className="w-[55%] px-3 py-[3px] text-[10pt] leading-snug">{desc}</td>
+      <td className="w-[40%] px-3 py-[3px] text-[10pt] leading-snug">
+        <Expr inline>{desc}</Expr>
+      </td>
       <td className="px-3 py-[3px] text-[10pt] leading-snug">
-        <span>{expr}</span>
+        <Expr>{expr}</Expr>
         {pass != null && (
           <span className="ml-3">
             <Status pass={pass} />
@@ -215,8 +219,10 @@ export function SectionHead({ title }: { title: React.ReactNode }) {
   title = useIssued()(title);
   return (
     <tr className="avoid-break keep-next">
-      <td colSpan={2} className="px-3 pt-3 pb-1 text-[10.5pt] font-bold">
-        {title}
+      <td colSpan={2} className="px-3 pt-3 pb-1">
+        <div className="border-b border-black pb-[2px] text-[10.5pt] font-bold">
+          <Expr inline>{title}</Expr>
+        </div>
       </td>
     </tr>
   );
@@ -226,7 +232,7 @@ export function SubHead({ title }: { title: React.ReactNode }) {
   return (
     <tr className="avoid-break keep-next">
       <td colSpan={2} className="px-3 pt-2 pb-[2px] text-[10pt] font-bold italic">
-        {title}
+        <Expr inline>{title}</Expr>
       </td>
     </tr>
   );
@@ -258,7 +264,7 @@ export function TextRow({ children, italic }: { children: React.ReactNode; itali
   return (
     <tr className="avoid-break">
       <td colSpan={2} className={`px-3 py-[3px] text-[9.5pt] leading-snug ${italic ? "italic" : ""}`}>
-        {children}
+        <Expr inline>{children}</Expr>
       </td>
     </tr>
   );
@@ -281,11 +287,28 @@ export function Flag({ children }: { children: React.ReactNode }) {
 export function VerifyRow({ children }: { children: React.ReactNode }) {
   return useFinal() ? null : (
     <tr className="avoid-break align-baseline">
-      <td className="w-[55%] px-3 py-[3px] text-[10pt] leading-snug">Note</td>
+      <td className="w-[40%] px-3 py-[3px] text-[10pt] leading-snug">Note</td>
       <td className="px-3 py-[3px] text-[10pt] leading-snug" style={RED}>
         {children}
       </td>
     </tr>
+  );
+}
+
+/** utilisation bar and value: length = D/C to 1.0; grey, red only over 1.0 (FAIL) */
+export function UtilBar({ ratio, text }: { ratio: number; text: string }) {
+  if (!Number.isFinite(ratio)) return <>{text}</>;
+  const color = ratio > 1 ? STATUS.fail : "#555";
+  return (
+    <span className="inline-block w-[64px] text-left">
+      <span className="block leading-tight">{text}</span>
+      <span className="block h-[4px] w-full" style={{ background: "#e0e0e0" }}>
+        <span
+          className="block h-[4px]"
+          style={{ background: color, width: `${Math.max(2, Math.min(1, ratio) * 100)}%` }}
+        />
+      </span>
+    </span>
   );
 }
 
@@ -306,7 +329,7 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
             ) : null}
             <tr>
               {["Check", "Demand", "Capacity", "D/C", "Result"].map((h) => (
-                <th key={h} className="border border-black bg-white px-2 py-1 text-left font-bold">
+                <th key={h} className={`${RULE} px-2 py-1 text-left font-bold`}>
                   {h}
                 </th>
               ))}
@@ -315,11 +338,15 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
           <tbody>
             {rows.map(([check, demand, cap, dc, pass], i) => (
               <tr key={`${check}-${i}`} className="avoid-break">
-                <td className="border border-black px-2 py-1">{check}</td>
-                <td className="border border-black px-2 py-1">{demand}</td>
-                <td className="border border-black px-2 py-1">{cap}</td>
-                <td className="border border-black px-2 py-1">{dc}</td>
-                <td className="border border-black px-2 py-1">
+                <td className={`${RULE} px-2 py-1`}>
+                  <Expr inline>{check}</Expr>
+                </td>
+                <td className={`${RULE} px-2 py-1`}>{demand}</td>
+                <td className={`${RULE} px-2 py-1`}>{cap}</td>
+                <td className={`${RULE} px-2 py-1`}>
+                  <UtilBar ratio={Number(dc)} text={dc} />
+                </td>
+                <td className={`${RULE} px-2 py-1`}>
                   <Status pass={pass} />
                 </td>
               </tr>
@@ -365,8 +392,8 @@ export function DataTable({
             ) : null}
             <tr>
               {head.map((h, i) => (
-                <th key={i} className={`border border-black bg-white px-2 py-1 font-bold ${cls(i)}`}>
-                  {h}
+                <th key={i} className={`${RULE} px-2 py-1 font-bold ${cls(i)}`}>
+                  <Expr inline>{h}</Expr>
                 </th>
               ))}
             </tr>
@@ -375,8 +402,8 @@ export function DataTable({
             {rows.map((r, i) => (
               <tr key={i} className="avoid-break">
                 {r.map((c, j) => (
-                  <td key={j} className={`border border-black px-2 py-[3px] ${cls(j)}`}>
-                    {c}
+                  <td key={j} className={`${RULE} px-2 py-[3px] ${cls(j)}`}>
+                    <Expr inline>{c}</Expr>
                   </td>
                 ))}
               </tr>
@@ -414,15 +441,17 @@ export function ResultBlock({ pass, lines }: { pass: boolean; lines: React.React
     <>
       <SectionHead title="Result" />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 py-3 text-center text-[11pt] font-bold uppercase tracking-wide">
-          <span style={{ color: pass ? STATUS.pass : STATUS.fail }}>
-            {pass ? "Member adequate — all checks pass" : "Member inadequate — redesign required"}
-          </span>
-          {lines.map((l, i) => (
-            <div key={i} className="mt-1 text-[9.5pt] font-normal normal-case tracking-normal">
-              {l}
-            </div>
-          ))}
+        <td colSpan={2} className="px-3 py-2">
+          <div className="border border-black px-3 py-2 text-center text-[11pt] font-bold uppercase tracking-wide">
+            <span style={{ color: pass ? STATUS.pass : STATUS.fail }}>
+              {pass ? "Member adequate — all checks pass" : "Member inadequate — redesign required"}
+            </span>
+            {lines.map((l, i) => (
+              <div key={i} className="mt-1 text-[9.5pt] font-normal normal-case tracking-normal">
+                <Expr inline>{l}</Expr>
+              </div>
+            ))}
+          </div>
         </td>
       </tr>
     </>
@@ -440,7 +469,9 @@ export function NotesList({ title = "Notes & limitations", notes }: { title?: st
         <td colSpan={2} className="px-3 pb-4 text-[9.5pt] leading-snug">
           <ol className="list-decimal space-y-[2px] pl-5">
             {notes.map((n, i) => (
-              <li key={i}>{n}</li>
+              <li key={i}>
+                <Expr inline>{n}</Expr>
+              </li>
             ))}
           </ol>
         </td>

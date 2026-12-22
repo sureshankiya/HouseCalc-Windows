@@ -5,7 +5,7 @@
  * title block repeats at the top of every page and a table's header repeats when the
  * table runs onto the next page; the footer carries "Project — Section", the revision
  * line and "Page n of N", as in the printed package. Text is real (searchable) text in
- * Liberation Sans, metric-compatible with Arial.
+ * Liberation Sans (metric-compatible with Arial); expressions are in Liberation Serif.
  */
 
 import fontkit from "@pdf-lib/fontkit";
@@ -25,6 +25,9 @@ import regularUrl from "@/assets/fonts/LiberationSans-Regular.ttf?inline";
 import boldUrl from "@/assets/fonts/LiberationSans-Bold.ttf?inline";
 import italicUrl from "@/assets/fonts/LiberationSans-Italic.ttf?inline";
 import boldItalicUrl from "@/assets/fonts/LiberationSans-BoldItalic.ttf?inline";
+import serifUrl from "@/assets/fonts/LiberationSerif-Regular.ttf?inline";
+import serifBoldUrl from "@/assets/fonts/LiberationSerif-Bold.ttf?inline";
+import serifItalicUrl from "@/assets/fonts/LiberationSerif-Italic.ttf?inline";
 import type { SheetEntry } from "@/components/report/package";
 import type { Project, ProjectDesign } from "@/engine/project";
 import { PAGE, PX_PER_IN, cssColor, layoutPackage, svgToPng } from "./exportLayout";
@@ -32,7 +35,9 @@ import { PAGE, PX_PER_IN, cssColor, layoutPackage, svgToPng } from "./exportLayo
 const PT = 72 / PX_PER_IN; // pt per CSS px
 const PAGE_W = PAGE.w * 72;
 const PAGE_H = PAGE.h * 72;
-const BODY_H_PX = (PAGE.h - PAGE.top - PAGE.bottom) * PX_PER_IN;
+/** clear space between the repeated title block and the rows under it, px */
+const HEAD_GAP = 4;
+const BODY_H_PX = (PAGE.h - PAGE.top - PAGE.bottom) * PX_PER_IN - HEAD_GAP;
 /** Liberation Sans / Arial: ascent and descent as a fraction of the font size */
 const ASC = 0.905;
 const DESC = 0.212;
@@ -70,11 +75,16 @@ function bytesOf(dataUrl: string): Uint8Array {
   return out;
 }
 
-const fontIndex = (cs: CSSStyleDeclaration) =>
-  (Number(cs.fontWeight) >= 600 || cs.fontWeight === "bold" ? 1 : 0) + (/italic|oblique/.test(cs.fontStyle) ? 2 : 0);
+/** 0–3 sans regular / bold / italic / bold italic, 4–6 serif regular / bold / italic (bold italic prints bold) */
+const fontIndex = (cs: CSSStyleDeclaration) => {
+  const bold = Number(cs.fontWeight) >= 600 || cs.fontWeight === "bold";
+  const italic = /italic|oblique/.test(cs.fontStyle);
+  if (/^"?Times/.test(cs.fontFamily)) return bold ? 5 : italic ? 6 : 4;
+  return (bold ? 1 : 0) + (italic ? 2 : 0);
+};
 
 /** Everything drawn on one sheet, in px relative to the sheet's top-left corner. */
-function collect(sheet: HTMLElement, imgs: SVGSVGElement[], has: (cp: number) => boolean): Prim[] {
+function collect(sheet: HTMLElement, imgs: SVGSVGElement[], has: (font: number, cp: number) => boolean): Prim[] {
   const o = sheet.getBoundingClientRect();
   const out: Prim[] = [];
   const els = sheet.querySelectorAll<HTMLElement>("*");
@@ -163,7 +173,7 @@ function collect(sheet: HTMLElement, imgs: SVGSVGElement[], has: (cp: number) =>
       const pieces = rects.length === 1 ? [{ rect: rects[0], s: m[0] }] : splitWord(n as Text, m.index, m[0]);
       // a word with a glyph the font lacks (⊥, ⁻): place character by character so the
       // substitute drawn for that glyph keeps the browser's spacing
-      const exact = [...m[0]].some((ch) => !has(ch.codePointAt(0)!));
+      const exact = [...m[0]].some((ch) => !has(font, ch.codePointAt(0)!));
       if (exact) {
         let off = m.index;
         for (const ch of m[0]) {
@@ -281,7 +291,11 @@ function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; 
     let cut: number;
     let nextRepeat: Band | undefined;
     // a long table / list row that does not fit runs on to the next page (as in print)
-    const long = i >= 0 && rows[i].y1 - rows[i].y0 > avail * 0.3 && limit - rows[i].y0 > 60;
+    const long =
+      i >= 0 &&
+      !rows[i].tr.classList.contains("keep-whole") &&
+      rows[i].y1 - rows[i].y0 > avail * 0.3 &&
+      limit - rows[i].y0 > 60;
     if (i > 0 && rows[i].y0 > start + 0.5 && !long) {
       // keep section heads with the row that follows
       while (i > 0 && rows[i - 1].keep && rows[i - 1].y0 > start + 0.5) i -= 1;
@@ -332,9 +346,10 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
     const pdf = await PDFDocument.create();
     pdf.registerFontkit(fontkit);
     const fonts: PDFFont[] = await Promise.all(
-      [regularUrl, boldUrl, italicUrl, boldItalicUrl].map((u) => pdf.embedFont(bytesOf(u), { subset: true })),
+      [regularUrl, boldUrl, italicUrl, boldItalicUrl, serifUrl, serifBoldUrl, serifItalicUrl].map((u) =>
+        pdf.embedFont(bytesOf(u), { subset: true }),
+      ),
     );
-    const regular = charSet(fonts[0]);
     pdf.setTitle(`${project.info.name} — structural calculations`);
     pdf.setAuthor(project.info.preparedBy || "");
     pdf.setSubject(project.info.address || "");
@@ -342,7 +357,7 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
 
     const plans = lay.sheets.map((sheet) => {
       const imgs: SVGSVGElement[] = [];
-      const prims = collect(sheet, imgs, (cp) => regular.has(cp));
+      const prims = collect(sheet, imgs, (font, cp) => charSet(fonts[font]).has(cp));
       return {
         sheet,
         prims,
@@ -366,6 +381,7 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
           y += band.y1 - band.y0;
         };
         place(plan.pag.head);
+        if (pg !== plan.pag.pages[0]) y += HEAD_GAP; // page 1 follows the title block directly
         if (pg.repeat) place(pg.repeat);
         place(pg.band);
         footer(page, fonts[0], plan.left, plan.center, `Page ${pageNo} of ${total}`);

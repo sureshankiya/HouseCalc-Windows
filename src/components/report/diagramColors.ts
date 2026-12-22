@@ -1,15 +1,11 @@
 /**
- * Diagram colours, shared by every sheet diagram (screen, PDF and Word export).
- * Minimal colour: linework black / grey, analysis results (shear, moment, deflection, axial,
- * pressures) and variable loads in one dark-blue accent, dead load grey. Red, green and orange
- * are kept for the PASS / FAIL / warning status only. Fills are light tints, so the diagrams
- * still read when printed in grayscale.
+ * Diagram colours, shared by every sheet diagram, the 3D view and the exports: one colour per analysis
+ * quantity (shear blue, moment orange, deflection teal, axial purple) and per load type. The sets are
+ * checked for colour-blind separation; every curve and load is labelled as well, so a grayscale print
+ * still reads. Green, amber and red stay reserved for PASS / warning / FAIL.
  */
 
 import type { LoadType } from "@/engine/core/loads";
-
-/** the one accent colour for results and variable loads */
-const ACCENT = "#1f4e79";
 
 export const DC = {
   ink: "#1a1a1a",
@@ -17,30 +13,30 @@ export const DC = {
   support: "#455a64",
   dim: "#616161",
   axis: "#9e9e9e",
-  shear: ACCENT,
-  moment: ACCENT,
-  defl: ACCENT,
-  axial: ACCENT,
-  tension: ACCENT,
-  compression: "#37474f",
+  shear: "#2563eb",
+  moment: "#d9480f",
+  defl: "#0d9488",
+  axial: "#a21caf",
+  tension: "#2563eb",
+  compression: "#d9480f",
   zero: "#9e9e9e",
   concrete: "#757575",
   concreteFill: "#e0e0e0",
   soil: "#757575",
-  pressure: ACCENT,
-  rebar: "#1a1a1a",
+  pressure: "#2563eb",
+  rebar: "#7f1d1d",
   /** fill opacity of a diagram area under its outline */
   tint: 0.16,
 } as const;
 
-/** load colour by type: dead grey, the others the accent (each load is labelled with its type) */
+/** load colour by type (each load is labelled with its type) */
 export const LOAD_COLOR: Record<LoadType, string> = {
-  D: "#546e7a",
-  L: ACCENT,
-  Lr: ACCENT,
-  S: ACCENT,
-  W: ACCENT,
-  E: ACCENT,
+  D: "#5b6b7f",
+  L: "#2563eb",
+  Lr: "#d9480f",
+  S: "#0d9488",
+  W: "#a21caf",
+  E: "#a16207",
 };
 
 export const loadColor = (t: string) => LOAD_COLOR[t as LoadType] ?? DC.ink;

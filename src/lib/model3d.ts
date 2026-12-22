@@ -208,10 +208,11 @@ const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist
 export function analysisOf(result: unknown): { analysis: BeamAnalysis; diagrams?: ElementDiagrams } | undefined {
   const r = result as {
     analysis?: BeamAnalysis;
+    diagrams?: ElementDiagrams;
     design?: { analysis?: BeamAnalysis; diagrams?: ElementDiagrams };
   };
   if (r?.design?.analysis) return { analysis: r.design.analysis, diagrams: r.design.diagrams };
-  if (r?.analysis?.byType) return { analysis: r.analysis };
+  if (r?.analysis?.byType) return { analysis: r.analysis, diagrams: r.diagrams };
   return undefined;
 }
 
@@ -661,7 +662,6 @@ export function buildMember(
     const r = result as {
       totalLength?: number;
       supports?: number[];
-      diagram?: { x: number[]; M: number[]; V: number[] };
     };
     const total = r?.totalLength ?? len;
     const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
@@ -672,25 +672,7 @@ export function buildMember(
     an.lines.push([a, e]);
     const sup = r?.supports ?? [0, total];
     sup.forEach((sx, i) => an.supports.push({ at: add(a, mul(u, sx)), kind: i === 0 ? "pin" : "roller", dir: u }));
-    // the steel diagram is in kip-ft and kips; the model works in lb-ft and lb like the wood members
-    const k = (v: number[]) => v.map((x) => x * 1000);
-    if (r?.diagram)
-      an.element = {
-        a,
-        b: e,
-        total,
-        supports: sup,
-        x: r.diagram.x,
-        Mmax: k(r.diagram.M),
-        Mmin: k(r.diagram.M),
-        shearX: r.diagram.x,
-        Vmax: k(r.diagram.V),
-        Vmin: k(r.diagram.V),
-        defl: r.diagram.x.map(() => 0),
-        basis: "governing combination (steel beam)",
-        loads: {},
-        typical: false,
-      };
+    if (ana) an.element = elementResult(ana.analysis, ana.diagrams, a, e, false);
     rx.forEach((rr) =>
       an.reactions.push({ at: add(a, mul(u, rr.x)), value: rr.maxDown, unit: "lb", combo: rr.maxDownCombo }),
     );

@@ -12,7 +12,6 @@
  * are not modelled.
  */
 
-
 export type CycleId = "2025" | "2022" | "IBC2024" | "IBC2021" | "GA2024" | "OR2022" | "WA2021" | "FL2023" | "NYC2022";
 
 export interface CodeCycle {

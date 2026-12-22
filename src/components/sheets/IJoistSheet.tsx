@@ -247,16 +247,18 @@ export function IJoistSheet({
       <SectionHead title="Analysis" />
       <ResultDiagrams
         g={g}
-        x={a.x}
-        Mmax={Mmax}
-        Mmin={Mmin}
-        shearX={shearX}
-        Vmax={Vmax}
-        Vmin={Vmin}
-        defl={defl}
-        comboLabel={gm.combo.label}
-        deflLabel={`${gm.combo.label} (bending part)`}
-        patterned={Object.keys(a.patterns).length > 0}
+        d={{
+          x: a.x,
+          Mmax,
+          Mmin,
+          shearX,
+          Vmax,
+          Vmin,
+          defl,
+          comboLabel: gm.combo.label,
+          deflLabel: `${gm.combo.label} (bending part)`,
+          patterned: Object.keys(a.patterns).length > 0,
+        }}
       />
 
       <SectionHead title="Strength checks — capacities × C_D" />

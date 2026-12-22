@@ -119,6 +119,9 @@ function Index() {
     [pi.name, pi.address, pi.client, pi.jobRef, pi.date, pi.revision, pi.preparedBy],
   );
   const entries = useMemo(() => buildPackage(deferred, design), [deferred, design]);
+  /** the issued report: every calculation sheet, or the short summary report */
+  const format = project.info.report?.format ?? "full";
+  const reportEntries = useMemo(() => buildPackage(deferred, design, format), [deferred, design, format]);
   const validation = useMemo(() => validationItems(deferred, design), [deferred, design]);
   const cycle = getCycle(project.cycleId);
   const active = project.members.find((m) => m.id === activeId);
@@ -229,7 +232,7 @@ function Index() {
   function downloadReport() {
     if (printBlocked()) return;
     const name = reportFileName(project, "html");
-    const html = reportHtml(deferred, design, entries);
+    const html = reportHtml(deferred, design, reportEntries);
     saveFile(name, html, "text/html").then((o) =>
       setMessage(
         o === "saved"
@@ -237,7 +240,7 @@ function Index() {
           : o === "copied"
             ? {
                 tone: "info",
-                text: `This view cannot save files or print, so the report (${entries.length} sheets) was copied to the clipboard — paste it into a plain-text editor, save it as ${name}, open that file in your browser and print to PDF (Letter).`,
+                text: `This view cannot save files or print, so the report (${reportEntries.length} sheets) was copied to the clipboard — paste it into a plain-text editor, save it as ${name}, open that file in your browser and print to PDF (Letter).`,
               }
             : saveMessage(name, o),
       ),
@@ -246,7 +249,7 @@ function Index() {
 
   async function exportDxf() {
     if (printBlocked() || exporting) return;
-    const name = reportFileName(deferred, "html").replace(/\.html$/, "-schedules.dxf");
+    const name = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "-schedules.dxf");
     try {
       const text = await (await import("@/lib/dxf")).scheduleDxf(deferred, design, entries);
       setMessage(saveMessage(name, await saveFile(name, text, "application/dxf")));
@@ -258,7 +261,7 @@ function Index() {
   /** the framing plans drawn from the 3D model, numbered as in the permit set */
   async function exportPlans() {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-calculations\.html$|\.html$/, "");
+    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
     const name = `${base}-framing-plans.dxf`;
     try {
       const text = (await import("@/lib/dxf")).framingPlansDxf(deferred, design, info);
@@ -271,7 +274,7 @@ function Index() {
   /** one of the drawing-set DXFs; all three share the set's sheet numbers, drawing index and detail references */
   async function exportSet(what: "set" | "notes" | "details") {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-calculations\.html$|\.html$/, "");
+    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
     let name = `${base}-permit-set.dxf`;
     try {
       const dxf = await import("@/lib/dxf");
@@ -313,12 +316,12 @@ function Index() {
     if (printBlocked() || exporting) return;
     const name = reportFileName(deferred, kind);
     setExporting(kind);
-    setMessage({ tone: "info", text: `Preparing ${name} (${entries.length} sheets)…` });
+    setMessage({ tone: "info", text: `Preparing ${name} (${reportEntries.length} sheets)…` });
     try {
       const data =
         kind === "pdf"
-          ? await (await import("@/lib/pdfExport")).reportPdf(deferred, design, entries)
-          : await (await import("@/lib/docxExport")).reportDocx(deferred, design, entries);
+          ? await (await import("@/lib/pdfExport")).reportPdf(deferred, design, reportEntries)
+          : await (await import("@/lib/docxExport")).reportDocx(deferred, design, reportEntries);
       const mime =
         kind === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       const o = await saveFile(name, data, mime);
@@ -753,7 +756,7 @@ function Index() {
                 onExport={() => void exportPlans()}
               />
             ) : mode === "package" ? (
-              <ReportPackage project={deferred} design={design} entries={entries} />
+              <ReportPackage project={deferred} design={design} entries={reportEntries} />
             ) : entry ? (
               <SheetView project={deferred} design={design} entries={entries} entry={entry} />
             ) : null}

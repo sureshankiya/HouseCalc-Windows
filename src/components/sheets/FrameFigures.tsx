@@ -1,5 +1,5 @@
 /**
- * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in minimal colour (greys, one accent for results, status colours for D/C)
+ * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in the report diagram colours, status colours for D/C
  * (prints and exports like the rest of the sheet, no WebGL): physical model, analytical model, deflected
  * shape, shear, bending moment and axial force diagrams and footing reactions. Faces are drawn far to near (painter's order),
  * so walls and members in front hide what is behind them.
@@ -11,6 +11,7 @@ import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads"
 import type { Project } from "@/engine/project";
 import type { FrameResult } from "@/lib/frameModel";
 import type { Model3D, Stick } from "@/lib/model3d";
+import { DC } from "../report/diagramColors";
 import { STATUS } from "../report/primitives";
 
 type P3 = [number, number, number];
@@ -44,17 +45,16 @@ const unit = (a: P3): P3 => {
 const cross = (a: P3, b: P3): P3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const k1 = (v: number) => `${(Math.round(v / 100) / 10).toFixed(1)}`;
 
-/** minimal colour: model in greys, results in the one accent, status colours for D/C and added supports */
-const ACCENT = "#1f4e79";
+/** model in its material colours, results in the diagram colours, status colours for D/C and added supports */
 export const COL = {
-  wood: "#dcdcdc",
-  engineered: "#c4c4c4",
-  steel: "#9a9a9a",
-  concrete: "#d0d0d0",
-  masonry: "#bcbcbc",
-  wall: "#f3f3f3",
-  wallEdge: "#7a7a7a",
-  framing: "#a0a0a0",
+  wood: "#e6c993",
+  engineered: "#c99a5b",
+  steel: "#8ea3b8",
+  concrete: "#cfd3d8",
+  masonry: "#c8b49a",
+  wall: "#f6ecd8",
+  wallEdge: "#a08a5f",
+  framing: "#b98d4f",
   beam: "#1a1a1a",
   post: "#1a1a1a",
   plate: "#8c8c8c",
@@ -62,10 +62,10 @@ export const COL = {
   area: "#9e9e9e",
   added: STATUS.warn,
   light: "#cfcfcf",
-  deformed: ACCENT,
-  sag: ACCENT,
-  hog: ACCENT,
-  react: ACCENT,
+  deformed: DC.defl,
+  sag: DC.moment,
+  hog: DC.axial,
+  react: DC.shear,
 };
 /** D/C in the status colours: OK green, 0.90 – 1.00 orange, over capacity red */
 export const dcColor = (r: number) => (r > 1 ? STATUS.fail : r > 0.9 ? STATUS.warn : STATUS.pass);
@@ -158,7 +158,7 @@ export function Figure({
   note,
   children,
 }: {
-  n: number;
+  n: number | string;
   title: string;
   note?: React.ReactNode;
   children: React.ReactNode;
@@ -195,22 +195,30 @@ function boxFaces(st: Stick): P3[][] {
 const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
 const BIG = new Set(["beam", "steelBeam", "post", "steelColumn", "footing", "masonryWall", "retainingWall"]);
 
-/** Figure: the physical model — walls as panels, beams, posts, steel and footings as solids, framing as lines */
-export function PhysicalFigure({ model }: { model: Model3D }) {
+/** Figure: the physical model, by material or (dc) by governing D/C — walls as panels, beams, posts, steel and footings as solids, framing as lines */
+export function PhysicalFigure({ model, dc }: { model: Model3D; dc?: boolean }) {
   const prims: Prim[] = [];
   for (const m of model.members) {
+    const state = dc && m.ratio !== undefined ? dcColor(m.ratio) : undefined;
     if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "cfsWall")
       for (const s of m.analytical.surfaces)
-        prims.push({ pts: s as P3[], close: true, fill: COL.wall, stroke: COL.wallEdge, w: 0.5 });
+        prims.push({
+          pts: s as P3[],
+          close: true,
+          fill: state ?? COL.wall,
+          fillOpacity: state && 0.25,
+          stroke: state ?? COL.wallEdge,
+          w: 0.5,
+        });
     for (const st of m.physical) {
       if (st.mat && SKIN.has(st.mat)) continue;
       if (BIG.has(m.kind) || st.mat === "steel" || st.mat === "concrete" || st.mat === "masonry") {
-        const fill = COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
+        const fill = state ?? COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
         for (const f of boxFaces(st)) prims.push({ pts: f, close: true, fill, stroke: "#333", w: 0.3 });
       } else if (m.kind !== "wall" && m.kind !== "shearWall" && m.kind !== "cfsWall")
         prims.push({
           pts: [st.a as P3, st.b as P3],
-          stroke: st.mat === "engineered" ? COL.engineered : COL.framing,
+          stroke: state ?? (st.mat === "engineered" ? COL.engineered : COL.framing),
           w: 0.4,
         });
     }
@@ -442,9 +450,9 @@ export function ShearFigure({ r }: { r: FrameResult }) {
       prims.push({
         pts: [at(x[0], 0), ...x.map((xx, j) => at(xx, V[j])), at(x[x.length - 1], 0)],
         close: true,
-        fill: ACCENT,
+        fill: DC.shear,
         fillOpacity: 0.25,
-        stroke: ACCENT,
+        stroke: DC.shear,
         w: 0.6,
       });
     }
@@ -490,7 +498,7 @@ export function AxialFigure({ r }: { r: FrameResult }) {
         [a.x, a.y, a.z],
         [b.x, b.y, b.z],
       ],
-      stroke: ACCENT,
+      stroke: DC.axial,
       w: 0.4 + (2.6 * v.P) / Pref,
     });
     // label the posts and the more heavily loaded piers
