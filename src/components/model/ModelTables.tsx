@@ -1,44 +1,53 @@
 /**
  * STAAD-style tables beside the 3D model: members (size, span, peak M / V / Δ, D/C), nodes
- * (coordinates, support, connected members) and support reactions. Click a member row to select
- * it in the model; each table exports to CSV.
+ * (coordinates, support, connected members), support reactions, and the forces along the selected
+ * member. Click a member row to select it in the model; each table exports to CSV.
  */
 
 import { useMemo, useState, type ReactNode } from "react";
 import { fmt } from "@/engine/core/fmt";
 import { NODE_TOL, type Model3D } from "@/lib/model3d";
-import { csv, modelTables, type Tab } from "@/lib/modelTables";
+import { csv, forcesTable, modelTables, type Cell, type Tab } from "@/lib/modelTables";
 
 export function ModelTables({
   model,
   activeId,
+  activeK = 0,
   onSelect,
   geometry,
 }: {
   model: Model3D;
   activeId?: string;
+  /** the location selected, of a member drawn at several places */
+  activeK?: number;
   onSelect: (id: string) => void;
   /** the coordinate table, where the model can be edited */
   geometry?: ReactNode;
 }) {
-  const [shown, setTab] = useState<Tab | "geometry">(geometry ? "geometry" : "members");
-  const tab = shown === "geometry" ? "members" : shown;
+  const [shown, setTab] = useState<Tab | "geometry" | "forces">(geometry ? "geometry" : "members");
   const tables = useMemo(() => modelTables(model), [model]);
-  const t = tables[tab];
+  const own = model.members.filter((m) => m.id === activeId && m.analytical.element);
+  const along = own.find((m) => m.k === activeK) ?? own[0];
+  const t: { head: string[]; rows: Cell[][]; ids?: (string | undefined)[] } =
+    shown === "forces"
+      ? along
+        ? forcesTable(along.analytical.element!)
+        : { head: [], rows: [] }
+      : tables[shown === "geometry" ? "members" : shown];
   const download = () => {
     const url = URL.createObjectURL(new Blob([csv(t.head, t.rows)], { type: "text/csv" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `model-${tab}.csv`;
+    a.download = `model-${shown}${shown === "forces" ? `-${along?.label}` : ""}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
   const seg = (on: boolean) =>
-    `px-3 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
+    `whitespace-nowrap px-3 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
   return (
     <div className="space-y-2 rounded-md border border-border bg-card p-2">
-      <div className="flex items-center gap-2">
-        <div className="inline-flex overflow-hidden rounded-md border border-border">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
           {geometry ? (
             <button type="button" className={seg(shown === "geometry")} onClick={() => setTab("geometry")}>
               Geometry
@@ -49,11 +58,14 @@ export function ModelTables({
               {{ members: "Members", nodes: "Nodes", reactions: "Reactions" }[k]} ({tables[k].rows.length})
             </button>
           ))}
+          <button type="button" className={seg(shown === "forces")} onClick={() => setTab("forces")}>
+            Forces along {along?.label ?? "a member"}
+          </button>
         </div>
         <button
           type="button"
           className="rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-40"
-          disabled={shown === "geometry"}
+          disabled={shown === "geometry" || !t.rows.length}
           onClick={download}
         >
           Export CSV
@@ -61,11 +73,15 @@ export function ModelTables({
         <span className="text-xs text-muted-foreground">
           {shown === "geometry"
             ? "Type 12.5, 12'-6\" or 25 / 2. The design lengths and the load path follow."
-            : tab === "members"
-              ? "Peaks from each member's governing diagrams; framing areas list the typical member."
-              : tab === "reactions"
-                ? "Maximum downward reaction and its combination, as on the member sheets."
-                : `Element ends and supports merged within ${fmt(NODE_TOL * 12, 1)} in.`}
+            : shown === "forces"
+              ? along
+                ? `${along.analytical.element!.basis}, at tenth points and supports. x from the start of the member.`
+                : "Select a beam, joist area or rafter area to list its moment, shear and deflection."
+              : shown === "members"
+                ? "Peaks from each member's governing diagrams; framing areas list the typical member."
+                : shown === "reactions"
+                  ? "Maximum downward reaction and its combination, as on the member sheets."
+                  : `Element ends and supports merged within ${fmt(NODE_TOL * 12, 1)} in.`}
         </span>
       </div>
       {shown === "geometry" ? (
@@ -84,7 +100,7 @@ export function ModelTables({
             </thead>
             <tbody>
               {t.rows.map((r, i) => {
-                const id = t.ids[i];
+                const id = t.ids?.[i];
                 return (
                   <tr
                     key={i}

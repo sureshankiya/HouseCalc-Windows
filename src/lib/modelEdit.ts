@@ -10,7 +10,7 @@
  */
 
 import type { MemberSpec, Project } from "@/engine/project/schema";
-import { duplicateMember, newId, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
+import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { instances, MAX_GAP, PLAN_TOL, type Inst } from "./loadPath";
 import { dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
@@ -147,34 +147,6 @@ export function setLevelElevation(p: Project, levelId: string, z: number | undef
       ...st,
       levels: st.levels.map((l) => (l.id === levelId ? { ...l, elevation: z } : l)),
     })),
-  };
-}
-
-/** add a level above the highest of a structure, `height` ft above it */
-export function addLevel(
-  p: Project,
-  structureId: string,
-  name: string,
-  height: number,
-  inferred: { id: string; z: number }[] = [],
-): Project {
-  const rows = levelRows(p, inferred).filter((r) => r.structureId === structureId);
-  const top = rows[rows.length - 1];
-  const lv = { id: newId("lv"), name, number: (top?.number ?? 0) + 1, elevation: r3((top?.z ?? 0) + height) };
-  return {
-    ...p,
-    structures: p.structures.map((st) =>
-      st.id === structureId
-        ? {
-            ...st,
-            // the datums below are fixed too, so the new level cannot shift them
-            levels: [
-              ...st.levels.map((l) => ({ ...l, elevation: l.elevation ?? rows.find((r) => r.id === l.id)?.z })),
-              lv,
-            ],
-          }
-        : st,
-    ),
   };
 }
 

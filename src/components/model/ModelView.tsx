@@ -11,21 +11,35 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Eye, EyeOff, Focus, Maximize, Pause, Pencil, Play, Scan, ScanEye, SquareDashed } from "lucide-react";
+import {
+  Camera,
+  Eye,
+  EyeOff,
+  Focus,
+  Maximize,
+  Pause,
+  Pencil,
+  Play,
+  Ruler,
+  Scan,
+  ScanEye,
+  SquareDashed,
+} from "lucide-react";
 import type * as T from "three";
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
-import type { Project } from "@/engine/project/schema";
+import type { MemberSpec, Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { IconButton, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
 import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
-import { copyGroup, deleteGroup, mirrorGroup, moveGroup, sameLoc } from "@/lib/modelGroup";
+import { copyGroup, deleteGroup, mirrorGroup, moveGroup, rotateGroup, sameLoc } from "@/lib/modelGroup";
 import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
 import { ModelEditor, selection, type EditState } from "./ModelEditor";
+import { CheckPanel } from "./CheckPanel";
 import { GeometryTable } from "./GeometryTable";
 import {
   DRAW_SHAPE,
@@ -34,16 +48,20 @@ import {
   parsePoint,
   shapeOfMember,
   snapPoint,
+  toSeg,
   type DrawKind,
+  type LevelRow,
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
 import {
+  addOpening,
   canDivide,
   divideMember,
   drawOn,
   gridTargets,
   moveJoint,
+  openingAt,
   targetAt,
   targetsIn,
   type Target,
@@ -54,6 +72,7 @@ import {
   buildModel3D,
   type CheckState,
   type Mat,
+  type Model3D,
   type ModelMember,
   type ModelWall,
   type Stick,
@@ -230,7 +249,7 @@ export function ModelView({
     return m;
   }, [project, design, frame, bare]);
   const host = useRef<HTMLDivElement>(null);
-  const setViewRef = useRef<(v?: View, selection?: boolean) => void>(undefined);
+  const setViewRef = useRef<(v?: View, selection?: boolean, on?: Model3D["grids"][number]) => void>(undefined);
   /** camera between scene builds: direction from the target, height of the view at the target (ft), model bounds */
   const camState = useRef<{ dir: T.Vector3; target: T.Vector3; vh: number; box: string }>(undefined);
   const frameEl = useRef<HTMLDivElement>(null);
@@ -260,7 +279,7 @@ export function ModelView({
   /** diagram scale and the animated deflected shape */
   const [amp, setAmp] = useState(1);
   const [play, setPlay] = useState(false);
-  const [drawer, setDrawer] = useState<"grids" | "frame" | "path" | "tables" | undefined>();
+  const [drawer, setDrawer] = useState<"grids" | "frame" | "path" | "check" | "tables" | undefined>();
   /** section cuts: keep below the plan cut elevation / behind the vertical section at plan Y (ft) */
   const [cutZ, setCutZ] = useState<number | undefined>();
   const [cutY, setCutY] = useState<number | undefined>();
@@ -271,7 +290,7 @@ export function ModelView({
     applyCutRef.current?.();
   }, [cutZ, cutY]);
   const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
-  /** "all", "only:<level id>" or "upto:<level id>" */
+  /** "all", "only:<level id>", "upto:<level id>" or "grid:<name>" (elevation on a grid line) */
   const [level, setLevel] = useState("all");
 
   // ----- model editing (physical view): tools, work level, picked points
@@ -290,14 +309,20 @@ export function ModelView({
     ortho: true,
     copy: "typical",
     dz: 0,
-    count: 3,
+    count: 1,
+    angle: 90,
+    turns: 0,
+    opening: { type: "window", width: 4, head: 6.875, sill: 3 },
     more: [],
   }));
   const setEd = (patch: Partial<EditState>) => {
     pending.current = [];
     setNPend(0);
     setEditMsg("");
-    if (patch.planOnly !== undefined) setViewRef.current?.(patch.planOnly ? "plan" : "iso");
+    if (patch.planOnly !== undefined) {
+      setLevel("all");
+      setViewRef.current?.(patch.planOnly ? "plan" : "iso");
+    }
     setEdState((x) => ({ ...x, ...patch }));
   };
   const pending = useRef<P2[]>([]);
@@ -313,7 +338,9 @@ export function ModelView({
   const workRow = lvRows.find((r) => r.id === ed.levelId) ?? lvRows[0];
   const workZ = workRow?.z ?? 0;
   /** plan of the work level: its members, and the walls and posts of the level below that carry them */
-  const shownLevel = editing && ed.planOnly && workRow ? `work:${workRow.id}` : level;
+  const planOnly = editing && ed.planOnly && !!workRow;
+  const elev = planOnly ? undefined : model?.grids.find((g) => level === `grid:${g.name}`);
+  const shownLevel = planOnly ? `work:${workRow.id}` : level.startsWith("grid:") && !elev ? "all" : level;
   const belowId = lvRows
     .filter((r) => r.structureId === workRow?.structureId && r.z < workZ)
     .sort((a, b) => b.z - a.z)[0]?.id;
@@ -321,32 +348,49 @@ export function ModelView({
   const need = (): "point" | "line" | "area" =>
     ed.draw.startsWith("loc:") ? shapeOfMember(project, ed.draw.slice(4)) : DRAW_SHAPE[ed.draw as DrawKind];
   const shape = need();
-  const targets = useMemo(
-    () => (editing && ed.tool === "quick" ? gridTargets(project.grids, shape) : []),
-    [editing, ed.tool, project.grids, shape],
-  );
+  const targets = useMemo(() => {
+    const all = editing && ed.tool === "quick" ? gridTargets(project.grids, shape) : [];
+    // in an elevation, what is on its grid line
+    return elev ? all.filter((t) => [t.a, t.b ?? t.a].every((q) => toSeg(q, elev.a, elev.b) < 0.01)) : all;
+  }, [editing, ed.tool, project.grids, shape, elev]);
+  /**
+   * the level a place in an elevation is meant for: the floor of the story for what stands on it, else
+   * the nearest; the work level in every other view
+   */
+  const rowAt = (z?: number) => {
+    if (z === undefined || (ed.tool !== "draw" && ed.tool !== "quick")) return workRow;
+    const own = lvRows.filter((r) => r.structureId === workRow?.structureId);
+    const kind = ed.draw.startsWith("loc:") ? project.members.find((m) => m.id === ed.draw.slice(4))?.kind : ed.draw;
+    if (STANDS.has(kind as MemberSpec["kind"]) || kind === "cmuWall" || kind === "concreteWall")
+      return own.filter((r) => r.z <= z + 1).at(-1) ?? own[0];
+    return own.reduce((a, b) => (Math.abs(b.z - z) < Math.abs(a.z - z) ? b : a), own[0]);
+  };
   const step = (first: string, second: string) => (nPend ? second : first);
   const editPrompt = !editing
     ? ""
-    : {
-        select:
-          "Click selects, Ctrl-click adds. Shift-drag: right for a window, left for a crossing. Delete removes, Esc clears.",
-        draw:
-          shape === "point"
-            ? "Click the point."
-            : shape === "area"
-              ? step("Click the first corner.", "Click the opposite corner (Esc: cancel).")
-              : step("Click the start point.", "Click the end point (Esc: cancel)."),
-        quick: !targets.length
-          ? "Quick draw works on the grid: set up the grid lines first (Grids & frame generator)."
-          : `Click ${{ point: "a grid intersection", line: "a grid line segment", area: "a bay" }[shape]}, or Shift-drag a window over several.`,
-        joint: step("Click the joint to move.", "Click its new position (Esc: cancel)."),
-        divide: ed.parts ? "Click the member to divide." : "Click the member where it is to be cut.",
-        move: step("Click the base point.", "Click the new position of the base point."),
-        copy: step("Click the base point.", "Click the copy position of the base point."),
-        array: step("Click the base point.", "Click the first copy position of the base point."),
-        mirror: step("Click the first point of the mirror line.", "Click the second point of the mirror line."),
-      }[ed.tool];
+    : elev && shape === "area" && (ed.tool === "draw" || ed.tool === "quick")
+      ? "Framing areas are drawn on the plan or in 3D, not in an elevation."
+      : {
+          select:
+            "Click selects, Ctrl-click adds. Shift-drag: right for a window, left for a crossing. Delete removes, Esc clears.",
+          draw:
+            shape === "point"
+              ? "Click the point."
+              : shape === "area"
+                ? step("Click the first corner.", "Click the opposite corner (Esc: cancel).")
+                : step("Click the start point.", "Click the end point (Esc: cancel)."),
+          quick: !targets.length
+            ? "Quick draw works on the grid: set up the grid lines first (Grids, levels & frame generator)."
+            : `Click ${{ point: "a grid intersection", line: "a grid line segment", area: "a bay" }[shape]}, or Shift-drag a window over several.`,
+          joint: step("Click the joint to move.", "Click its new position (Esc: cancel)."),
+          divide: ed.parts ? "Click the member to divide." : "Click the member where it is to be cut.",
+          move: step("Click the base point.", "Click the new position of the base point."),
+          copy: step("Click the base point.", "Click the first copy position of the base point."),
+          rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
+          opening: "Click a bearing wall where the centre of the opening is to be.",
+          measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
+          mirror: step("Click the first point of the mirror line.", "Click the second point of the mirror line."),
+        }[ed.tool];
   /** an edit of the model: the design lengths and the load path follow; what was set is reported */
   const edit = (fn: (p: Project) => Project, said = ""): boolean => {
     let notes: string[] = [];
@@ -364,39 +408,50 @@ export function ModelView({
     setEditMsg([said, list && `Design set from the model: ${list}.`].filter(Boolean).join(" "));
     return true;
   };
-  /** draw the kind, section and level set in the editor at each place */
-  const drawAt = (places: Target[]): boolean => {
-    if (!places.length) return false;
-    let r: ReturnType<typeof drawOn> | undefined;
+  /** draw the kind and section set in the editor at each place, on the level given with it */
+  const drawAt = (sets: { row?: LevelRow; at: Target[] }[]): boolean => {
+    if (!sets.some((s) => s.at.length)) return false;
+    let refs: LocRef[] = [];
+    let skipped = 0;
+    let marks = "";
     const ok = edit((p) => {
-      r = drawOn(p, ed.draw, places, {
-        levelId: workRow?.id ?? ed.levelId,
-        z: workZ,
-        height: workRow?.height ?? 9,
-        offset: ed.offset,
-        dir: ed.dir === "auto" ? undefined : ed.dir,
-        section: ed.section,
-        marks: ed.marks,
-      });
-      return r.project;
+      refs = [];
+      skipped = 0;
+      let q = p;
+      for (const { row, at } of sets) {
+        const r = drawOn(q, ed.draw, at, {
+          levelId: row?.id ?? ed.levelId,
+          z: row?.z ?? 0,
+          height: row?.height ?? 9,
+          offset: ed.offset,
+          dir: ed.dir === "auto" ? undefined : ed.dir,
+          section: ed.section,
+          marks: ed.marks,
+        });
+        q = r.project;
+        refs.push(...r.refs);
+        skipped += r.skipped;
+      }
+      marks = [...new Set(refs.map((x) => q.members.find((m) => m.id === x.id)!.mark))].join(", ");
+      return q;
     });
-    if (!ok || !r) return false;
-    const n = r.refs.length;
-    const marks = [...new Set(r.refs.map((x) => r!.project.members.find((m) => m.id === x.id)!.mark))].join(", ");
+    if (!ok) return false;
+    const n = refs.length;
     const said = [
       n ? `${marks} drawn${n > 1 ? ` at ${n} places` : ""}.` : "",
-      r.skipped ? `${n ? r.skipped : "There"} already ${n ? "drawn before." : "is one drawn there."}` : "",
+      skipped ? `${n ? skipped : "There"} already ${n ? "drawn before." : "is one drawn there."}` : "",
     ];
     setEditMsg((x) => [...said, x].filter(Boolean).join(" "));
     if (n) {
-      const [sel, ...more] = r.refs;
-      setEdState((x) => ({ ...x, sel, more }));
+      const [sel, ...more] = refs;
+      const levelId = sets[0].row?.id ?? ed.levelId;
+      setEdState((x) => ({ ...x, sel, more, levelId }));
       onSelect(sel.id);
     }
     return n > 0;
   };
   /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
-  const pick = (at: P2 | undefined, hit: LocRef | undefined, add = false) => {
+  const pick = (at: P2 | undefined, hit: LocRef | undefined, add = false, z?: number) => {
     setEditMsg("");
     if (!onProject) return;
     if (ed.tool === "select") {
@@ -419,7 +474,7 @@ export function ModelView({
         ? Math.max(model.bounds.max[0] - model.bounds.min[0], model.bounds.max[1] - model.bounds.min[1])
         : 0;
       const t = targetAt(targets, at, shape, Math.max(span * 0.05, 1));
-      if (t) drawAt([t]);
+      if (t) drawAt([{ row: rowAt(z), at: [t] }]);
       return;
     }
     if (ed.tool === "divide") {
@@ -439,28 +494,54 @@ export function ModelView({
       onSelect(made[0].id);
       return;
     }
+    if (ed.tool === "opening") {
+      const l = hit && locations(project).find((x) => sameLoc(x, hit));
+      if (!l) return setEditMsg("Click a bearing wall.");
+      let label = "";
+      let from = 0;
+      const n = 1 + (l.m.plan?.also?.length ?? 0);
+      const ok = edit((p) => {
+        const r = addOpening(p, l, cutAt(l, at), ed.opening);
+        label = r.label;
+        from = openingAt(l, cutAt(l, at), ed.opening.width)[0];
+        return r.project;
+      });
+      if (!ok) return;
+      setEditMsg((x) =>
+        `${label} in ${l.m.mark}, ${fmtFtIn(from)} from its start${n > 1 ? `, at all ${n} places of the mark` : ""}. Place, header and studs: Properties. ${x}`.trim(),
+      );
+      setEdState((x) => ({ ...x, sel: hit, more: [] }));
+      onSelect(l.id);
+      return;
+    }
     const pts = [...pending.current, at];
     if (ed.tool === "draw") {
+      if (elev && shape === "area") return;
       if (shape !== "point" && pts.length < 2) {
         pending.current = pts;
         setNPend(1);
         return;
       }
-      const ok = drawAt([{ a: pts[0], b: pts[1] }]);
+      const ok = drawAt([{ row: rowAt(z), at: [{ a: pts[0], b: pts[1] }] }]);
       const on = ok && ed.chain && shape === "line";
       pending.current = on ? [pts[1]] : [];
       setNPend(on ? 1 : 0);
       return;
     }
-    // move, copy, joint: base point, then the new position
-    if (ed.tool !== "joint" && !ed.sel) return;
-    if (pts.length < 2) {
+    // move, copy, joint, measure: base point, then the new position; rotate: the base point alone
+    if (ed.tool !== "joint" && ed.tool !== "measure" && !ed.sel) return;
+    if (pts.length < 2 && ed.tool !== "rotate") {
       pending.current = pts;
       setNPend(1);
       return;
     }
     pending.current = [];
     setNPend(0);
+    if (ed.tool === "measure") {
+      const [dx, dy] = [Math.abs(pts[1][0] - pts[0][0]), Math.abs(pts[1][1] - pts[0][1])];
+      setEditMsg(`${fmtFtIn(Math.hypot(dx, dy))} on plan (ΔX ${fmtFtIn(dx)}, ΔY ${fmtFtIn(dy)}).`);
+      return;
+    }
     if (ed.tool === "joint") {
       // one level: half way to the levels above and below it
       const zs = lvRows.filter((r) => r.structureId === workRow?.structureId).map((r) => r.z);
@@ -478,7 +559,8 @@ export function ModelView({
         );
       return;
     }
-    const d: [number, number, number] = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], ed.dz];
+    const to = pts[1] ?? pts[0];
+    const d: [number, number, number] = [to[0] - pts[0][0], to[1] - pts[0][1], ed.dz];
     const refs = selection(ed).filter((r) => locations(project).some((l) => sameLoc(l, r)));
     if (ed.tool === "move") edit((p) => moveGroup(p, refs, d));
     else {
@@ -486,8 +568,10 @@ export function ModelView({
       const ok = edit((p) => {
         const r =
           ed.tool === "mirror"
-            ? mirrorGroup(p, refs, pts[0], pts[1], ed.copy)
-            : copyGroup(p, refs, d, ed.tool === "array" ? ed.count : 1, ed.copy);
+            ? mirrorGroup(p, refs, pts[0], to, ed.copy)
+            : ed.tool === "rotate"
+              ? rotateGroup(p, refs, pts[0], ed.angle, ed.turns, ed.copy)
+              : copyGroup(p, refs, d, ed.count, ed.copy);
         made = r.refs;
         return r.project;
       });
@@ -503,8 +587,8 @@ export function ModelView({
     setEdState((x) => ({ ...x, sel: next[0], more: next.slice(1) }));
     if (next[0]) onSelect(next[0].id);
   };
-  const editRef = useRef({ pick, pickBox, editing, ed, shape, project, targets, drawAt, edit });
-  editRef.current = { pick, pickBox, editing, ed, shape, project, targets, drawAt, edit };
+  const editRef = useRef({ pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows });
+  editRef.current = { pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows };
   // a member picked in the navigator or a table is the one the edit tools act on
   useEffect(() => {
     const { ed: s, project: p } = editRef.current;
@@ -599,6 +683,8 @@ export function ModelView({
       scene.add(fill);
 
       const { min, max } = model.bounds;
+      /** highest member or level datum */
+      const top = Math.max(max[2], ...model.datums.map((d) => d.z));
       const R = Math.max(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2, 5);
       const sym = R * 0.02; // symbol size, ft
       const center = v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
@@ -649,14 +735,24 @@ export function ModelView({
       const pickable: T.Object3D[] = [];
       const levelNo = new Map(model.memberLevels.map((l, i) => [l.id, i]));
       const [lvMode, lvId] = shownLevel.split(":");
+      // elevation: the posts, beams, walls and footings drawn on the grid line
+      const near = (q: P2) => !!elev && toSeg(q, elev.a, elev.b) <= 0.75;
+      const onGrid = new Set(
+        lvMode === "grid"
+          ? locations(project)
+              .filter((l) => shapeOfMember(project, l.id) !== "area" && near(l.a) && near(l.b))
+              .map((l) => `${l.id}#${l.k}`)
+          : [],
+      );
       const visible = (m: ModelMember) =>
         layers[layerOf(m)] &&
         !hidden.has(m.id) &&
         (lvMode === "all" ||
+          (lvMode === "grid" && onGrid.has(`${m.id}#${m.k}`)) ||
           (lvMode === "work" && (m.levelId === lvId || (m.levelId === belowId && STANDS.has(m.kind)))) ||
           (lvMode === "work" || lvMode === "only"
             ? m.levelId === lvId
-            : (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
+            : lvMode === "upto" && (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
 
       /** placement of a unit box as the piece: vertical pieces turned by yaw, others along their axis */
       const dummy = new THREE.Object3D();
@@ -765,7 +861,15 @@ export function ModelView({
       // the lateral model's simplified shell, when no member carries real geometry
       const shell = !model.members.length;
       // physical view: the lateral model framed (shear walls, the rest of the lines, roof framing, footing)
-      const framed = mode === "physical" ? model.framing.filter((f) => layers[layerOf(f)] && !hidden.has(f.id)) : [];
+      const framed =
+        mode === "physical"
+          ? model.framing.filter(
+              (f) =>
+                layers[layerOf(f)] &&
+                !hidden.has(f.id) &&
+                (lvMode !== "grid" || f.physical.every((st) => near([st.a[0], st.a[1]]) && near([st.b[0], st.b[1]]))),
+            )
+          : [];
       const roofFramed = framed.some((f) => ROOF_FRAMING.has(f.kind));
       if (floors && shell)
         for (const lv of model.levels) {
@@ -866,21 +970,41 @@ export function ModelView({
       if (grids || editing) {
         const gz = editing ? workZ : (model.datums[0]?.z ?? 0);
         const gmat = new THREE.LineDashedMaterial({ color: 0x6b7280, dashSize: R * 0.05, gapSize: R * 0.02 });
+        const alongX = elev && elev.a[1] === elev.b[1];
+        /** in an elevation the grid lines across it stand upright, with the bubble on top */
+        const gridLine = (g: { a: P2; b: P2 }): [Vec, Vec, Vec[]] | undefined => {
+          if (!elev)
+            return [
+              [...g.a, gz],
+              [...g.b, gz],
+              [
+                [...g.a, gz],
+                [...g.b, gz],
+              ],
+            ];
+          if (alongX ? g.a[0] !== g.b[0] : g.a[1] !== g.b[1]) return undefined;
+          const q: P2 = alongX ? [g.a[0], elev.a[1]] : [elev.a[0], g.a[1]];
+          const head: Vec = [...q, top + 3];
+          return [[...q, min[2] - 1], head, [head]];
+        };
         for (const g of model.grids) {
-          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([v3(...g.a, gz), v3(...g.b, gz)]), gmat);
+          const drawn = gridLine(g);
+          if (!drawn) continue;
+          const [from, to, bubbles] = drawn;
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(from), V(to)]), gmat);
           line.computeLineDistances();
           scene.add(line);
-          for (const p of [g.a, g.b])
+          for (const p of bubbles)
             tagAt(
               g.name,
-              v3(...p, gz),
+              V(p),
               "flex h-5 w-5 items-center justify-center rounded-full border border-black bg-white text-[10px] font-semibold text-black",
             );
         }
         const dmat = new THREE.LineDashedMaterial({ color: 0x9ca3af, dashSize: R * 0.03, gapSize: R * 0.015 });
         for (const d of model.datums) {
-          const a = v3(min[0] - 4, min[1] - 4, d.z);
-          const b = v3(max[0] + 4, min[1] - 4, d.z);
+          const a = elev ? v3(...elev.a, d.z) : v3(min[0] - 4, min[1] - 4, d.z);
+          const b = elev ? v3(...elev.b, d.z) : v3(max[0] + 4, min[1] - 4, d.z);
           const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), dmat);
           line.computeLineDistances();
           scene.add(line);
@@ -1446,14 +1570,17 @@ export function ModelView({
         controls.update();
       };
       /** the box of the model, or of the selected member, fitted to the window in the given direction */
-      const fit = (dir: T.Vector3, selection = false) => {
+      const fit = (dir: T.Vector3, selection = false, on?: Model3D["grids"][number]) => {
         const box = new THREE.Box3();
         if (selection)
           for (const m of [...model.members, ...model.framing].filter((x) => x.id === activeId))
             for (const p of [...m.physical.flatMap((q) => [q.a, q.b]), ...m.analytical.lines.flat()])
               box.expandByPoint(V(p));
-        if (box.isEmpty()) box.setFromPoints([V(min), V(max)]);
-        else box.expandByScalar(1.5);
+        if (box.isEmpty() && on) box.setFromPoints([v3(...on.a, min[2]), v3(...on.b, top + 3)]);
+        else if (box.isEmpty()) {
+          box.setFromPoints([V(min), V(max)]);
+          if (editing) for (const g of model.grids) for (const q of [g.a, g.b]) box.expandByPoint(v3(...q, min[2]));
+        } else box.expandByScalar(1.5);
         const right = new THREE.Vector3().crossVectors(UP, dir).normalize();
         const up = new THREE.Vector3().crossVectors(dir, right);
         const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
@@ -1468,8 +1595,8 @@ export function ModelView({
       const store = () => {
         camState.current = { dir: direction(), target: controls.target.clone(), vh: viewHeight(), box: boxKey };
       };
-      setViewRef.current = (v, selection) =>
-        fit(v ? new THREE.Vector3(...DIRS[v]).normalize() : direction(), selection);
+      setViewRef.current = (v, selection, on) =>
+        fit(v ? new THREE.Vector3(...DIRS[v]).normalize() : direction(), selection, v ? on : elev);
       resize();
       const saved = camState.current;
       // while editing the view keeps its scale as members are added (no jump on every click)
@@ -1538,9 +1665,25 @@ export function ModelView({
       };
       // work plane at the level datum, snap marker and rubber band (editing only)
       const planAt = (e: PointerEvent, z = workZ): P2 | undefined => {
+        const { elev: g } = editRef.current;
+        if (g) return onLine(e, g.a, g.b)?.at;
         ray.setFromCamera(ndc(e), camera);
         const v = new THREE.Vector3();
         return ray.ray.intersectPlane(new THREE.Plane(UP, -z), v) ? [v.x, -v.z] : undefined;
+      };
+      /** where the pointer meets the upright plane through a line on plan; undefined when seen on edge */
+      const onLine = (e: PointerEvent, a: P2, b: P2): { at: P2; z: number } | undefined => {
+        ray.setFromCamera(ndc(e), camera);
+        const n = v3(-(b[1] - a[1]), b[0] - a[0], 0).normalize();
+        if (Math.abs(ray.ray.direction.dot(n)) < 0.05) return undefined;
+        const v = new THREE.Vector3();
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, v3(a[0], a[1], 0));
+        return ray.ray.intersectPlane(plane, v) ? { at: [v.x, -v.z], z: v.y } : undefined;
+      };
+      /** the elevation under the pointer, in an elevation view */
+      const zAt = (e: PointerEvent) => {
+        const { elev: g } = editRef.current;
+        return g && onLine(e, g.a, g.b)?.z;
       };
       const markEl = document.createElement("div");
       markEl.className =
@@ -1573,7 +1716,7 @@ export function ModelView({
         return snapPoint(s.project, q, tol, {
           from: pend[pend.length - 1],
           // ortho keeps lines and moves square to the grid; an area's second corner is diagonal by nature
-          ortho: s.ed.ortho && !(s.ed.tool === "draw" && s.shape === "area"),
+          ortho: s.ed.ortho && s.ed.tool !== "measure" && !(s.ed.tool === "draw" && s.shape === "area"),
         });
       };
       const GLYPH: Record<string, string> = {
@@ -1631,12 +1774,13 @@ export function ModelView({
         hover(undefined);
       };
       /** the rubber band along points at an elevation */
-      const setBand = (pts: P2[], z: number) => {
+      const setBand = (pts: (P2 | Vec)[], z = 0) => {
         for (const c of band.children) (c as T.Mesh).geometry.dispose();
         band.clear();
         const t = sym * 0.3;
+        const at3 = (q: P2 | Vec): Vec => [q[0], q[1], q[2] ?? z];
         for (let i = 1; i < pts.length; i++) {
-          const bar = stick({ a: [...pts[i - 1], z], b: [...pts[i], z], w: t, d: t }, bandMat);
+          const bar = stick({ a: at3(pts[i - 1]), b: at3(pts[i]), w: t, d: t }, bandMat);
           bar.renderOrder = 10;
           band.add(bar);
         }
@@ -1664,6 +1808,14 @@ export function ModelView({
         const at = l && snapAt(e, l.z)?.at;
         return l && at ? { hit, l, at } : undefined;
       };
+      /** opening: the bearing wall under the pointer and the place along it */
+      const wallUnder = (e: PointerEvent) => {
+        const { project: p } = editRef.current;
+        const hit = hitOf(e, (id) => p.members.some((m) => m.id === id && m.kind === "wall"));
+        const l = hit && locations(p).find((x) => sameLoc(x, hit));
+        const at = l && (onLine(e, l.a, l.b)?.at ?? planAt(e, l.z));
+        return l && at ? { hit, l, at } : undefined;
+      };
       const onMove = (e: PointerEvent) => {
         const s = editRef.current;
         if (!s.editing || s.ed.tool === "select") {
@@ -1676,11 +1828,12 @@ export function ModelView({
           const q = planAt(e);
           const t = q && targetAt(s.targets, q, s.shape, R * 0.1);
           if (!t) return unmark();
-          setBand(!t.b ? [] : s.shape === "area" ? rect(t.a, t.b) : [t.a, t.b], workZ);
+          const z = s.rowAt(zAt(e))?.z ?? workZ;
+          setBand(!t.b ? [] : s.shape === "area" ? rect(t.a, t.b) : [t.a, t.b], z);
           const L = t.b && [Math.abs(t.b[0] - t.a[0]), Math.abs(t.b[1] - t.a[1])];
           mark(
             t.a,
-            workZ,
+            z,
             L
               ? s.shape === "area"
                 ? `${fmtFtIn(L[0])} × ${fmtFtIn(L[1])}`
@@ -1705,16 +1858,40 @@ export function ModelView({
           });
           return;
         }
+        if (s.ed.tool === "opening") {
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() => {
+            const c = e.buttons ? undefined : wallUnder(e);
+            hover(c && e, c?.hit);
+            if (!c) return unmark();
+            const { width, head, sill: s0, type } = s.ed.opening;
+            const L = Math.hypot(c.l.b[0] - c.l.a[0], c.l.b[1] - c.l.a[1]) || 1;
+            const x1 = Math.max(0, Math.min(L - width, cutAt(c.l, c.at) - width / 2));
+            const z = c.l.z;
+            const sill = type === "door" ? 0 : s0;
+            const at = (x: number, h: number): Vec => [
+              c.l.a[0] + ((c.l.b[0] - c.l.a[0]) * x) / L,
+              c.l.a[1] + ((c.l.b[1] - c.l.a[1]) * x) / L,
+              z + h,
+            ];
+            setBand([at(x1, sill), at(x1 + width, sill), at(x1 + width, head), at(x1, head), at(x1, sill)]);
+            const [x, y] = at(x1, head);
+            mark([x, y], z + head, `${fmtFtIn(width)} wide, ${fmtFtIn(x1)} from the start`);
+            render();
+          });
+          return;
+        }
         const sn = snapAt(e);
         if (!sn) return;
+        const row = s.rowAt(zAt(e))?.z ?? workZ;
         const p0 = pending.current[pending.current.length - 1];
         const len = p0 ? `  L ${fmtFtIn(Math.hypot(sn.at[0] - p0[0], sn.at[1] - p0[1]))}` : "";
         mark(
           sn.at,
-          workZ,
-          `${GLYPH[sn.kind]}${sn.name ? ` ${sn.name}` : ""}  X ${fmt(sn.at[0], 2)}  Y ${fmt(sn.at[1], 2)}  EL ${fmtFtIn(workZ)}${len}`,
+          row,
+          `${GLYPH[sn.kind]}${sn.name ? ` ${sn.name}` : ""}  X ${fmt(sn.at[0], 2)}  Y ${fmt(sn.at[1], 2)}  EL ${fmtFtIn(row)}${len}`,
         );
-        setBand(!p0 ? [] : s.ed.tool === "draw" && s.shape === "area" ? rect(p0, sn.at) : [p0, sn.at], workZ);
+        setBand(!p0 ? [] : s.ed.tool === "draw" && s.shape === "area" ? rect(p0, sn.at) : [p0, sn.at], row);
         render();
       };
       // Shift-drag, select and quick draw: a window (left to right: members wholly inside; right to left: any touched)
@@ -1737,7 +1914,15 @@ export function ModelView({
         };
         const s = editRef.current;
         if (s.ed.tool === "quick") {
-          s.drawAt(targetsIn(s.targets, (q) => inside(v3(q[0], q[1], workZ)), s.shape === "area"));
+          // an elevation shows every level: those in the window are drawn on
+          const work = s.rowAt();
+          const rows = s.elev ? s.lvRows.filter((l) => l.structureId === work?.structureId) : work ? [work] : [];
+          s.drawAt(
+            rows.map((row) => ({
+              row,
+              at: targetsIn(s.targets, (q) => inside(v3(q[0], q[1], row.z)), s.shape === "area"),
+            })),
+          );
           return;
         }
         const found = members
@@ -1785,11 +1970,11 @@ export function ModelView({
         if (s.editing) {
           const add = e.ctrlKey || e.metaKey || e.shiftKey;
           if (s.ed.tool === "select") s.pick(undefined, hitOf(e), add);
-          else if (s.ed.tool === "quick") s.pick(planAt(e), undefined);
-          else if (s.ed.tool === "divide") {
-            const c = cutUnder(e);
+          else if (s.ed.tool === "quick") s.pick(planAt(e), undefined, false, zAt(e));
+          else if (s.ed.tool === "divide" || s.ed.tool === "opening") {
+            const c = s.ed.tool === "divide" ? cutUnder(e) : wallUnder(e);
             s.pick(c?.at ?? [0, 0], c?.hit);
-          } else s.pick(snapAt(e)?.at, undefined);
+          } else s.pick(snapAt(e)?.at, undefined, false, zAt(e));
           return;
         }
         const hit = hitOf(e);
@@ -1851,6 +2036,8 @@ export function ModelView({
     tags,
     presentTypes,
     shownLevel,
+    elev,
+    project,
     belowId,
     editing,
     persp,
@@ -1977,7 +2164,7 @@ export function ModelView({
           <button
             type="button"
             className={`flex items-center gap-1 rounded border px-2 py-1 text-xs ${editing ? "border-amber-600 bg-amber-50 font-semibold" : "border-border hover:bg-muted"}`}
-            title="Draw, move, copy, array, mirror and delete members on the structural grid (physical view)"
+            title="Draw, move, copy, rotate, mirror and delete members on the structural grid (physical view)"
             onClick={() => {
               if (!editing) setMode("physical");
               setEditing(!editing);
@@ -2098,11 +2285,37 @@ export function ModelView({
             key={v}
             type="button"
             className="rounded px-1.5 py-1 text-xs hover:bg-muted"
-            onClick={() => setViewRef.current?.(v)}
+            onClick={() => {
+              if (elev) setLevel("all");
+              setViewRef.current?.(v);
+            }}
           >
             {{ iso: "3D", plan: "Plan" }[v as "iso"]}
           </button>
         ))}
+        {model.grids.length ? (
+          <select
+            className={sel}
+            value={elev?.name ?? ""}
+            aria-label="Elevation on a grid line"
+            title="Elevation on a grid line: only what is drawn on it, seen from the front or the right"
+            onChange={(e) => {
+              const g = model.grids.find((x) => x.name === e.target.value);
+              if (editing && ed.planOnly) setEd({ planOnly: false });
+              setLevel(g ? `grid:${g.name}` : "all");
+              setViewRef.current?.(!g ? "iso" : g.a[0] === g.b[0] ? "side" : "front", false, g);
+            }}
+          >
+            <option value="">Elevation…</option>
+            {model.grids
+              .filter((g) => g.a[0] === g.b[0] || g.a[1] === g.b[1])
+              .map((g) => (
+                <option key={g.name} value={g.name}>
+                  Grid {g.name}
+                </option>
+              ))}
+          </select>
+        ) : null}
         <IconButton icon={Scan} title="Zoom to fit" onClick={() => setViewRef.current?.()} />
         <IconButton
           icon={Focus}
@@ -2110,6 +2323,14 @@ export function ModelView({
           disabled={!activeId}
           onClick={() => setViewRef.current?.(undefined, true)}
         />
+        {editing ? (
+          <IconButton
+            icon={Ruler}
+            title="Measure the plan distance between two points"
+            on={ed.tool === "measure"}
+            onClick={() => setEd({ tool: ed.tool === "measure" ? "select" : "measure" })}
+          />
+        ) : null}
         <IconButton icon={SquareDashed} title="Perspective projection" on={persp} onClick={() => setPersp(!persp)} />
         <span className="mx-1 h-5 w-px bg-border" />
         <IconButton
@@ -2128,7 +2349,12 @@ export function ModelView({
         <span className="mx-1 h-5 w-px bg-border" />
         <Popover label="Display ▾">
           {model.memberLevels.length > 1 ? (
-            <select className={sel} value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
+            <select
+              className={sel}
+              value={elev ? "all" : level}
+              onChange={(e) => setLevel(e.target.value)}
+              aria-label="Level"
+            >
               <option value="all">All levels</option>
               {model.memberLevels.map((l) => (
                 <option key={`o${l.id}`} value={`only:${l.id}`}>
@@ -2335,9 +2561,10 @@ export function ModelView({
         <div className="flex shrink-0 gap-0.5">
           {(
             [
-              ...(onProject ? [["grids", "Grids & frame generator"] as const] : []),
+              ...(onProject ? [["grids", "Grids, levels & frame generator"] as const] : []),
               ["frame", "Frame analysis"],
               ["path", "Load path"],
+              ["check", "Check model"],
               ["tables", "Tables"],
             ] as const
           ).map(([k, name]) => (
@@ -2377,10 +2604,20 @@ export function ModelView({
               onSelect={onSelect}
               onProject={onProject}
             />
+          ) : drawer === "check" ? (
+            <CheckPanel
+              project={project}
+              design={design}
+              onPick={([sel, ...more]) => {
+                if (editing) setEdState((x) => ({ ...x, tool: "select", sel, more }));
+                onSelect(sel.id);
+              }}
+            />
           ) : (
             <ModelTables
               model={model}
               activeId={activeId}
+              activeK={ed.sel?.id === activeId ? ed.sel?.k : 0}
               onSelect={onSelect}
               geometry={
                 editing ? (
@@ -2391,7 +2628,7 @@ export function ModelView({
                     setEd={setEd}
                     onEdit={edit}
                     onSelect={onSelect}
-                    onDraw={(a, b) => drawAt([{ a, b }])}
+                    onDraw={(a, b) => drawAt([{ row: workRow, at: [{ a, b }] }])}
                   />
                 ) : undefined
               }

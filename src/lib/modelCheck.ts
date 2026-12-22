@@ -1,0 +1,113 @@
+/**
+ * Check of the model, as ETABS' Check Model: members drawn twice or over each other, joints a few inches
+ * apart that were meant to be one, bearings with nothing below, members without a design. Nothing is changed.
+ */
+
+import { fmt, fmtFtIn } from "@/engine/core/fmt";
+import type { ProjectDesign } from "@/engine/project/design";
+import type { Project } from "@/engine/project/schema";
+import { findLoadPath } from "./loadPath";
+import { locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
+
+export interface Finding {
+  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span";
+  refs: LocRef[];
+  text: string;
+}
+
+const NEAR = 0.5; // ft: closer than this two joints are taken for one drawn inexactly
+const SAME = 0.02;
+const dist = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const family = (l: Located) => (l.m.kind === "steelBeam" ? "beam" : l.m.kind === "steelColumn" ? "post" : l.m.kind);
+const at = (v: P2) => `${fmt(v[0], 2)}, ${fmt(v[1], 2)}`;
+
+/** length two lines share: on one line, or 0 */
+function shared(x: Located, y: Located): number {
+  const L = dist(x.a, x.b);
+  const u: P2 = [(x.b[0] - x.a[0]) / L, (x.b[1] - x.a[1]) / L];
+  const off = (v: P2) => Math.abs((v[0] - x.a[0]) * u[1] - (v[1] - x.a[1]) * u[0]);
+  if (off(y.a) > 0.1 || off(y.b) > 0.1) return 0;
+  const s = [y.a, y.b].map((v) => (v[0] - x.a[0]) * u[0] + (v[1] - x.a[1]) * u[1]);
+  return Math.min(L, Math.max(...s)) - Math.max(0, Math.min(...s));
+}
+/** plan area two framing areas share, sf */
+function sharedArea(x: Located, y: Located): number {
+  const over = (c: 0 | 1) =>
+    Math.min(Math.max(x.a[c], x.b[c]), Math.max(y.a[c], y.b[c])) -
+    Math.max(Math.min(x.a[c], x.b[c]), Math.min(y.a[c], y.b[c]));
+  return Math.max(0, over(0)) * Math.max(0, over(1));
+}
+
+/** what the drawing alone shows */
+export function drawingSlips(p: Project): Finding[] {
+  const out: Finding[] = [];
+  const all = locations(p).map((l) => ({ ...l, shape: shapeOfMember(p, l.id) }));
+  const ref = ({ id, k }: LocRef): LocRef => ({ id, k });
+  all.forEach((x, i) => {
+    for (const y of all.slice(i + 1)) {
+      if (family(x) !== family(y) || x.shape !== y.shape || Math.abs(x.z - y.z) > 0.1) continue;
+      const names = x.id === y.id ? `${x.m.mark} (locations ${x.k + 1} and ${y.k + 1})` : `${x.m.mark} and ${y.m.mark}`;
+      const say = (kind: Finding["kind"], text: string) => out.push({ kind, refs: [ref(x), ref(y)], text });
+      const same =
+        (dist(x.a, y.a) <= SAME && dist(x.b, y.b) <= SAME) || (dist(x.a, y.b) <= SAME && dist(x.b, y.a) <= SAME);
+      if (same) say("Drawn twice", `${names} are at the same place (${at(x.a)})`);
+      else if (x.shape === "line" && dist(x.a, x.b) > 0 && shared(x, y) > NEAR)
+        say("Overlap", `${names} lie over each other for ${fmtFtIn(shared(x, y))}`);
+      else if (x.shape === "area" && sharedArea(x, y) > 1)
+        say("Overlap", `${names} cover the same ${fmt(sharedArea(x, y), 0)} sf`);
+    }
+  });
+  // joints: one entry per plan point, posts and pads apart from the lines. Lines are compared with those of
+  // their own kind, height and direction only: a beam run to the face of a post, or two walls at a corner,
+  // are inches apart on purpose
+  const joints: { at: P2; like: string; on: LocRef[]; marks: Set<string> }[] = [];
+  for (const l of all.filter((x) => x.shape !== "area")) {
+    const angle = Math.round((Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI + 180) % 180;
+    const like = l.shape === "point" ? "point" : [family(l), angle, l.z.toFixed(1)].join();
+    for (const v of l.shape === "point" ? [l.a] : [l.a, l.b]) {
+      let j = joints.find((x) => x.like === like && dist(x.at, v) <= SAME);
+      if (!j) joints.push((j = { at: v, like, on: [], marks: new Set() }));
+      j.on.push(ref(l));
+      j.marks.add(l.m.mark);
+    }
+  }
+  joints.forEach((x, i) => {
+    for (const y of joints.slice(i + 1)) {
+      const d = dist(x.at, y.at);
+      if (x.like !== y.like || d <= SAME || d > NEAR) continue;
+      out.push({
+        kind: "Joints apart",
+        refs: [...x.on, ...y.on],
+        text: `${[...x.marks].join(", ")} at ${at(x.at)} and ${[...y.marks].join(", ")} at ${at(y.at)} are ${fmtFtIn(d)} apart`,
+      });
+    }
+  });
+  return out;
+}
+
+/** the drawing, the design of each placed member and the load path */
+export function checkModel(p: Project, design: ProjectDesign): Finding[] {
+  const all = locations(p);
+  // an issue names a point: the nearest location of a mark drawn at several places
+  const placeOf = (id: string, [x, y, z]: readonly number[]): LocRef => {
+    const far = (l: Located) => toSeg([x, y], l.a, l.b) + Math.abs(l.z - z);
+    const l = all.filter((v) => v.id === id).sort((a, b) => far(a) - far(b))[0];
+    return { id, k: l?.k ?? 0 };
+  };
+  return [
+    ...drawingSlips(p),
+    // a member without a design has no reactions, so the load path cannot tell whether it is supported
+    ...all
+      .filter((l) => l.k === 0 && design.outcomes.get(l.id)?.error)
+      .map((l) => ({
+        kind: "No design" as const,
+        refs: [{ id: l.id, k: 0 }],
+        text: `${l.m.mark}: ${design.outcomes.get(l.id)!.error}. Its supports are checked once it is designed.`,
+      })),
+    ...findLoadPath(p, design).issues.map((i) => ({
+      kind: i.gap ? ("Not supported" as const) : ("Span" as const),
+      refs: [placeOf(i.memberId, i.at)],
+      text: `${i.mark}, ${i.support}: ${i.text}`,
+    })),
+  ];
+}

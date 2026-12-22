@@ -1,7 +1,7 @@
 /** STAAD-style tables of the 3D model: members, nodes and support reactions, and their CSV. */
 
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
-import { NODE_TOL, type Model3D, type Vec } from "@/lib/model3d";
+import { NODE_TOL, type ElementResult, type Model3D, type Vec } from "@/lib/model3d";
 
 export type Tab = "members" | "nodes" | "reactions";
 export type Cell = string | number;
@@ -78,6 +78,36 @@ export function modelTables(
       rows: reactions.map((r) => r.row),
       ids: reactions.map((r) => r.id),
     },
+  };
+}
+
+/** largest and smallest value of a diagram at x: both sides of a jump, else between the points around it */
+function valueAt(xs: number[], v: number[], x: number): [number, number] {
+  const on = v.filter((_, i) => Math.abs(xs[i] - x) < 1e-6);
+  if (on.length) return [Math.max(...on), Math.min(...on)];
+  const i = xs.findIndex((a) => a > x);
+  if (i <= 0) return [0, 0];
+  const y = v[i - 1] + ((v[i] - v[i - 1]) * (x - xs[i - 1])) / (xs[i] - xs[i - 1]);
+  return [y, y];
+}
+
+/** member forces at tenth points and supports: x (ft), M (kip-ft), V (kip), deflection (in) */
+export function forcesTable(e: ElementResult): { head: string[]; rows: Cell[][] } {
+  const tenths = Array.from({ length: 11 }, (_, i) => (e.total * i) / 10);
+  const xs = [...tenths, ...e.supports.filter((s) => tenths.every((t) => Math.abs(t - s) > 0.01))].sort(
+    (a, b) => a - b,
+  );
+  return {
+    head: ["x (ft)", "", "M max (kip-ft)", "M min (kip-ft)", "V max (kip)", "V min (kip)", "Δ (in)"],
+    rows: xs.map((x) => [
+      fmt(x, 2),
+      e.supports.some((s) => Math.abs(s - x) <= 0.01) ? "support" : "",
+      fmt(valueAt(e.x, e.Mmax, x)[0] / 1000, 2),
+      fmt(valueAt(e.x, e.Mmin, x)[1] / 1000, 2),
+      fmt(valueAt(e.shearX, e.Vmax, x)[0] / 1000, 2),
+      fmt(valueAt(e.shearX, e.Vmin, x)[1] / 1000, 2),
+      e.defl.length ? fmt(valueAt(e.x, e.defl, x)[0], 3) : "",
+    ]),
   };
 }
 

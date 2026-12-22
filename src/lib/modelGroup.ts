@@ -17,12 +17,15 @@ import {
   locations,
   mirrorLocation,
   moveLocation,
+  setLocation,
+  shapeOfMember,
   type LocRef,
   type P2,
 } from "./modelEdit";
 import { autoLink } from "./loadPath";
 
 type D3 = [number, number, number];
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
 export const sameLoc = (a: LocRef, b: LocRef) => a.id === b.id && a.k === b.k;
 
@@ -108,6 +111,16 @@ export function copyGroup(
 ): { project: Project; refs: LocRef[] } {
   if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error("Array: 1 to 100 copies");
   if (Math.hypot(...d) < 0.25) throw new Error("Copy: a step of at least 3 in.");
+  return repeat(p, refs, d, count, mode);
+}
+
+function repeat(
+  p: Project,
+  refs: LocRef[],
+  d: D3,
+  count: number,
+  mode: "typical" | "new",
+): { project: Project; refs: LocRef[] } {
   let q = p;
   let last: LocRef[] = [];
   for (let i = 1; i <= count; i++) {
@@ -154,6 +167,60 @@ export function mirrorGroup(
     };
   });
   return { project: mode === "new" ? relink(q, p, map) : q, refs: made };
+}
+
+/**
+ * Turn the selection about a point by deg (counter-clockwise on plan): moved (copies 0), or copied at
+ * equal angles. Framing areas stay square to the grid, so they turn by 90 degrees only.
+ */
+export function rotateGroup(
+  p: Project,
+  refs: LocRef[],
+  c: P2,
+  deg: number,
+  copies: number,
+  mode: "typical" | "new",
+): { project: Project; refs: LocRef[] } {
+  if (!Number.isFinite(deg) || Math.abs(deg % 360) < 0.01) throw new Error("Rotate: enter an angle other than 0");
+  if (!Number.isInteger(copies) || copies < 0 || copies > 100) throw new Error("Rotate: 0 to 100 copies");
+  const areas = new Set(refs.filter((r) => shapeOfMember(p, r.id) === "area").map((r) => r.id));
+  if (areas.size && Math.abs(deg / 90 - Math.round(deg / 90)) > 1e-6)
+    throw new Error("Framing areas turn by 90, 180 or 270 degrees: their sides stay parallel to X and Y");
+  const markOf = (id: string) => p.members.find((m) => m.id === id)!.mark;
+  let q = p;
+  let last = refs;
+  for (let i = copies ? 1 : 0; i <= copies; i++) {
+    const t = (deg * (i || 1) * Math.PI) / 180;
+    const turn = ([x, y]: P2): P2 => [
+      r3(c[0] + (x - c[0]) * Math.cos(t) - (y - c[1]) * Math.sin(t)),
+      r3(c[1] + (x - c[0]) * Math.sin(t) + (y - c[1]) * Math.cos(t)),
+    ];
+    const made = copies ? repeat(q, refs, [0, 0, 0], 1, mode) : { project: q, refs };
+    q = made.project;
+    refs.forEach((r, n) => {
+      const l = locations(p).find((x) => sameLoc(x, r))!;
+      q = setLocation(q, made.refs[n], turn(l.a), turn(l.b), l.z);
+    });
+    // a quarter turn swaps the span direction, which all locations of a mark share
+    if (Math.round((deg * (i || 1)) / 90) % 2)
+      for (const id of areas) {
+        const n = refs.findIndex((r) => r.id === id);
+        const to = q.members.find((m) => m.id === made.refs[n].id)!;
+        if (!to.plan?.dir) continue;
+        const mine = made.refs.filter((r) => r.id === to.id).length;
+        if (mine !== 1 + (to.plan.also?.length ?? 0))
+          throw new Error(
+            `The span of ${markOf(id)} turns too: use new marks, or give this location its own mark first`,
+          );
+        const dir = to.plan.dir === "X" ? "Y" : "X";
+        q = {
+          ...q,
+          members: q.members.map((m) => (m === to ? ({ ...m, plan: { ...m.plan!, dir } } as MemberSpec) : m)),
+        };
+      }
+    last = made.refs;
+  }
+  return { project: q, refs: last };
 }
 
 /** give one member's section (or loads) to other members of the same kind; the number changed */

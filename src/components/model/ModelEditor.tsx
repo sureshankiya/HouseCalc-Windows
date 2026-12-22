@@ -11,10 +11,10 @@ import { fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { findLoadPath } from "@/lib/loadPath";
-import { canDivide, joinMembers, ownMark, sampleMember } from "@/lib/modelDraw";
+import { alignToGrid, canDivide, joinMembers, ownMark, sampleMember, type OpeningInput } from "@/lib/modelDraw";
+import { addPacks } from "@/lib/modelBuilder";
 import { drawnText, isConnected, reconnect } from "@/lib/modelFollow";
 import {
-  addLevel,
   DRAW_LABEL,
   DRAW_SHAPE,
   gridsFromSpacings,
@@ -25,7 +25,6 @@ import {
   parseSpacings,
   removeMember,
   setLengthFromModel,
-  setLevelElevation,
   setLocation,
   shapeOfMember,
   spacingsOf,
@@ -43,9 +42,11 @@ import {
   type SelectRule,
 } from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
+import { GridTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
 
-export type Tool = "select" | "draw" | "quick" | "move" | "joint" | "copy" | "array" | "mirror" | "divide";
+export type Tool =
+  "select" | "draw" | "quick" | "move" | "joint" | "copy" | "rotate" | "mirror" | "divide" | "opening" | "measure";
 export interface EditState {
   tool: Tool;
   /** a DrawKind, or "loc:<member id>" for one more location of an existing member */
@@ -70,8 +71,13 @@ export interface EditState {
   copy: "typical" | "new";
   /** move / copy: rise or drop, ft */
   dz: number;
-  /** array: number of copies */
+  /** copy: number of copies at equal steps */
   count: number;
+  /** rotate: degrees, counter-clockwise on plan, and copies (0: the members themselves turn) */
+  angle: number;
+  turns: number;
+  /** the next door or window, ft */
+  opening: OpeningInput;
   sel?: LocRef;
   /** the rest of a multiple selection */
   more: LocRef[];
@@ -140,25 +146,30 @@ const RULES: [SelectRule, string, boolean][] = [
   ["level", "Same level", true],
 ];
 
-const TOOL_NAME: Record<Tool, string> = {
+/** measure is with the view tools */
+const TOOL_NAME: Record<Exclude<Tool, "measure">, string> = {
   select: "Select",
   draw: "Draw",
   quick: "Quick draw",
   move: "Move",
   joint: "Move joint",
   copy: "Copy",
-  array: "Array",
+  rotate: "Rotate",
   mirror: "Mirror",
   divide: "Divide",
+  opening: "Opening",
 };
 const TOOL_TIP: Partial<Record<Tool, string>> = {
+  copy: "One copy, or an array of copies at equal steps",
   draw: "Draw a member point by point",
   quick: "Click a grid line segment, an intersection or a bay, or Shift-drag a window over several",
   joint: "Move a joint with every member end, post, footing and area corner that meets there",
   divide: "Cut a beam, bearing wall or strip footing in two, or into equal parts",
+  rotate: "Turn the selection about a point, or copy it around the point at equal angles",
+  opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
 };
 /** tools that act on the selected members */
-const ON_SELECTION = new Set<Tool>(["move", "copy", "array", "mirror"]);
+const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
 
 export const DRAW_GROUPS: [string, DrawKind[]][] = [
   ["Beams", ["beam", "header", "ridge", "steelBeam"]],
@@ -190,7 +201,7 @@ export function ModelEditor({
   setEd: (patch: Partial<EditState>) => void;
   onProject: (fn: (p: Project) => Project) => void;
   /** an edit of the model: design lengths and load path follow; false when it was refused */
-  onEdit: (fn: (p: Project) => Project) => boolean;
+  onEdit: (fn: (p: Project) => Project, said?: string) => boolean;
   onSelect: (id: string) => void;
   /** a typed point: false when the text is not one */
   onPoint: (text: string) => boolean;
@@ -202,8 +213,7 @@ export function ModelEditor({
   const [origin, setOrigin] = useState(sp ? `${sp.origin[0]}, ${sp.origin[1]}` : "0, 0");
   const [point, setPoint] = useState("");
   const [gridErr, setGridErr] = useState("");
-  const [newLevel, setNewLevel] = useState({ name: "", height: "9" });
-  // open on first use only: a section that opens or closes by itself would shift the 3D view under the pointer
+  // open on first use only
   const [gridsOpen] = useState(!project.grids?.length);
   const checks = useMemo(() => lengthChecks(project), [project]);
   const lp = useMemo(() => findLoadPath(project, design), [project, design]);
@@ -234,8 +244,6 @@ export function ModelEditor({
   const chk = "flex items-center gap-1 text-xs";
   const inp = "w-16 rounded-md border border-border bg-card px-1.5 py-0.5 text-xs";
   const sel_ = "rounded-md border border-border bg-card px-2 py-1 text-xs";
-  const seg = (on: boolean) =>
-    `px-2.5 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
 
   const applyGrids = () => {
     try {
@@ -293,15 +301,15 @@ export function ModelEditor({
   const tools = (
     // fixed lines whatever the tool: a row that wraps would move the 3D view under the pointer
     <div className="shrink-0 space-y-1.5 border-b border-border bg-card px-2 py-1.5">
-      <div className="flex h-7 items-center gap-2 whitespace-nowrap">
+      <div className="flex h-7 items-center gap-2 overflow-x-auto whitespace-nowrap">
         <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
-          {(Object.keys(TOOL_NAME) as Tool[]).map((t) => {
+          {(Object.keys(TOOL_NAME) as (keyof typeof TOOL_NAME)[]).map((t) => {
             const off = ON_SELECTION.has(t) && !ed.sel;
             return (
               <button
                 key={t}
                 type="button"
-                className={`${seg(ed.tool === t)} disabled:opacity-40`}
+                className={`px-1.5 py-1 text-xs disabled:opacity-40 ${ed.tool === t ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`}
                 aria-pressed={ed.tool === t}
                 disabled={off}
                 title={off ? "Select a member location first" : TOOL_TIP[t]}
@@ -314,7 +322,7 @@ export function ModelEditor({
         </div>
         {ed.tool === "quick" && !loc ? (
           <select
-            className={`${sel_} w-44 shrink-0`}
+            className={`${sel_} w-40 shrink-0`}
             value={ed.marks}
             aria-label="Marks"
             onChange={(e) => setEd({ marks: e.target.value as EditState["marks"] })}
@@ -323,11 +331,13 @@ export function ModelEditor({
             <option value="new">A mark each</option>
           </select>
         ) : null}
-        {ed.tool === "select" || ed.tool === "quick" || ed.tool === "divide" ? null : (
+        {["select", "quick", "divide", "opening"].includes(ed.tool) ? null : (
           <>
-            <label className={chk}>
-              <input type="checkbox" checked={ed.ortho} onChange={(e) => setEd({ ortho: e.target.checked })} /> Ortho
-            </label>
+            {ed.tool === "measure" || ed.tool === "rotate" ? null : (
+              <label className={chk}>
+                <input type="checkbox" checked={ed.ortho} onChange={(e) => setEd({ ortho: e.target.checked })} /> Ortho
+              </label>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -466,7 +476,7 @@ export function ModelEditor({
             ))}
           </select>
         ) : null}
-        {ed.tool === "array" ? (
+        {ed.tool === "copy" ? (
           <label className={chk}>
             Copies
             <input
@@ -479,10 +489,54 @@ export function ModelEditor({
             />
           </label>
         ) : null}
-        {ed.tool === "move" || ed.tool === "copy" || ed.tool === "array" ? (
+        {ed.tool === "move" || ed.tool === "copy" ? (
           <Len label="ΔZ (ft)" value={ed.dz} onChange={(v) => setEd({ dz: v })} />
         ) : null}
-        {ed.tool === "copy" || ed.tool === "array" || ed.tool === "mirror" ? (
+        {ed.tool === "rotate" ? (
+          <>
+            {(["angle", "turns"] as const).map((k) => (
+              <label key={k} className={chk}>
+                {{ angle: "Angle (°, + counter-clockwise)", turns: "Copies (0: turn the members)" }[k]}
+                <input
+                  className={inp}
+                  type="number"
+                  step={k === "angle" ? "any" : 1}
+                  min={k === "angle" ? undefined : 0}
+                  max={k === "angle" ? undefined : 100}
+                  value={ed[k]}
+                  onChange={(e) => setEd({ [k]: Number(e.target.value) || 0 })}
+                />
+              </label>
+            ))}
+          </>
+        ) : null}
+        {ed.tool === "opening" ? (
+          <>
+            <select
+              className={sel_}
+              value={ed.opening.type}
+              aria-label="Opening type"
+              onChange={(e) => {
+                const door = e.target.value === "door";
+                setEd({ opening: { ...ed.opening, type: door ? "door" : "window", width: door ? 3 : 4 } });
+              }}
+            >
+              <option value="window">Window</option>
+              <option value="door">Door</option>
+            </select>
+            {(["width", "head", "sill"] as const)
+              .filter((k) => k !== "sill" || ed.opening.type === "window")
+              .map((k) => (
+                <Len
+                  key={k}
+                  label={{ width: "Width", head: "Head height", sill: "Sill height" }[k]}
+                  value={ed.opening[k]}
+                  onChange={(v) => setEd({ opening: { ...ed.opening, [k]: v } })}
+                />
+              ))}
+          </>
+        ) : null}
+        {ed.tool === "copy" || ed.tool === "mirror" || (ed.tool === "rotate" && ed.turns) ? (
           <select
             className={sel_}
             value={ed.copy}
@@ -547,6 +601,40 @@ export function ModelEditor({
                   Give this location its own mark
                 </button>
               ) : null}
+              {project.grids?.length ? (
+                <button
+                  type="button"
+                  className={btn}
+                  title="Ends and corners within 6 in. of a grid line are put on it"
+                  onClick={() => {
+                    const { n } = alignToGrid(project, refs);
+                    onEdit(
+                      (p) => alignToGrid(p, refs).project,
+                      n ? `${n} put on the grid.` : "Already on the grid, or more than 6 in. off.",
+                    );
+                  }}
+                >
+                  Put the ends on the grid
+                </button>
+              ) : null}
+              {project.members.some((m) => m.kind === "wall" && ids.includes(m.id)) ? (
+                <button
+                  type="button"
+                  className={btn}
+                  title="(2) studs under every point load on the selected bearing walls that has no stud pack within 1 ft"
+                  onClick={() => {
+                    const { packs } = addPacks(project, ids);
+                    onEdit(
+                      (p) => addPacks(p, ids).project,
+                      packs.length
+                        ? `Added ${packs.join("; ")}.`
+                        : "No stud pack added: every point load has one, or a member is carried by the wall's header jambs (add it in Properties).",
+                    );
+                  }}
+                >
+                  Stud packs under point loads
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={btn}
@@ -594,7 +682,7 @@ export function ModelEditor({
   if (part === "settings")
     return (
       <div className="space-y-2 rounded-md border border-border bg-card p-2">
-        <details className="text-xs" open={gridsOpen}>
+        <details className="text-xs" open>
           <summary className="cursor-pointer font-semibold">
             Grids and levels
             {project.grids?.length
@@ -629,72 +717,8 @@ export function ModelEditor({
             ) : null}
             {gridErr ? <span className="text-red-700">{gridErr}</span> : null}
           </div>
-          <table className="mt-2 border-collapse">
-            <thead>
-              <tr className="text-left">
-                <th className="px-2 py-0.5">Level</th>
-                <th className="px-2 py-0.5">Datum EL (ft) — walls and posts stand on it</th>
-                <th className="px-2 py-0.5">Story height</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td className="px-2 py-0.5">{r.name}</td>
-                  <td className="px-2 py-0.5">
-                    <span className="flex items-center gap-2">
-                      <Len
-                        bare
-                        label={`${r.name} datum`}
-                        value={r.z}
-                        onChange={(v) => onEdit((p) => setLevelElevation(p, r.id, v))}
-                      />
-                      {r.set ? (
-                        <button
-                          type="button"
-                          className="text-muted-foreground underline"
-                          onClick={() => onEdit((p) => setLevelElevation(p, r.id, undefined))}
-                        >
-                          take from the model
-                        </button>
-                      ) : (
-                        <span className="text-muted-foreground">(from the model)</span>
-                      )}
-                    </span>
-                  </td>
-                  <td className="px-2 py-0.5">{fmtFtIn(r.height)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <input
-              className={`${inp} w-36`}
-              placeholder="New level name"
-              value={newLevel.name}
-              onChange={(e) => setNewLevel((x) => ({ ...x, name: e.target.value }))}
-            />
-            <label className={chk}>
-              Height above the top level (ft)
-              <input
-                className={inp}
-                value={newLevel.height}
-                onChange={(e) => setNewLevel((x) => ({ ...x, height: e.target.value }))}
-              />
-            </label>
-            <button
-              type="button"
-              className={btn}
-              disabled={!newLevel.name.trim() || !(parseLength(newLevel.height) > 0)}
-              onClick={() => {
-                const st = rows.find((r) => r.id === ed.levelId)?.structureId ?? project.structures[0].id;
-                onEdit((p) => addLevel(p, st, newLevel.name.trim(), parseLength(newLevel.height), datums));
-                setNewLevel({ name: "", height: newLevel.height });
-              }}
-            >
-              Add level
-            </button>
-          </div>
+          {project.grids?.length ? <GridTable project={project} onEdit={onEdit} /> : null}
+          <StoryTable project={project} datums={datums} levelId={ed.levelId} onEdit={onEdit} />
         </details>
 
         <details className="text-xs" open={gridsOpen && !project.members.length}>

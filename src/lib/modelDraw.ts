@@ -7,6 +7,7 @@
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
+import { minJacks, minKings } from "@/engine/members/wall";
 import { sectionOptions } from "./autosize";
 import { matchMembers, sameLoc, sectionOf } from "./modelGroup";
 import {
@@ -192,6 +193,84 @@ export function moveJoint(
     refs.push({ id: l.id, k: l.k });
   }
   return { project: q, refs };
+}
+
+/**
+ * Put ends and corners within tol (ft) of a grid line onto it; the number of locations moved.
+ * shortcut: lines parallel to X or Y only, extend to skewed lines when such grids are drawn on
+ */
+export function alignToGrid(p: Project, refs: LocRef[], tol = 0.5): { project: Project; n: number } {
+  const lines = (axis: 0 | 1) =>
+    (p.grids ?? []).filter((g) => Math.abs(axis ? g.y1 - g.y2 : g.x1 - g.x2) < 1e-6).map((g) => (axis ? g.y1 : g.x1));
+  const on = [lines(0), lines(1)];
+  const put = (v: number, axis: 0 | 1) => {
+    const g = on[axis].filter((x) => Math.abs(x - v) <= tol).sort((a, b) => Math.abs(a - v) - Math.abs(b - v))[0];
+    return g ?? v;
+  };
+  let q = p;
+  let n = 0;
+  for (const r of refs) {
+    const l = locations(p).find((x) => sameLoc(x, r));
+    if (!l) continue;
+    const [a, b] = [l.a, l.b].map((v): P2 => [put(v[0], 0), put(v[1], 1)]);
+    if (near(a, l.a, 1e-6) && near(b, l.b, 1e-6)) continue;
+    if (l.m.plan?.x2 !== undefined && dist(a, b) < 0.25) continue;
+    q = setLocation(q, r, a, b, l.z);
+    n++;
+  }
+  return { project: q, n };
+}
+
+// ---------------------------------------------------------------- wall openings
+
+export interface OpeningInput {
+  type: "door" | "window";
+  width: number;
+  /** above the bottom of the wall, ft */
+  head: number;
+  sill: number;
+}
+
+/** where an opening centred x ft along a drawn wall goes: to the inch, clear of the ends by a stud */
+export function openingAt(l: { m: MemberSpec; a: P2; b: P2 }, x: number, width: number): [number, number] {
+  const L = l.m.kind === "wall" ? l.m.length : dist(l.a, l.b);
+  if (!(width > 0) || width > L - 0.5)
+    throw new Error(`An opening in ${l.m.mark} can be ${r3(L - 0.5)} ft wide at most`);
+  const at = (x * L) / dist(l.a, l.b) - width / 2;
+  const x1 = Math.max(0.25, Math.min(L - 0.25 - width, Math.round(at * 12) / 12));
+  return [r3(x1), r3(x1 + width)];
+}
+
+/** a door or window in a bearing wall, with the jack and king studs of the general notes for its width */
+export function addOpening(p: Project, ref: LocRef, x: number, o: OpeningInput): { project: Project; label: string } {
+  const l = locations(p).find((v) => sameLoc(v, ref));
+  if (l?.m.kind !== "wall") throw new Error("Click a bearing wall");
+  const m = l.m;
+  const [x1, x2] = openingAt(l, x, o.width);
+  const sill = o.type === "door" ? undefined : o.sill;
+  if (!(o.head > (sill ?? 0) + 0.5)) throw new Error("The head is at least 6 in. above the sill");
+  if (o.head > m.plateHeight - 0.5)
+    throw new Error(`The head is too high for the ${r3(m.plateHeight)} ft wall ${m.mark}`);
+  const hit = m.openings.find((v) => x1 < v.x2 + 0.25 && x2 > v.x1 - 0.25);
+  if (hit) throw new Error(`Opening ${hit.label} is there already`);
+  const letter = o.type === "door" ? "D" : "W";
+  let n = 1;
+  while (m.openings.some((v) => v.label === `${letter}${n}`)) n++;
+  const label = `${letter}${n}`;
+  const made = {
+    label,
+    type: o.type,
+    x1,
+    x2,
+    head: o.head,
+    sill,
+    jacks: minJacks(o.width),
+    kings: minKings(o.width) ?? 2,
+  };
+  return {
+    project: { ...p, members: p.members.map((v) => (v === m ? { ...m, openings: [...m.openings, made] } : v)) },
+    label,
+  };
 }
 
 // ---------------------------------------------------------------- divide and join

@@ -141,10 +141,10 @@ function close(p: Project, datums: Datum[], g: LoadPathIssue, src: MemberSpec, a
 }
 
 /** stud packs under point loads on stud walls (the wall design needs one within 1 ft of each) */
-function addPacks(p: Project): { project: Project; packs: string[] } {
+export function addPacks(p: Project, ids?: string[]): { project: Project; packs: string[] } {
   const packs: string[] = [];
   const members = p.members.map((m) => {
-    if (m.kind !== "wall") return m;
+    if (m.kind !== "wall" || (ids && !ids.includes(m.id))) return m;
     const fixedSupports = 1 + m.packs.length;
     // links to the wall's header-jamb reactions number after the packs: adding a pack would renumber them
     const jambLinked = p.members.some((x) => x.links.some((l) => l.sourceId === m.id && l.support >= fixedSupports));

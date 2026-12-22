@@ -1162,7 +1162,9 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
   );
 
   const pts: Vec[] = members.flatMap((m) => m.physical.flatMap((s) => [s.a, s.b]));
-  if (lat?.stories.length && roof) pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
+  // the lateral model's extents only where it is drawn
+  if (lat?.stories.length && roof && (framing.length || !members.length))
+    pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
   // grids only (a model being set up): the grid extents, one story high
   if (!pts.length) for (const g of p.grids ?? []) pts.push([g.x1, g.y1, 0], [g.x2, g.y2, MIN_HEIGHT]);
   const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
