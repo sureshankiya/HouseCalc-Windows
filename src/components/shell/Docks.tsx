@@ -22,19 +22,6 @@ export function StateTag({ state }: { state: keyof typeof COLOR }) {
   );
 }
 
-/** D/C as a bar to 1.0 with its value */
-function Ratio({ r }: { r: number }) {
-  const c = r > 1 ? STATUS.fail : r > 0.9 ? STATUS.warn : STATUS.pass;
-  return (
-    <span className="inline-flex items-center gap-1.5 tabular-nums">
-      <span className="h-1.5 w-14 bg-neutral-200">
-        <span className="block h-full" style={{ width: `${(Math.min(1, r) * 100).toFixed(1)}%`, backgroundColor: c }} />
-      </span>
-      {fmt(r, 2)}
-    </span>
-  );
-}
-
 /** result of the selected member, above its input */
 export function MemberHeader({ o, onSheet }: { o: Outcome; onSheet: () => void }) {
   const r = o.result;
@@ -53,7 +40,7 @@ export function MemberHeader({ o, onSheet }: { o: Outcome; onSheet: () => void }
             <span className="truncate text-muted-foreground" title={r.governing.name}>
               {r.governing.name}
             </span>
-            <Ratio r={r.governing.ratio} />
+            {fmt(r.governing.ratio, 2)}
           </div>
         </>
       ) : (
@@ -169,7 +156,7 @@ export function ResultsTable({
             <td className="px-2 py-1">
               <StateTag state={stateOf(o)} />
             </td>
-            <td className="whitespace-nowrap px-2 py-1">{o.result ? <Ratio r={o.result.governing.ratio} /> : "—"}</td>
+            <td className="whitespace-nowrap px-2 py-1">{o.result ? fmt(o.result.governing.ratio, 2) : "—"}</td>
             <td className="whitespace-nowrap px-2 py-1">{v[3]}</td>
             <td className="max-w-[260px] truncate px-2 py-1" title={String(v[4])}>
               {v[4]}

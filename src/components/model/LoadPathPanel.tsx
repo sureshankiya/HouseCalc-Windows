@@ -11,7 +11,7 @@ import { LOAD_TYPES } from "@/engine/core/loads";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { connectionSchedule, createConnectors } from "@/lib/connections";
-import { applyLinks, findLoadPath, takedown, type LinkProposal } from "@/lib/loadPath";
+import { autoLink, findLoadPath, takedown, type LinkProposal } from "@/lib/loadPath";
 import { buildModel, type BuildResult } from "@/lib/modelBuilder";
 
 type Tab = "links" | "gaps" | "takedown" | "connections";
@@ -84,7 +84,7 @@ export function LoadPathPanel({
               type="button"
               disabled={!fresh.length}
               className={btn}
-              onClick={() => onProject((p) => applyLinks(p, findLoadPath(p, design).proposals))}
+              onClick={() => onProject((p) => autoLink(p).project)}
             >
               Add {fresh.length} new link{fresh.length === 1 ? "" : "s"}
             </button>

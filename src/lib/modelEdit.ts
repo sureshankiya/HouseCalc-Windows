@@ -13,6 +13,7 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newId, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { instances, PLAN_TOL } from "./loadPath";
 import { dressed } from "./model3d";
+import { parseQuantity } from "./quantity";
 
 export type P2 = [number, number];
 type Plan = NonNullable<MemberSpec["plan"]>;
@@ -41,15 +42,8 @@ export function parseSpacings(s: string): number[] {
   return out;
 }
 
-/** a length in ft: 12, 12.5, 12', 12'-6", 12'6", 6" */
-export function parseLength(s: string): number {
-  const t = s.trim();
-  const fi = t.match(/^(-?\d+(?:\.\d+)?)'\s*-?\s*(?:(\d+(?:\.\d+)?)(?:"|in)?)?$/);
-  if (fi) return Number(fi[1]) + (fi[2] ? Number(fi[2]) / 12 : 0);
-  const inch = t.match(/^(\d+(?:\.\d+)?)(?:"|in)$/);
-  if (inch) return Number(inch[1]) / 12;
-  return /^-?\d+(?:\.\d+)?$/.test(t) ? Number(t) : NaN;
-}
+/** a length in ft as on drawings: 12, 12.5, 12', 12'-6 1/2", 6", 13.2 / 2 */
+export const parseLength = (s: string): number => parseQuantity(s, "ft") ?? NaN;
 
 /** grid letters as on drawings: A … Z without I and O, then AA, AB … */
 export const gridLetter = (i: number): string => {
@@ -556,6 +550,24 @@ export function moveLocation(p: Project, ref: LocRef, d: [number, number, number
     }
     const also = pl.also!.map((x, i) => (i === ref.k - 1 ? shift(x, d, pl.z) : x));
     return { ...m, plan: { ...pl, also } } as MemberSpec;
+  });
+}
+
+/** put one location at exact coordinates: ends (or corners) and elevation, ft */
+export function setLocation(p: Project, ref: LocRef, a: P2, b: P2, z: number): Project {
+  const old = locations(p).find((l) => l.id === ref.id && l.k === ref.k);
+  if (!old) return p;
+  // the rise goes through moveLocation, which keeps the elevation of the other locations
+  return mapMember(moveLocation(p, ref, [0, 0, z - old.z]), ref.id, (m) => {
+    const set = <L extends { x1: number; y1: number; x2?: number; y2?: number }>(l: L): L => ({
+      ...l,
+      x1: a[0],
+      y1: a[1],
+      ...(l.x2 === undefined ? {} : { x2: b[0], y2: b[1] }),
+    });
+    const pl = m.plan!;
+    const plan = ref.k === 0 ? set(pl) : { ...pl, also: pl.also!.map((x, i) => (i === ref.k - 1 ? set(x) : x)) };
+    return { ...m, plan } as MemberSpec;
   });
 }
 

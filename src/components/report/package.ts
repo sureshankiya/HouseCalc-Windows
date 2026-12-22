@@ -6,6 +6,7 @@
  * headers, joists, I-joists.
  */
 
+import { inputChecks } from "@/lib/inputChecks";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
@@ -379,7 +380,7 @@ const r3 = (x: number) => String(Math.round(x * 1000) / 1000);
 
 /**
  * Everything to resolve before the package is issued: failing package checks, member
- * errors and failing checks, REQUIRED INPUT / VERIFY notes and VERIFY assumptions.
+ * errors, doubtful input and failing checks, REQUIRED INPUT / VERIFY notes and VERIFY assumptions.
  * Listed in the app's Validation panel; never printed in the final package.
  */
 export function validationItems(p: Project, design: ProjectDesign): ValidationItem[] {
@@ -402,6 +403,7 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
     const o = design.outcomes.get(m.id);
     const at = (text: string) => out.push({ where: m.mark, memberId: m.id, text });
     if (!o) continue;
+    for (const c of inputChecks(p, m)) at(`CHECK INPUT — ${c}`);
     if (o.error) {
       at(`Error: ${o.error}`);
       continue;

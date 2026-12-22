@@ -21,22 +21,18 @@ import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { IconButton, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
-import { analyseFrame, type FrameResult } from "@/lib/frameModel";
+import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
+import { copyGroup, deleteGroup, mirrorGroup, moveGroup, sameLoc } from "@/lib/modelGroup";
 import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
-import { ModelEditor, type EditState } from "./ModelEditor";
+import { ModelEditor, selection, type EditState } from "./ModelEditor";
 import {
   addLocation,
-  arrayLocation,
-  copyLocation,
   DRAW_LABEL,
   DRAW_SHAPE,
-  deleteLocation,
   drawMember,
   levelRows,
   locations,
-  mirrorLocation,
-  moveLocation,
   parsePoint,
   shapeOfMember,
   snapPoint,
@@ -56,7 +52,7 @@ import {
 } from "@/lib/model3d";
 
 type Mode = "physical" | "analytical" | "results";
-type ResultKind = "util" | "M" | "V" | "defl" | "react";
+type ResultKind = "util" | "M" | "V" | "N" | "defl" | "react";
 type Layer = "walls" | "framing" | "foundation";
 
 const STATE_COLOR: Record<CheckState | "none", number> = {
@@ -190,9 +186,18 @@ export function ModelView({
       return { error: e instanceof Error ? e.message : String(e) };
     }
   }, [frameOn, project, design]);
+  /** frame results shown: "env", a load case or a combination */
+  const [frameFrom, setFrameFrom] = useState("env");
+  const choices = useMemo(() => frameRun.frame && frameChoices(frameRun.frame), [frameRun]);
+  // a case or combination that an edit took away falls back to the envelope
+  const from = choices && [...choices.cases, ...choices.combos].includes(frameFrom) ? frameFrom : "env";
+  const frame = useMemo(
+    () => (frameRun.frame ? frameView(frameRun.frame, design, from) : undefined),
+    [frameRun, design, from],
+  );
   const model = useMemo(() => {
     const m = buildModel3D(project, design);
-    const els = frameRun.frame?.elements;
+    const els = frame?.elements;
     // the 3D frame's diagrams in place of each member's own design
     if (m && els)
       m.members = m.members.map((x) => {
@@ -202,7 +207,7 @@ export function ModelView({
           : x;
       });
     return m;
-  }, [project, design, frameRun]);
+  }, [project, design, frame]);
   const host = useRef<HTMLDivElement>(null);
   const setViewRef = useRef<(v?: View, selection?: boolean) => void>(undefined);
   /** camera between scene builds: direction from the target, height of the view at the target (ft), model bounds */
@@ -260,6 +265,7 @@ export function ModelView({
     copy: "typical",
     dz: 0,
     count: 3,
+    more: [],
   }));
   const setEd = (patch: Partial<EditState>) => {
     pending.current = [];
@@ -285,7 +291,7 @@ export function ModelView({
     ? ""
     : editMsg ||
       (ed.tool === "select"
-        ? "Click a member to select it (Delete: remove the location, Esc: clear)."
+        ? "Click selects, Ctrl-click adds. Shift-drag: right for a window, left for a crossing. Delete removes, Esc clears."
         : ed.tool === "draw"
           ? need() === "point"
             ? "Click the point."
@@ -306,11 +312,19 @@ export function ModelView({
                 ? "Click the first point of the mirror line."
                 : "Click the base point.");
   /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
-  const pick = (at: P2 | undefined, hit: LocRef | undefined) => {
+  const pick = (at: P2 | undefined, hit: LocRef | undefined, add = false) => {
     setEditMsg("");
     if (!onProject) return;
     if (ed.tool === "select") {
-      setEdState((x) => ({ ...x, sel: hit }));
+      if (add) {
+        if (!hit) return;
+        const old = selection(ed);
+        const next = old.some((r) => sameLoc(r, hit)) ? old.filter((r) => !sameLoc(r, hit)) : [...old, hit];
+        setEdState((x) => ({ ...x, sel: next[0], more: next.slice(1) }));
+        if (next[0]) onSelect(next[0].id);
+        return;
+      }
+      setEdState((x) => ({ ...x, sel: hit, more: [] }));
       if (hit) onSelect(hit.id);
       return;
     }
@@ -365,39 +379,42 @@ export function ModelView({
     pending.current = [];
     setNPend(0);
     const d: [number, number, number] = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], ed.dz];
-    const sel = ed.sel;
-    if (ed.tool === "move") onProject((p) => moveLocation(p, sel, d));
+    const refs = selection(ed).filter((r) => locations(project).some((l) => sameLoc(l, r)));
+    if (ed.tool === "move") onProject((p) => moveGroup(p, refs, d));
     else {
-      let id = sel.id;
-      let k = sel.k;
+      let made: LocRef[] = [];
       try {
         onProject((p) => {
           const r =
             ed.tool === "mirror"
-              ? mirrorLocation(p, sel, pts[0], pts[1], ed.copy)
-              : ed.tool === "array"
-                ? arrayLocation(p, sel, d, ed.count, ed.copy)
-                : copyLocation(p, sel, d, ed.copy);
-          id = r.id;
-          const m = r.project.members.find((x) => x.id === r.id);
-          k = ed.copy === "typical" ? (m?.plan?.also?.length ?? 0) : 0;
+              ? mirrorGroup(p, refs, pts[0], pts[1], ed.copy)
+              : copyGroup(p, refs, d, ed.tool === "array" ? ed.count : 1, ed.copy);
+          made = r.refs;
           return r.project;
         });
       } catch (e) {
         setEditMsg(e instanceof Error ? e.message : String(e));
         return;
       }
-      setEdState((x) => ({ ...x, sel: { id, k } }));
-      if (id !== sel.id) onSelect(id);
+      if (!made.length) return;
+      setEdState((x) => ({ ...x, sel: made[0], more: made.slice(1) }));
+      if (made[0].id !== refs[0].id) onSelect(made[0].id);
     }
   };
-  const editRef = useRef({ pick, editing, ed, need, project });
-  editRef.current = { pick, editing, ed, need, project };
+  /** a window drawn in the 3D view: replaces the selection, or adds to it */
+  const pickBox = (found: LocRef[], add: boolean) => {
+    const old = add ? selection(ed) : [];
+    const next = [...old, ...found.filter((r) => !old.some((o) => sameLoc(o, r)))];
+    setEdState((x) => ({ ...x, sel: next[0], more: next.slice(1) }));
+    if (next[0]) onSelect(next[0].id);
+  };
+  const editRef = useRef({ pick, pickBox, editing, ed, need, project });
+  editRef.current = { pick, pickBox, editing, ed, need, project };
   // a member picked in the navigator or a table is the one the edit tools act on
   useEffect(() => {
     const { ed: s, project: p } = editRef.current;
     if (editing && activeId && s.sel?.id !== activeId && locations(p).some((l) => l.id === activeId))
-      setEdState((x) => ({ ...x, sel: { id: activeId, k: 0 } }));
+      setEdState((x) => ({ ...x, sel: { id: activeId, k: 0 }, more: [] }));
   }, [editing, activeId]);
   /** a point typed in the editor: "12, 16" or "@4, 0" from the last picked point */
   const typePoint = (text: string): boolean => {
@@ -419,11 +436,10 @@ export function ModelView({
         if (pending.current.length) {
           pending.current = [];
           setNPend(0);
-        } else setEdState((x) => ({ ...x, sel: undefined, tool: "select" }));
+        } else setEdState((x) => ({ ...x, sel: undefined, more: [], tool: "select" }));
       } else if ((e.key === "Delete" || e.key === "Backspace") && s.sel && onProject) {
-        const sel = s.sel;
-        onProject((p) => deleteLocation(p, sel, "unplace"));
-        setEdState((x) => ({ ...x, sel: undefined }));
+        onProject((p) => deleteGroup(p, selection(s)));
+        setEdState((x) => ({ ...x, sel: undefined, more: [] }));
       } else return;
       e.preventDefault();
     };
@@ -806,8 +822,9 @@ export function ModelView({
         const edgeMat = bw
           ? new THREE.LineBasicMaterial({ color: 0x111111 })
           : new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
+        const chosen = new Set(selection({ sel: ed.sel, more: ed.more }).map((r) => `${r.id}#${r.k}`));
         for (const m of members) {
-          const active = editing && ed.sel ? m.id === ed.sel.id && m.k === ed.sel.k : m.id === activeId;
+          const active = editing && ed.sel ? chosen.has(`${m.id}#${m.k}`) : m.id === activeId;
           for (const st of m.physical) {
             const spec = MAT[st.mat ?? "wood"];
             const panel = st.mat === "sheathing" || st.mat === "gypsum";
@@ -1141,7 +1158,66 @@ export function ModelView({
               renderer.render(scene, camera);
             };
           }
-          if (result === "react") {
+          if (result === "N" && frame) {
+            const shown = frame.axial.filter((q) => members.some((m) => m.id === q.memberId));
+            const nMax = Math.max(1e-9, ...shown.flatMap((q) => q.N.map(Math.abs)));
+            for (const q of shown) {
+              const [a, b] = [V(q.a), V(q.b)];
+              const out = (p: T.Vector3, n: number) =>
+                p.clone().add(new THREE.Vector3((Math.abs(n) * H * 0.6) / nMax, 0, 0));
+              const g = new THREE.BufferGeometry().setFromPoints([
+                a,
+                out(a, q.N[0]),
+                out(b, q.N[1]),
+                a,
+                out(b, q.N[1]),
+                b,
+              ]);
+              const n = Math.abs(q.N[0]) >= Math.abs(q.N[1]) ? q.N[0] : q.N[1];
+              scene.add(
+                new THREE.Mesh(
+                  g,
+                  new THREE.MeshBasicMaterial({
+                    color: rampColor(DC.axial, Math.abs(n) / nMax),
+                    transparent: true,
+                    opacity: 0.7,
+                    side: THREE.DoubleSide,
+                    depthWrite: false,
+                  }),
+                ),
+              );
+              if (Math.abs(n) > 0.5)
+                label(
+                  `${q.mark} N = ${kips(Math.abs(n))} ${n > 0 ? "C" : "T"}`,
+                  a
+                    .clone()
+                    .lerp(b, 0.5)
+                    .add(new THREE.Vector3(sym, 0, 0)),
+                  "",
+                  true,
+                );
+            }
+          }
+          if (result === "react" && frame) {
+            const pMax = Math.max(1, ...frame.reactions.map((r) => Math.abs(r.value)));
+            const col = new THREE.Color(DC.axial).getHex();
+            for (const r of frame.reactions) {
+              if (Math.abs(r.value) < 0.5) continue;
+              const h = Math.max(sym * 2, (Math.abs(r.value) / pMax) * H);
+              const tail = V(r.at).add(new THREE.Vector3(0, -sym - h, 0));
+              const up = r.value > 0;
+              const start = up ? tail : tail.clone().add(new THREE.Vector3(0, h, 0));
+              scene.add(
+                new THREE.ArrowHelper(new THREE.Vector3(0, up ? 1 : -1, 0), start, h, col, sym * 1.2, sym * 0.7),
+              );
+              label(
+                `${r.mark} R = ${kips(Math.abs(r.value))} ${up ? "↑" : "↓ uplift"}`,
+                tail.clone().add(new THREE.Vector3(0, -sym, 0)),
+                "",
+                true,
+              );
+            }
+          } else if (result === "react") {
             const all = members.flatMap((m) => m.analytical.reactions);
             const pMax = Math.max(1, ...all.filter((r) => r.unit === "lb").map((r) => Math.abs(r.value)));
             const wMax = Math.max(1, ...all.filter((r) => r.unit === "plf").map((r) => Math.abs(r.value)));
@@ -1485,13 +1561,72 @@ export function ModelView({
         } else band.visible = false;
         render();
       };
+      // Shift-drag while selecting: a window (left to right: members wholly inside; right to left: any touched)
+      let box: { x: number; y: number; el: HTMLDivElement } | undefined;
+      const boxEnd = (e: PointerEvent, take: boolean) => {
+        if (!box) return;
+        const { x, y, el: div } = box;
+        box = undefined;
+        div.remove();
+        controls.enabled = true;
+        if (!take || Math.hypot(e.clientX - x, e.clientY - y) <= 4) return;
+        const r = renderer.domElement.getBoundingClientRect();
+        const [x0, x1] = [Math.min(x, e.clientX) - r.left, Math.max(x, e.clientX) - r.left];
+        const [y0, y1] = [Math.min(y, e.clientY) - r.top, Math.max(y, e.clientY) - r.top];
+        const crossing = e.clientX < x;
+        const inside = (p: T.Vector3) => {
+          p.project(camera);
+          const [px, py] = [((p.x + 1) / 2) * r.width, ((1 - p.y) / 2) * r.height];
+          return px >= x0 && px <= x1 && py >= y0 && py <= y1;
+        };
+        const found = members
+          .filter((m) => {
+            const pts = m.physical.flatMap((st) =>
+              [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((t) => V(st.a).lerp(V(st.b), t)),
+            );
+            return pts.length > 0 && (crossing ? pts.some(inside) : pts.every(inside));
+          })
+          .map((m) => ({ id: m.id, k: m.k }));
+        editRef.current.pickBox(found, e.ctrlKey || e.metaKey);
+      };
+      const boxStart = (e: PointerEvent) => {
+        const s = editRef.current;
+        if (e.button !== 0 || !e.shiftKey || !s.editing || s.ed.tool !== "select") return;
+        // before the orbit control sees the press (capture on the host)
+        controls.enabled = false;
+        const div = document.createElement("div");
+        div.className = "pointer-events-none absolute border border-primary bg-primary/10";
+        el.appendChild(div);
+        box = { x: e.clientX, y: e.clientY, el: div };
+      };
+      const boxMove = (e: PointerEvent) => {
+        if (!box) return;
+        const o = el.getBoundingClientRect();
+        Object.assign(box.el.style, {
+          left: `${Math.min(box.x, e.clientX) - o.left}px`,
+          top: `${Math.min(box.y, e.clientY) - o.top}px`,
+          width: `${Math.abs(e.clientX - box.x)}px`,
+          height: `${Math.abs(e.clientY - box.y)}px`,
+          borderStyle: e.clientX < box.x ? "dashed" : "solid",
+        });
+      };
+      const boxUp = (e: PointerEvent) => boxEnd(e, true);
+      const boxCancel = (e: PointerEvent) => boxEnd(e, false);
+      el.addEventListener("pointerdown", boxStart, true);
+      window.addEventListener("pointermove", boxMove);
+      window.addEventListener("pointerup", boxUp);
+      window.addEventListener("pointercancel", boxCancel);
       let down: { x: number; y: number } | undefined;
       const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY });
       const onUp = (e: PointerEvent) => {
         if (e.button !== 0 || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
         const s = editRef.current;
         if (s.editing) {
-          s.pick(s.ed.tool === "select" ? undefined : snapAt(e)?.at, s.ed.tool === "select" ? hitOf(e) : undefined);
+          s.pick(
+            s.ed.tool === "select" ? undefined : snapAt(e)?.at,
+            s.ed.tool === "select" ? hitOf(e) : undefined,
+            e.ctrlKey || e.metaKey || e.shiftKey,
+          );
           return;
         }
         const hit = hitOf(e);
@@ -1504,6 +1639,10 @@ export function ModelView({
 
       cleanup = () => {
         ro.disconnect();
+        el.removeEventListener("pointerdown", boxStart, true);
+        window.removeEventListener("pointermove", boxMove);
+        window.removeEventListener("pointerup", boxUp);
+        window.removeEventListener("pointercancel", boxCancel);
         controls.dispose();
         renderer.domElement.removeEventListener("pointerdown", onDown);
         renderer.domElement.removeEventListener("pointerup", onUp);
@@ -1556,6 +1695,8 @@ export function ModelView({
     amp,
     workZ,
     ed.sel,
+    ed.more,
+    frame,
   ]);
 
   const editor = (part: "tools" | "settings") =>
@@ -1594,6 +1735,7 @@ export function ModelView({
       <input type="checkbox" checked={checked} onChange={(e) => on(e.target.checked)} /> {label}
     </label>
   );
+  const picked = editing && ed.sel ? [...new Set(selection(ed).map((r) => r.id))] : activeId ? [activeId] : [];
   const allIds = [...new Set([...model.members, ...model.framing].map((m) => m.id))];
   const savePng = () =>
     snapRef.current?.().toBlob((b) => {
@@ -1634,6 +1776,7 @@ export function ModelView({
   /** largest value of the diagram shown (its contour scale) */
   const peak = Math.max(
     0,
+    ...(result === "N" ? (frame?.axial ?? []).flatMap((q) => q.N.map(Math.abs)) : []),
     ...elements.flatMap((m) => {
       const e = m.analytical.element!;
       return (result === "M" ? [...e.Mmax, ...e.Mmin] : result === "V" ? [...e.Vmax, ...e.Vmin] : e.defl).map(Math.abs);
@@ -1715,15 +1858,52 @@ export function ModelView({
             <select
               className={sel}
               value={result}
-              onChange={(e) => setResult(e.target.value as ResultKind)}
+              onChange={(e) => {
+                setResult(e.target.value as ResultKind);
+                // axial forces come from the frame only
+                if (e.target.value === "N") setFrameOn(true);
+              }}
               aria-label="Result shown"
             >
               <option value="util">Utilization (D/C)</option>
               <option value="M">Bending moment</option>
               <option value="V">Shear</option>
+              <option value="N">Axial force (3D frame)</option>
               <option value="defl">Deflected shape</option>
               <option value="react">Support reactions</option>
             </select>
+            {result !== "util" ? (
+              <select
+                className={sel}
+                value={frameOn ? from : "design"}
+                aria-label="Results from"
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setFrameOn(v !== "design");
+                  if (v !== "design") setFrameFrom(v);
+                  else if (result === "N") setResult("M");
+                }}
+              >
+                <option value="design">From: member designs</option>
+                <option value="env">From: 3D frame, ASD envelope</option>
+                {choices ? (
+                  <>
+                    <optgroup label="3D frame, load case">
+                      {choices.cases.map((c) => (
+                        <option key={c}>{c}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="3D frame, combination">
+                      {choices.combos
+                        .filter((c) => !choices.cases.includes(c))
+                        .map((c) => (
+                          <option key={c}>{c}</option>
+                        ))}
+                    </optgroup>
+                  </>
+                ) : null}
+              </select>
+            ) : null}
             {result !== "util" ? (
               <label className={chk} title="Diagram scale">
                 <input
@@ -1770,15 +1950,15 @@ export function ModelView({
         <span className="mx-1 h-5 w-px bg-border" />
         <IconButton
           icon={ScanEye}
-          title="Isolate the selected member"
+          title="Isolate the selection"
           disabled={!activeId || !allIds.includes(activeId)}
-          onClick={() => setHidden(new Set(allIds.filter((id) => id !== activeId)))}
+          onClick={() => setHidden(new Set(allIds.filter((id) => !picked.includes(id))))}
         />
         <IconButton
           icon={EyeOff}
-          title="Hide the selected member"
+          title="Hide the selection"
           disabled={!activeId || !allIds.includes(activeId)}
-          onClick={() => activeId && setHidden(new Set([...hidden, activeId]))}
+          onClick={() => setHidden(new Set([...hidden, ...picked]))}
         />
         <IconButton icon={Eye} title="Show all members" disabled={!hidden.size} onClick={() => setHidden(new Set())} />
         <span className="mx-1 h-5 w-px bg-border" />
@@ -1891,11 +2071,17 @@ export function ModelView({
             colors={[...[0, 0.25, 0.5, 0.7, 0.9, 0.99].map((x) => hex(utilColor(x))), hex(utilColor(1))]}
             ticks={["0", "0.5", "0.9", "≥1.0"]}
           />
-        ) : mode === "results" && (result === "M" || result === "V" || result === "defl") && peak > 0 ? (
+        ) : mode === "results" &&
+          (result === "M" || result === "V" || result === "N" || result === "defl") &&
+          peak > 0 ? (
           <Legend
-            title={{ M: "Bending moment (kip-ft)", V: "Shear (kip)", defl: "Deflection (in)" }[result]}
+            title={
+              { M: "Bending moment (kip-ft)", V: "Shear (kip)", N: "Axial force (kip)", defl: "Deflection (in)" }[
+                result
+              ]
+            }
             colors={[0, 0.2, 0.4, 0.6, 0.8, 1].map((t) =>
-              hex(rampColor({ M: DC.moment, V: DC.shear, defl: DC.defl }[result], t)),
+              hex(rampColor({ M: DC.moment, V: DC.shear, N: DC.axial, defl: DC.defl }[result], t)),
             )}
             ticks={[0, 0.5, 1].map((t) => fmt((t * peak) / (result === "defl" ? 1 : 1000), result === "defl" ? 3 : 2))}
           />
@@ -1954,10 +2140,12 @@ export function ModelView({
           ) : (
             <span>
               {frameRun.frame
-                ? "Diagrams: beams from the 3D frame analysis (ASD envelope, absolute deflection); framing areas show their own typical-member design."
-                : basis
-                  ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
-                  : ""}
+                ? `3D frame analysis, ${from === "env" ? "ASD envelope" : from}: beams, posts, wall piers and supports (absolute deflection). Framing areas show their own typical-member design.`
+                : frameRun.error
+                  ? `3D frame analysis: ${frameRun.error}`
+                  : basis
+                    ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
+                    : ""}
             </span>
           )}
           {hidden.size ? <b>{hidden.size} hidden</b> : null}
@@ -1974,7 +2162,7 @@ export function ModelView({
         <div className="flex shrink-0 gap-0.5">
           {(
             [
-              ...(onProject ? [["grids", "Grids & levels"] as const] : []),
+              ...(onProject ? [["grids", "Grids & frame generator"] as const] : []),
               ["frame", "Frame analysis"],
               ["path", "Load path"],
               ["tables", "Tables"],

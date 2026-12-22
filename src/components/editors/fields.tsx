@@ -1,6 +1,11 @@
 /** Form controls in the JoistCalc / StudCalc sidebar style. */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { fmtFtIn } from "@/engine/core/fmt";
+import { parseQuantity, unitOf, type Unit } from "@/lib/quantity";
+
+/** unit of the value in the field, read from its label */
+const UnitContext = createContext<Unit | undefined>(undefined);
 
 export const inputCls =
   "w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
@@ -42,7 +47,9 @@ export function Field({
   return (
     <label className="block space-y-1" data-invalid={error ? "true" : undefined}>
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <div className={error ? "[&_input]:border-destructive [&_select]:border-destructive" : undefined}>{children}</div>
+      <div className={error ? "[&_input]:border-destructive [&_select]:border-destructive" : undefined}>
+        <UnitContext.Provider value={unitOf(label)}>{children}</UnitContext.Provider>
+      </div>
       {error ? (
         <span className="block text-[11px] font-medium text-destructive">{error}</span>
       ) : hint ? (
@@ -79,14 +86,22 @@ export function TextInput({
   );
 }
 
+const EXAMPLE: Record<Unit, string> = {
+  ft: `12'-6", 12.5 or (13.2 + 17.9) / 2`,
+  in: `3 1/2, 3.5 or 1'-2"`,
+  lb: "2500, 2.5k or 15 * 6",
+  pitch: "4, 4:12 or 4/12",
+};
+
 /**
- * Numeric input that keeps the typed text while editing (so "1." or "" are
- * allowed mid-entry) and reports a number only when the text parses.
+ * Numeric input that takes a value as it is written on drawings — feet-inches, fractions, kips — or as
+ * arithmetic, in the unit of its field's label. The typed text stays while editing; a value is reported
+ * whenever the text reads as one, and leaving the field shows the number. Arrow keys step it.
  */
 export function NumberInput({
   value,
   onChange,
-  step = "any",
+  step,
   min,
   max,
   allowEmpty,
@@ -98,32 +113,61 @@ export function NumberInput({
   max?: number;
   allowEmpty?: boolean;
 }) {
-  const [text, setText] = useState(value === undefined ? "" : String(value));
-  useEffect(() => {
-    const parsed = text.trim() === "" ? undefined : Number(text);
-    if (parsed !== value) setText(value === undefined ? "" : String(value));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value]);
+  const unit = useContext(UnitContext);
+  const show = (v: number | undefined) => (v === undefined ? "" : String(Math.round(v * 1e4) / 1e4));
+  /** the text being typed; undefined when the field shows its value */
+  const [text, setText] = useState<string>();
+  const parsed = text === undefined ? value : parseQuantity(text, unit);
+  const plain = text === undefined || /^-?\d*\.?\d*$/.test(text.trim());
+  const bad = !!text?.trim() && parsed === undefined;
+  const out =
+    parsed !== undefined && ((min !== undefined && parsed < min) || (max !== undefined && parsed > max))
+      ? min !== undefined && parsed < min
+        ? `At least ${min}`
+        : `At most ${max}`
+      : undefined;
+  const example = unit ? EXAMPLE[unit] : "12.5 or 3 * 4";
   return (
-    <input
-      className={inputCls}
-      type="number"
-      inputMode="decimal"
-      step={step}
-      min={min}
-      max={max}
-      value={text}
-      onChange={(e) => {
-        const t = e.target.value;
-        setText(t);
-        if (t.trim() === "") {
-          if (allowEmpty) onChange(undefined);
-          return;
-        }
-        const n = Number(t);
-        if (Number.isFinite(n)) onChange(n);
-      }}
-    />
+    <>
+      <input
+        className={inputCls}
+        type="text"
+        inputMode="text"
+        value={text ?? show(value)}
+        aria-invalid={bad || !!out || undefined}
+        title={`${unit === "ft" && value ? `${fmtFtIn(value)} — ` : ""}Type ${example}`}
+        onChange={(e) => {
+          const t = e.target.value;
+          setText(t);
+          if (!t.trim()) {
+            if (allowEmpty) onChange(undefined);
+            return;
+          }
+          const v = parseQuantity(t, unit);
+          if (v !== undefined) onChange(v);
+        }}
+        onBlur={() => setText(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") setText(undefined);
+          if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || value === undefined) return;
+          e.preventDefault();
+          const by = Number(step) || 1;
+          const v = Math.round((value + (e.key === "ArrowUp" ? by : -by)) * 1e4) / 1e4;
+          setText(undefined);
+          onChange(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)));
+        }}
+      />
+      {bad ? (
+        <span className="block text-[11px] text-destructive">Not a value yet: type {example}</span>
+      ) : out ? (
+        <span className="block text-[11px] text-destructive">{out}</span>
+      ) : !plain && parsed !== undefined ? (
+        <span className="block text-[11px] text-muted-foreground">
+          = {show(parsed)}
+          {unit === "ft" ? ` ft (${fmtFtIn(parsed)})` : unit === "in" ? " in" : ""}
+        </span>
+      ) : null}
+    </>
   );
 }
 

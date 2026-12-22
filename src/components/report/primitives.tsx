@@ -295,23 +295,6 @@ export function VerifyRow({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** utilisation bar and value: length = D/C to 1.0; grey, red only over 1.0 (FAIL) */
-export function UtilBar({ ratio, text }: { ratio: number; text: string }) {
-  if (!Number.isFinite(ratio)) return <>{text}</>;
-  const color = ratio > 1 ? STATUS.fail : "#555";
-  return (
-    <span className="inline-block w-[64px] text-left">
-      <span className="block leading-tight">{text}</span>
-      <span className="block h-[4px] w-full" style={{ background: "#e0e0e0" }}>
-        <span
-          className="block h-[4px]"
-          style={{ background: color, width: `${Math.max(2, Math.min(1, ratio) * 100)}%` }}
-        />
-      </span>
-    </span>
-  );
-}
-
 export type SummaryRow = [string, string, string, string, boolean];
 
 export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: React.ReactNode }) {
@@ -343,9 +326,7 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
                 </td>
                 <td className={`${RULE} px-2 py-1`}>{demand}</td>
                 <td className={`${RULE} px-2 py-1`}>{cap}</td>
-                <td className={`${RULE} px-2 py-1`}>
-                  <UtilBar ratio={Number(dc)} text={dc} />
-                </td>
+                <td className={`${RULE} px-2 py-1`}>{dc}</td>
                 <td className={`${RULE} px-2 py-1`}>
                   <Status pass={pass} />
                 </td>

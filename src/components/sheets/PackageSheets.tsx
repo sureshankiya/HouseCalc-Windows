@@ -28,7 +28,6 @@ import {
   Status,
   TextRow,
   TR,
-  UtilBar,
   eq,
   scrubText,
   useFinal,
@@ -246,7 +245,7 @@ export function SummarySheet({
       r.title,
       r.callout,
       spansText(r),
-      <UtilBar key="u" ratio={r.governing.ratio} text={f3(r.governing.ratio)} />,
+      f3(r.governing.ratio),
       e.label,
       <Status key="p" pass={r.pass} />,
     ]);

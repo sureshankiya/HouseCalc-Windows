@@ -3,7 +3,7 @@
 import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
 import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
-import { fmtInFraction } from "@/engine/core/fmt";
+import { fmt, fmtInFraction } from "@/engine/core/fmt";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
 import { GLULAM, SCL } from "@/engine/data/engineered";
@@ -517,6 +517,21 @@ function DriftFields({ e, set }: { e: Extra; set: (patch: Partial<Extra>) => voi
   );
 }
 
+const LINE_SOURCES = new Set<MemberSpec["kind"]>([
+  "joist",
+  "ijoist",
+  "ceilingJoist",
+  "rafter",
+  "truss",
+  "woodTruss",
+  "wall",
+  "cfsWall",
+  "masonryWall",
+  "shearWall",
+  "ledger",
+]);
+const LINE_RECEIVERS = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "cfsWall", "masonryWall"]);
+
 function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: (links: LinkedLoad[]) => void }) {
   const sources = p.members.filter((x) => x.id !== m.id && supportCount(x) > 0);
   const set = (i: number, patch: Partial<LinkedLoad>) =>
@@ -587,16 +602,38 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
         );
       })}
       {sources.length ? (
-        <AddButton
-          onClick={() =>
+        <Select
+          value=""
+          options={[
+            { value: "", label: "+ Add a member that bears on this one…" },
+            ...sources.flatMap((x) =>
+              supportLabels(x).flatMap((name, k) =>
+                m.links.some((l) => l.sourceId === x.id && l.support === k)
+                  ? []
+                  : [{ value: `${x.id}|${k}`, label: `${x.mark} — ${name}` }],
+              ),
+            ),
+          ]}
+          onChange={(v) => {
+            const [sourceId, k] = v.split("|");
+            const src = sources.find((x) => x.id === sourceId);
+            if (!src) return;
+            // framing and wall bases bring a line load to a beam, wall or strip footing; the rest is a point load
+            const base = LINE_SOURCES.has(src.kind) && Number(k) < (src.kind === "wall" ? 1 : 9);
+            const takesLine = LINE_RECEIVERS.has(m.kind) || (m.kind === "footing" && m.type === "strip");
             onChange([
               ...m.links,
-              { id: newId("k"), kind: "line", sourceId: sources[0].id, support: 0, label: "", factor: 1 },
-            ])
-          }
-        >
-          + Carry reaction from another member
-        </AddButton>
+              {
+                id: newId("k"),
+                kind: base && takesLine ? "line" : "point",
+                sourceId,
+                support: Number(k),
+                label: "",
+                factor: 1,
+              },
+            ]);
+          }}
+        />
       ) : (
         <Hint>Add the supported members first, then link their reactions here.</Hint>
       )}
@@ -1463,6 +1500,24 @@ function FireFields({
 type AreaList = BeamSpec["area"];
 type WallList = BeamSpec["walls"];
 
+/**
+ * The strip of floor or roof a line of joists / rafters brings to its end bearing: half the span, its
+ * loads. Simple spans only: continuous spans and overhangs do not share by halves (carry their reaction).
+ */
+function areaFrom(j: MemberSpec | undefined): AreaList[number] | undefined {
+  if (!j) return undefined;
+  const half = (L: number) => Math.round((L / 2) * 1000) / 1000;
+  const label = (L: number) => `${j.mark}, half of ${fmt(L, 2)} ft`;
+  if (j.kind === "joist" || j.kind === "ijoist") {
+    if (j.spans.length > 1 || j.leftCantilever || j.rightCantilever || j.extra.length) return undefined;
+    const L = j.spans[0];
+    return { label: label(L), trib: half(L), dead: j.dead, live: j.live };
+  }
+  if (j.kind === "rafter" && !j.overhang)
+    return { label: label(j.run), trib: half(j.run), dead: j.dead, roofLive: j.roofLive, snow: j.snow, rise: j.rise };
+  return undefined;
+}
+
 function AreaWallsEditor({
   p,
   area,
@@ -1521,6 +1576,20 @@ function AreaWallsEditor({
             </Grid>
           </div>
         ))}
+        <Select
+          value=""
+          options={[
+            { value: "", label: "+ Add from joists / rafters (half span, same loads)…" },
+            ...p.members.flatMap((j) => {
+              const a = areaFrom(j);
+              return a ? [{ value: j.id, label: `${j.mark}: ${fmt(a.trib, 2)} ft tributary` }] : [];
+            }),
+          ]}
+          onChange={(id) => {
+            const a = areaFrom(p.members.find((j) => j.id === id));
+            if (a) upd({ area: [...m.area, a] });
+          }}
+        />
         <AddButton
           onClick={() =>
             upd({

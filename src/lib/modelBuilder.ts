@@ -16,7 +16,7 @@
 import { designProject } from "@/engine/project/design";
 import type { FootingSpec, MemberSpec, PostSpec, Project, WallSpec } from "@/engine/project/schema";
 import { newMemberSpec } from "@/engine/project/templates";
-import { applyLinks, findLoadPath, PLAN_TOL, type LoadPathIssue, type P2 } from "./loadPath";
+import { autoLink, findLoadPath, PLAN_TOL, type LoadPathIssue, type P2 } from "./loadPath";
 import { buildModel3D } from "./model3d";
 
 export const BUILDER_TAG = "Model builder:";
@@ -250,7 +250,7 @@ export function buildModel(p0: Project, maxPasses = 6): BuildResult {
     const fresh = lp.proposals.filter((q) => q.status === "new");
     if (fresh.length) {
       links += fresh.length;
-      p = applyLinks(p, lp.proposals);
+      p = autoLink(p).project;
     }
     const pk = addPacks(p);
     p = pk.project;

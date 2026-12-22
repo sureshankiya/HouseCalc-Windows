@@ -6,7 +6,7 @@ import { analysisOf } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
 import { INK, T, TS } from "../report/drafting";
 import { Expr } from "../report/math";
-import { Flag, Sheet, SheetTitle, Status, UtilBar } from "../report/primitives";
+import { Flag, Sheet, SheetTitle, Status } from "../report/primitives";
 import { fmtCapacity, fmtDemand } from "./blocks";
 import { f3, footers, titleFields, type SheetMeta } from "./common";
 import { spansText } from "./PackageSheets";
@@ -112,9 +112,7 @@ function Card({ r }: { r: AnyResult }) {
                 </td>
                 <td className={cell}>{fmtDemand(c)}</td>
                 <td className={cell}>{fmtCapacity(c)}</td>
-                <td className={cell}>
-                  <UtilBar ratio={c.ratio} text={Number.isFinite(c.ratio) ? f3(c.ratio) : "—"} />
-                </td>
+                <td className={cell}>{Number.isFinite(c.ratio) ? f3(c.ratio) : "—"}</td>
               </tr>
             ))}
           </tbody>

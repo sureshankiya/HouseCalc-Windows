@@ -17,13 +17,15 @@
  */
 
 import { LOAD_TYPES, type LoadVector } from "@/engine/core/loads";
-import type { ProjectDesign } from "@/engine/project/design";
+import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { LinkedLoad, MemberSpec, Project } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
 import { analysisOf, buildMember, placedMembers, type Vec } from "./model3d";
 
 export const PLAN_TOL = 0.75;
 export const MAX_GAP = 1.5;
+/** stacked posts: floor depth between a post base and the post below (joists over a beam, squash blocks between), ft */
+const MAX_STACK = 3;
 const FLUSH_TOL = 0.1;
 
 export type P2 = [number, number];
@@ -125,6 +127,7 @@ const STANDING = new Set<MemberSpec["kind"]>(["post", "steelColumn", "wall", "sh
 const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
 const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
 
+const isPost = (m: MemberSpec) => m.kind === "post" || m.kind === "steelColumn";
 const isPad = (m: MemberSpec) => m.kind === "footing" && m.type === "pad";
 const isLineReceiver = (m: MemberSpec) => RECV_LINE.has(m.kind) || (m.kind === "footing" && m.type !== "pad");
 const isPointReceiver = (m: MemberSpec) => RECV_POINT.has(m.kind) || isPad(m);
@@ -368,7 +371,9 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   // a support truly below (a post under a beam corner) wins over flush framing at the same point; then the highest
   const rank = (r: Inst, b: Bearing) => (r.top <= b.z + FLUSH_TOL ? 1000 : 0) + r.top;
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
-    recv.m.id !== src.m.id && recv.top <= b.zMax + 1e-9 && recv.top >= b.z - MAX_GAP;
+    recv.m.id !== src.m.id &&
+    recv.top <= b.zMax + 1e-9 &&
+    recv.top >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP);
 
   // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
@@ -562,6 +567,31 @@ export function applyLinks(p: Project, proposals: LinkProposal[]): Project {
       add.has(m.id) ? ({ ...m, links: [...m.links, ...add.get(m.id)!] } as MemberSpec) : m,
     ),
   };
+}
+
+/**
+ * Links every support the geometry finds. A typical member takes the links of its most heavily loaded
+ * location, which is known only once the loads above have come down: the links are found again from
+ * the linked design until they stop changing.
+ */
+export function autoLink(p: Project): { project: Project; added: number } {
+  const key = (q: LinkProposal[]) =>
+    q
+      .map((x) => `${x.receiverId}|${x.sourceId}|${x.support}|${x.link.x ?? ""}|${x.link.x1 ?? ""}|${x.link.x2 ?? ""}`)
+      .sort()
+      .join();
+  let last = "";
+  let project = p;
+  let added = 0;
+  // shortcut: 12 passes (a load moves down about one tier per pass), raise it for frames over 12 stories
+  for (let i = 0; i < 12; i++) {
+    const fresh = findLoadPath(p, designProject(project)).proposals.filter((x) => x.status === "new");
+    if (key(fresh) === last) break;
+    last = key(fresh);
+    project = applyLinks(p, fresh);
+    added = fresh.length;
+  }
+  return { project, added };
 }
 
 export interface TakedownRow {

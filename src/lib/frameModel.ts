@@ -751,6 +751,135 @@ function envelope(byType: LoadVector[], combos: Combination[]) {
   return { max, min, cMax, cMin };
 }
 
+/** the frame's results for one load case, one combination, or the envelope of the ASD combinations */
+export interface FrameView {
+  elements: Map<string, ElementResult>;
+  /** axial force along posts and wall piers, lb, compression + */
+  axial: { memberId: string; mark: string; role: "post" | "pier"; a: Vec; b: Vec; N: [number, number] }[];
+  /** at the supports (footings and the supports the frame added), lb, up + */
+  reactions: { mark: string; at: Vec; value: number; combo: string }[];
+}
+
+/** choices for frameView: "env", the load cases present, then the combinations by label */
+export const frameChoices = (r: FrameResult): { cases: string[]; combos: string[] } => ({
+  cases: r.model.cases.map((c) => c.id),
+  combos: [...new Set(r.combos.map((c) => c.label))],
+});
+
+export function frameView(r: FrameResult, design: ProjectDesign, choice: string): FrameView {
+  const { model, sol, forces } = r;
+  const ix = new Map(model.cases.map((c, i) => [c.id as LoadType, i]));
+  const combos: Combination[] =
+    choice === "env"
+      ? r.combos
+      : ix.has(choice as LoadType)
+        ? [{ ...r.combos[0], label: choice, factors: { [choice]: 1 } }]
+        : r.combos.filter((c) => c.label === choice);
+  const at = (k: number, j: number, f: (e: ElementForces, j: number) => number) =>
+    vecOf((t) => (ix.has(t) ? f(forces[k][ix.get(t)!], j) : 0));
+  const worst = (e: { max: number; min: number; cMax: string; cMin: string }): [number, string] =>
+    Math.abs(e.max) >= Math.abs(e.min) ? [e.max, e.cMax] : [e.min, e.cMin];
+
+  const elements = new Map<string, ElementResult>();
+  const axial: FrameView["axial"] = [];
+  for (const o of model.objs) {
+    const els = o.els.filter((e) => e >= 0);
+    if (o.role === "beam" && els.length)
+      elements.set(
+        o.key,
+        beamResult(
+          o,
+          model,
+          forces,
+          at,
+          combos,
+          design,
+          choice === "env"
+            ? "3D frame: ASD envelope (absolute deflection, support movement included)"
+            : `3D frame: ${choice} (absolute deflection)`,
+        ),
+      );
+    for (const k of o.role === "post" ? els : o.role === "wall" ? o.piers.values() : []) {
+      if (k < 0) continue;
+      const e = model.els[k];
+      const n = forces[k][0].x.length - 1;
+      const pt = (i: number): Vec => [model.nodes[i].x, model.nodes[i].y, model.nodes[i].z];
+      const N = (j: number) => worst(envelope([at(k, j, (f, jj) => -f.N[jj])], combos))[0];
+      axial.push({
+        memberId: o.inst.m.id,
+        mark: o.inst.m.mark,
+        role: o.role === "post" ? "post" : "pier",
+        a: pt(e.i),
+        b: pt(e.j),
+        N: [N(0), N(n)],
+      });
+    }
+  }
+  const seen = new Set<number>();
+  const reactions = model.supports.flatMap((s) => {
+    if (seen.has(s.node)) return [];
+    seen.add(s.node);
+    const n = model.nodes[s.node];
+    const [value, combo] = worst(
+      envelope([vecOf((t) => (ix.has(t) ? sol.cases[ix.get(t)!].R[s.node][2] : 0))], combos),
+    );
+    return [{ mark: s.mark, at: [n.x, n.y, n.z] as Vec, value, combo }];
+  });
+  return { elements, axial, reactions };
+}
+
+type AtType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) => LoadVector;
+
+/** diagrams of one frame beam, station by station, as the 3D view draws them */
+function beamResult(
+  o: Obj,
+  model: FrameModel,
+  forces: ElementForces[][],
+  atType: AtType,
+  combos: Combination[],
+  design: ProjectDesign,
+  basis: string,
+): ElementResult {
+  const { x, M, V, D } = beamStations(o, model, forces, atType);
+  const env = (vs: LoadVector[]) => vs.map((v) => envelope([v], combos));
+  const Me = env(M);
+  const Ve = env(V);
+  const De = env(D);
+  return {
+    a: o.a as Vec,
+    b: add3(o.a, mul3(o.u, o.L)) as Vec,
+    total: o.L,
+    supports: reactionsOf(design, o.inst.m.id).map((r) => Math.min(o.L, Math.max(0, r.x))),
+    x,
+    Mmax: Me.map((e) => e.max),
+    Mmin: Me.map((e) => e.min),
+    shearX: x,
+    Vmax: Ve.map((e) => e.max),
+    Vmin: Ve.map((e) => e.min),
+    defl: De.map((e) => (Math.abs(e.max) > Math.abs(e.min) ? e.max : e.min)),
+    basis,
+    loads: {},
+    typical: false,
+  };
+}
+
+function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atType: AtType) {
+  const x: number[] = [];
+  const M: LoadVector[] = [];
+  const V: LoadVector[] = [];
+  const D: LoadVector[] = [];
+  for (const k of o.els.filter((e) => e >= 0)) {
+    const s0 = model.info[k].s;
+    forces[k][0].x.forEach((xx, j) => {
+      x.push(s0 + xx);
+      M.push(atType(k, j, (f, jj) => f.Mz[jj]));
+      V.push(atType(k, j, (f, jj) => f.Vy[jj]));
+      D.push(atType(k, j, (f, jj) => -f.dy[jj]));
+    });
+  }
+  return { x, M, V, D };
+}
+
 export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const t0 = performance.now();
   const model = buildFrame(p, design);
@@ -782,43 +911,19 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     const m = o.inst.m;
     if (!o.els.some((e) => e >= 0)) continue;
     if (o.role === "beam") {
-      const x: number[] = [];
-      const M: LoadVector[] = [];
-      const V: LoadVector[] = [];
-      const D: LoadVector[] = [];
-      for (const k of o.els.filter((e) => e >= 0)) {
-        const ef = forces[k][0];
-        const s0 = model.info[k].s;
-        ef.x.forEach((xx, j) => {
-          x.push(s0 + xx);
-          M.push(atType(k, j, (f, jj) => f.Mz[jj]));
-          V.push(atType(k, j, (f, jj) => f.Vy[jj]));
-          D.push(atType(k, j, (f, jj) => -f.dy[jj]));
-        });
-      }
-      const env = (vs: LoadVector[]) => vs.map((v) => envelope([v], combos));
-      const Me = env(M);
-      const Ve = env(V);
-      const De = env(D);
-      const a = o.a;
-      const b = add3(o.a, mul3(o.u, o.L));
-      const loads: ElementResult["loads"] = {};
-      elements.set(o.key, {
-        a: a as Vec,
-        b: b as Vec,
-        total: o.L,
-        supports: reactionsOf(design, m.id).map((r) => Math.min(o.L, Math.max(0, r.x))),
-        x,
-        Mmax: Me.map((e) => e.max),
-        Mmin: Me.map((e) => e.min),
-        shearX: x,
-        Vmax: Ve.map((e) => e.max),
-        Vmin: Ve.map((e) => e.min),
-        defl: De.map((e) => (Math.abs(e.max) > Math.abs(e.min) ? e.max : e.min)),
-        basis: "3D frame: ASD envelope (absolute deflection, support movement included)",
-        loads,
-        typical: false,
-      });
+      const { M, V } = beamStations(o, model, forces, atType);
+      elements.set(
+        o.key,
+        beamResult(
+          o,
+          model,
+          forces,
+          atType,
+          combos,
+          design,
+          "3D frame: ASD envelope (absolute deflection, support movement included)",
+        ),
+      );
       // member design, same combinations, no patterning
       const an = analysisOf(design.outcomes.get(m.id)?.result)?.analysis;
       if (an) {

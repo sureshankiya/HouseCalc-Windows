@@ -38,6 +38,7 @@ import {
   Wrench,
   X,
   type LucideIcon,
+  Ruler,
 } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -55,6 +56,7 @@ import {
   ProjectInfoPanel,
   ValidationPanel,
 } from "@/components/editors/ProjectPanels";
+import { MemberAssist, SizingPanel } from "@/components/editors/MemberAssist";
 import { DetailsPanel } from "@/components/editors/DetailsPanel";
 import { WizardPanel } from "@/components/editors/WizardPanel";
 import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
@@ -104,12 +106,14 @@ type Panel =
   | "office"
   | "wizard"
   | "details"
+  | "sizing"
   | "import";
 
 const PANEL_NAME: Record<Panel, string> = {
   members: "Members",
   project: "Project information",
   criteria: "Design criteria",
+  sizing: "Size members",
   loads: "Dead-load assemblies",
   levels: "Structures and levels",
   lateral: "Lateral system",
@@ -700,6 +704,7 @@ function Index() {
                   onClick={() => setMode("model")}
                 />
               </RibbonGroup>
+              <RibbonGroup name="Design">{panelCommand("sizing", Ruler, "Size failing")}</RibbonGroup>
               <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
                 Members are re-analysed on every change. Moment, shear, deflection and utilisation contours, and the 3D
                 frame solver, are in the Results mode of the 3D view.
@@ -922,6 +927,8 @@ function Index() {
                 <LateralPanel p={project} set={set} />
               ) : panel === "hardware" ? (
                 <HardwarePanel p={project} set={set} />
+              ) : panel === "sizing" ? (
+                <SizingPanel p={project} set={set} onSelect={selectMember} />
               ) : panel === "details" ? (
                 <DetailsPanel p={deferred} set={set} design={design} />
               ) : (
@@ -1087,6 +1094,7 @@ function Index() {
               <>
                 {outcome ? <MemberHeader o={outcome} onSheet={() => setMode("sheet")} /> : null}
                 <div className="dock-body min-h-0 flex-1 overflow-y-auto">
+                  <MemberAssist p={project} m={active} set={set} />
                   <MemberEditor p={project} m={active} onChange={updateMember} />
                 </div>
               </>

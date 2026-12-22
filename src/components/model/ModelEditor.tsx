@@ -9,10 +9,9 @@ import { useMemo, useState } from "react";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import { applyLinks, findLoadPath } from "@/lib/loadPath";
+import { autoLink, findLoadPath } from "@/lib/loadPath";
 import {
   addLevel,
-  deleteLocation,
   DRAW_LABEL,
   gridsFromSpacings,
   lengthChecks,
@@ -23,11 +22,21 @@ import {
   removeMember,
   setLengthFromModel,
   setLevelElevation,
+  setLocation,
   spacingsOf,
   type DrawKind,
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
+import {
+  deleteGroup,
+  generateFrame,
+  matchMembers,
+  replicateStory,
+  selectBy,
+  type FrameGrid,
+  type SelectRule,
+} from "@/lib/modelGroup";
 
 export type Tool = "select" | "draw" | "move" | "copy" | "array" | "mirror";
 export interface EditState {
@@ -45,7 +54,47 @@ export interface EditState {
   /** array: number of copies */
   count: number;
   sel?: LocRef;
+  /** the rest of a multiple selection */
+  more: LocRef[];
 }
+
+/** every selected location, the main one first */
+export const selection = (ed: Pick<EditState, "sel" | "more">): LocRef[] => (ed.sel ? [ed.sel, ...ed.more] : []);
+
+/** a length typed as 12.5, 12'-6" or 25 / 2: taken on Enter or on leaving the field */
+function Len({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  const [text, setText] = useState<string>();
+  const v = text === undefined ? value : parseLength(text);
+  const commit = () => {
+    if (text !== undefined && Number.isFinite(v) && v !== value) onChange(v);
+    setText(undefined);
+  };
+  return (
+    <label className="flex items-center gap-1 text-xs" title={`${label}: 12.5, 12'-6" or 25 / 2`}>
+      {label}
+      <input
+        className={`w-16 rounded-md border bg-card px-1.5 py-0.5 text-xs ${Number.isFinite(v) ? "border-border" : "border-red-600"}`}
+        value={text ?? String(Math.round(value * 1000) / 1000)}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          // leaving the field commits, and Ctrl+Z then undoes the edit
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setText(undefined);
+        }}
+      />
+    </label>
+  );
+}
+
+const RULES: [SelectRule, string, boolean][] = [
+  ["all", "Everything on plan", false],
+  ["failing", "Failing members", false],
+  ["mark", "Same mark", true],
+  ["section", "Same kind and size", true],
+  ["kind", "Same kind", true],
+  ["level", "Same level", true],
+];
 
 const TOOL_NAME: Record<Tool, string> = {
   select: "Select",
@@ -104,6 +153,30 @@ export function ModelEditor({
   const lp = useMemo(() => findLoadPath(project, design), [project, design]);
   const fresh = lp.proposals.filter((q) => q.status === "new");
   const sel = ed.sel && locations(project).find((l) => l.id === ed.sel!.id && l.k === ed.sel!.k);
+  const refs = selection(ed);
+  const ids = [...new Set(refs.map((r) => r.id))];
+  const [note, setNote] = useState("");
+  const match = (what: "section" | "loads") => {
+    const { n } = matchMembers(project, ed.sel!.id, ids, what);
+    onProject((p) => matchMembers(p, ed.sel!.id, ids, what).project);
+    setNote(`${what === "section" ? "Section" : "Loads"} of ${sel?.m.mark} given to ${n} member${n === 1 ? "" : "s"}.`);
+  };
+  const [story, setStory] = useState<{ from: string; to: string[]; mode: "typical" | "new"; msg: string }>({
+    from: "",
+    to: [],
+    mode: "new",
+    msg: "",
+  });
+  const [gen, setGen] = useState({
+    xs: "3@14",
+    ys: "2@12",
+    heights: "2@10",
+    column: "post" as FrameGrid["column"],
+    beam: "beam" as FrameGrid["beam"],
+    joists: true,
+    pads: true,
+    err: "",
+  });
   const nLoc = sel ? 1 + (sel.m.plan?.also?.length ?? 0) : 0;
 
   const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-40";
@@ -112,7 +185,6 @@ export function ModelEditor({
   const sel_ = "rounded-md border border-border bg-card px-2 py-1 text-xs";
   const seg = (on: boolean) =>
     `px-2.5 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
-  const xy = (a: P2) => `${fmt(a[0], 2)}, ${fmt(a[1], 2)}`;
 
   const applyGrids = () => {
     try {
@@ -129,12 +201,34 @@ export function ModelEditor({
     }
   };
 
+  const pickBy = (
+    <select
+      className={sel_}
+      value=""
+      aria-label="Select members by"
+      onChange={(e) => {
+        const found = selectBy(project, design, e.target.value as SelectRule, ed.sel);
+        const first = found.find((r) => r.id === ed.sel?.id && r.k === ed.sel.k) ?? found[0];
+        setNote("");
+        setEd({ tool: "select", sel: first, more: found.filter((r) => r !== first) });
+        if (first) onSelect(first.id);
+      }}
+    >
+      <option value="">Select by…</option>
+      {RULES.filter(([, , needs]) => !needs || sel).map(([k, name]) => (
+        <option key={k} value={k}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+
   const tools = (
     <div className="space-y-2 rounded-md border border-border bg-card p-2">
       {/* fixed lines whatever the tool: a row that wraps would move the 3D view under the pointer */}
       <div className="flex items-center gap-2 whitespace-nowrap">
         <span className="text-xs font-semibold">Edit model</span>
-        <div className="inline-flex overflow-hidden rounded-md border border-border">
+        <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
           {(["select", "draw", "move", "copy", "array", "mirror"] as Tool[]).map((t) => (
             <button
               key={t}
@@ -194,19 +288,9 @@ export function ModelEditor({
         </label>
         {ed.tool === "draw" ? (
           <>
-            <label
-              className={chk}
-              title="Beams, framing areas and footings: top (trusses: bearing) above the level datum; negative below. Walls and posts stand on the datum."
-            >
-              Top offset (ft)
-              <input
-                className={inp}
-                type="number"
-                step={0.0625}
-                value={ed.offset}
-                onChange={(e) => setEd({ offset: Number(e.target.value) || 0 })}
-              />
-            </label>
+            <span title="Beams, framing areas and footings: top (trusses: bearing) above the level datum; negative below. Walls and posts stand on the datum.">
+              <Len label="Top offset (ft)" value={ed.offset} onChange={(v) => setEd({ offset: v })} />
+            </span>
             <label className={chk}>
               Span
               <select
@@ -235,16 +319,7 @@ export function ModelEditor({
           </label>
         ) : null}
         {ed.tool === "move" || ed.tool === "copy" || ed.tool === "array" ? (
-          <label className={chk} title="Moves / copies up or down as well">
-            ΔZ (ft)
-            <input
-              className={inp}
-              type="number"
-              step={0.25}
-              value={ed.dz}
-              onChange={(e) => setEd({ dz: Number(e.target.value) || 0 })}
-            />
-          </label>
+          <Len label="ΔZ (ft)" value={ed.dz} onChange={(v) => setEd({ dz: v })} />
         ) : null}
         {ed.tool === "copy" || ed.tool === "array" || ed.tool === "mirror" ? (
           <select
@@ -282,13 +357,69 @@ export function ModelEditor({
         ) : null}
       </div>
 
-      {sel ? (
+      {sel && refs.length > 1 ? (
+        <div className="flex h-7 items-center gap-2 overflow-x-auto whitespace-nowrap text-xs">
+          <b>{refs.length} selected</b>
+          <span className="text-muted-foreground">
+            ({ids.length} mark{ids.length === 1 ? "" : "s"}, {sel.m.mark} first)
+          </span>
+          {pickBy}
+          {(["section", "loads"] as const).map((w) => (
+            <button
+              key={w}
+              type="button"
+              className={btn}
+              disabled={
+                !ids.some((id) => id !== sel.id && project.members.find((m) => m.id === id)?.kind === sel.m.kind)
+              }
+              title={`Give the ${w} of ${sel.m.mark} to the selected members of the same kind`}
+              onClick={() => match(w)}
+            >
+              Match {w} to {sel.m.mark}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={btn}
+            title="Take the selected locations off the model (Delete key). Designs and sheets stay."
+            onClick={() => {
+              onProject((p) => deleteGroup(p, refs));
+              setEd({ sel: undefined, more: [] });
+            }}
+          >
+            Remove from model
+          </button>
+          <span role="status">{note}</span>
+        </div>
+      ) : sel ? (
         <div className="flex h-7 items-center gap-2 overflow-x-auto whitespace-nowrap text-xs">
           <b>{sel.m.mark}</b>
-          <span className="text-muted-foreground">
-            {nLoc > 1 ? `location ${sel.k + 1} of ${nLoc} · ` : ""}
-            {dist0(sel.a, sel.b) > 0 ? `(${xy(sel.a)}) → (${xy(sel.b)})` : `(${xy(sel.a)})`} · EL {fmtFtIn(sel.z)}
-          </span>
+          {nLoc > 1 ? (
+            <span className="text-muted-foreground">
+              location {sel.k + 1} of {nLoc}
+            </span>
+          ) : null}
+          {(
+            [
+              ["X1", sel.a[0], (v) => [[v, sel.a[1]], sel.b, sel.z]],
+              ["Y1", sel.a[1], (v) => [[sel.a[0], v], sel.b, sel.z]],
+              ...(sel.m.plan?.x2 !== undefined
+                ? ([
+                    ["X2", sel.b[0], (v) => [sel.a, [v, sel.b[1]], sel.z]],
+                    ["Y2", sel.b[1], (v) => [sel.a, [sel.b[0], v], sel.z]],
+                  ] as [string, number, (v: number) => [P2, P2, number]][])
+                : []),
+              ["EL", sel.z, (v) => [sel.a, sel.b, v]],
+            ] as [string, number, (v: number) => [P2, P2, number]][]
+          ).map(([name, v, to]) => (
+            <Len
+              key={`${sel.id}#${sel.k}${name}`}
+              label={name}
+              value={v}
+              onChange={(x) => onProject((p) => setLocation(p, ed.sel!, ...to(x)))}
+            />
+          ))}
+          {pickBy}
           <button type="button" className={btn} onClick={() => onSelect(sel.id)}>
             Open in editor
           </button>
@@ -301,8 +432,8 @@ export function ModelEditor({
                 : "Take the member off the model (its design and sheet stay)"
             }
             onClick={() => {
-              onProject((p) => deleteLocation(p, ed.sel!, "unplace"));
-              setEd({ sel: undefined });
+              onProject((p) => deleteGroup(p, refs));
+              setEd({ sel: undefined, more: [] });
             }}
           >
             {nLoc > 1 ? "Delete location" : "Remove from model"}
@@ -313,15 +444,15 @@ export function ModelEditor({
             onClick={() => {
               if (!window.confirm(`Delete member ${sel.m.mark} (every location, its design and its links)?`)) return;
               onProject((p) => removeMember(p, sel.id));
-              setEd({ sel: undefined });
+              setEd({ sel: undefined, more: [] });
             }}
           >
             Delete member
           </button>
         </div>
       ) : (
-        <div className="flex h-7 items-center text-xs text-muted-foreground">
-          No member selected — Select, then click a member in the 3D view.
+        <div className="flex h-7 items-center gap-2 text-xs text-muted-foreground">
+          No member selected. Click one in the 3D view, or {pickBy}
         </div>
       )}
     </div>
@@ -426,6 +557,144 @@ export function ModelEditor({
           </div>
         </details>
 
+        <details className="text-xs" open={gridsOpen && !project.members.length}>
+          <summary className="cursor-pointer font-semibold">Frame generator — columns, beams, joists, footings</summary>
+          <form
+            className="mt-2 flex flex-wrap items-end gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              try {
+                const g: FrameGrid = {
+                  ...gen,
+                  xs: parseSpacings(gen.xs),
+                  ys: parseSpacings(gen.ys),
+                  heights: parseSpacings(gen.heights),
+                };
+                const made = generateFrame(project, g);
+                onProject(() => made);
+                setGen({ ...gen, err: "" });
+              } catch (x) {
+                setGen({ ...gen, err: x instanceof Error ? x.message : String(x) });
+              }
+            }}
+          >
+            {(
+              [
+                ["xs", "X bays (ft)"],
+                ["ys", "Y bays (ft)"],
+                ["heights", "Story heights, bottom up (ft)"],
+              ] as const
+            ).map(([k, name]) => (
+              <label key={k} className="flex flex-col gap-0.5">
+                {name}
+                <input
+                  className={`${inp} w-36`}
+                  value={gen[k]}
+                  onChange={(e) => setGen({ ...gen, [k]: e.target.value })}
+                />
+              </label>
+            ))}
+            <select
+              className={sel_}
+              aria-label="Column type"
+              value={gen.column}
+              onChange={(e) => setGen({ ...gen, column: e.target.value as FrameGrid["column"] })}
+            >
+              <option value="post">Wood posts</option>
+              <option value="steelColumn">Steel columns</option>
+            </select>
+            <select
+              className={sel_}
+              aria-label="Beam type"
+              value={gen.beam}
+              onChange={(e) => setGen({ ...gen, beam: e.target.value as FrameGrid["beam"] })}
+            >
+              <option value="beam">Wood beams</option>
+              <option value="steelBeam">Steel beams</option>
+            </select>
+            {(["joists", "pads"] as const).map((k) => (
+              <label key={k} className={chk}>
+                <input type="checkbox" checked={gen[k]} onChange={(e) => setGen({ ...gen, [k]: e.target.checked })} />
+                {{ joists: "Joists in every bay", pads: "Pad footings" }[k]}
+              </label>
+            ))}
+            <button type="submit" className={btn}>
+              Generate frame
+            </button>
+            <span className="basis-full text-muted-foreground">
+              Sizes and loads start from the templates, with floor loads on every level and the roof: set the roof
+              loads, then use Analysis → Size failing.
+            </span>
+            {gen.err ? <span className="text-red-700">{gen.err}</span> : null}
+          </form>
+        </details>
+
+        {rows.length > 1 ? (
+          <details className="text-xs">
+            <summary className="cursor-pointer font-semibold">Copy a story to other levels</summary>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <select
+                className={sel_}
+                aria-label="Story to copy"
+                value={story.from}
+                onChange={(e) => setStory({ ...story, from: e.target.value, to: [], msg: "" })}
+              >
+                <option value="">Copy from…</option>
+                {rows.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+              {story.from
+                ? rows
+                    .filter((r) => r.id !== story.from)
+                    .map((r) => (
+                      <label key={r.id} className={chk}>
+                        <input
+                          type="checkbox"
+                          checked={story.to.includes(r.id)}
+                          onChange={(e) =>
+                            setStory({
+                              ...story,
+                              to: e.target.checked ? [...story.to, r.id] : story.to.filter((x) => x !== r.id),
+                            })
+                          }
+                        />
+                        {r.name}
+                      </label>
+                    ))
+                : null}
+              <select
+                className={sel_}
+                aria-label="Marks of the copies"
+                value={story.mode}
+                onChange={(e) => setStory({ ...story, mode: e.target.value as "typical" | "new" })}
+              >
+                <option value="new">New marks (own design)</option>
+                <option value="typical">Same marks (typical)</option>
+              </select>
+              <button
+                type="button"
+                className={btn}
+                disabled={!story.to.length}
+                onClick={() => {
+                  const r = replicateStory(project, story.from, story.to, story.mode, datums);
+                  onProject((p) => replicateStory(p, story.from, story.to, story.mode, datums).project);
+                  setStory({
+                    ...story,
+                    to: [],
+                    msg: `${r.added} copied.${r.skipped.length ? ` Shear walls not copied (assign them to a wall line): ${r.skipped.join(", ")}.` : ""} Add the load-path links below.`,
+                  });
+                }}
+              >
+                Copy story
+              </button>
+              <span role="status">{story.msg}</span>
+            </div>
+          </details>
+        ) : null}
+
         <details className="text-xs">
           <summary className="cursor-pointer font-semibold">
             Model ↔ design:{" "}
@@ -487,7 +756,7 @@ export function ModelEditor({
               type="button"
               className={btn}
               disabled={!fresh.length}
-              onClick={() => onProject((p) => applyLinks(p, findLoadPath(p, design).proposals))}
+              onClick={() => onProject((p) => autoLink(p).project)}
             >
               Add {fresh.length} load-path link{fresh.length === 1 ? "" : "s"}
             </button>
@@ -500,5 +769,3 @@ export function ModelEditor({
     );
   return tools;
 }
-
-const dist0 = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
