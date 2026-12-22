@@ -6,6 +6,7 @@
  * headers, joists, I-joists.
  */
 
+import { inputChecks } from "@/lib/inputChecks";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
@@ -17,7 +18,10 @@ export type SheetKind =
   | "loads"
   | "lateral"
   | "member"
+  | "member-summary"
   | "loadpath"
+  | "frame"
+  | "building"
   | "schedules"
   | "general-notes"
   | "assumptions";
@@ -30,6 +34,8 @@ export interface SheetEntry {
   /** contents line */
   title: string;
   memberId?: string;
+  /** summary report: the members on a results sheet */
+  memberIds?: string[];
   group?: string;
   sheetNo: number;
   /** printed sheet number: the sequence, or a hand-calc sheet's own label (e.g. "11A") */
@@ -63,6 +69,8 @@ const KIND_ORDER: Record<string, number> = {
   masonryWall: 9.8,
   holdownFooting: 10.5,
   tieIn: 10.8,
+  woodConnection: 9.2,
+  steelConnection: 7.6,
   woodTruss: 1,
   steelTruss: 1.2,
   retainingWall: 10.9,
@@ -105,7 +113,39 @@ export function levelGroups(p: Project): Array<{ key: string; title: string; mem
   return groups;
 }
 
-export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
+export type ReportFormat = NonNullable<NonNullable<Project["info"]["report"]>["format"]>;
+
+/** summary report: cover, contents and member summary, criteria, result cards by level, schedules */
+function summaryPackage(p: Project): SheetEntry[] {
+  const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
+    { key: "cover", kind: "cover", section: "Cover", title: "Cover — project, code cycle, Engineer of Record" },
+    {
+      key: "summary",
+      kind: "summary",
+      section: "Contents & summary",
+      title: "Table of contents, member summary and package checks",
+    },
+    { key: "criteria", kind: "criteria", section: "Design criteria", title: "Design criteria" },
+    ...levelGroups(p).map((g) => ({
+      key: `results-${g.key}`,
+      kind: "member-summary" as const,
+      section: `Member results — ${g.title}`,
+      title: `Member results — ${g.title} (${g.members.length})`,
+      memberIds: g.members.map((m) => m.id),
+      group: g.title,
+    })),
+    {
+      key: "schedules",
+      kind: "schedules",
+      section: "Schedules",
+      title: "Framing, beam, wall, post, shear wall, hold-down, connector and foundation schedules",
+    },
+  ];
+  return out.map((s, i) => ({ ...s, sheetNo: i + 1, label: String(i + 1) }));
+}
+
+export function buildPackage(p: Project, design: ProjectDesign, format: ReportFormat = "full"): SheetEntry[] {
+  if (format === "summary") return summaryPackage(p);
   const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
     { key: "cover", kind: "cover", section: "Cover", title: "Cover — project, code cycle, Engineer of Record" },
     {
@@ -123,6 +163,13 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       kind: "lateral",
       section: "Lateral analysis",
       title: "Seismic (ELF) and wind (MWFRS) story forces, wall-line distribution",
+    });
+  if (p.lateral?.enabled && p.buildingReport)
+    out.push({
+      key: "building",
+      kind: "building",
+      section: "Building lateral analysis",
+      title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
     });
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
@@ -147,6 +194,16 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Load path",
       title: "Load-path summary — reactions carried from roof to foundation",
     },
+    ...(p.frameReport && frameAvailable(p)
+      ? [
+          {
+            key: "frame",
+            kind: "frame" as const,
+            section: "3D frame analysis",
+            title: "3D frame analysis — whole structure, member design vs frame, final results",
+          },
+        ]
+      : []),
     {
       key: "schedules",
       kind: "schedules",
@@ -197,7 +254,7 @@ export function refResolver(p: Project, entries: SheetEntry[], pages?: Record<st
       (e) =>
         e.key.toLowerCase() === key ||
         e.label.toLowerCase() === key ||
-        (e.memberId && p.members.find((m) => m.id === e.memberId)?.mark.toLowerCase() === key),
+        p.members.some((m) => m.mark.toLowerCase() === key && (e.memberId === m.id || e.memberIds?.includes(m.id))),
     );
   };
   return (s: string) =>
@@ -243,6 +300,8 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "rafter" && o.result!.input.ridge === "board" && i === 1) return;
       // ledgers deliver their load into the wall they are anchored to (outside the member model)
       if (o.result!.kind === "ledger") return;
+      // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
+      if (o.result!.kind === "shearWall") return;
       if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`)) uncarried.push(`${o.result!.mark} ${r.name}`);
       if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`)) untied.push(`${o.result!.mark} ${r.name}`);
     });
@@ -321,7 +380,7 @@ const r3 = (x: number) => String(Math.round(x * 1000) / 1000);
 
 /**
  * Everything to resolve before the package is issued: failing package checks, member
- * errors and failing checks, REQUIRED INPUT / VERIFY notes and VERIFY assumptions.
+ * errors, doubtful input and failing checks, REQUIRED INPUT / VERIFY notes and VERIFY assumptions.
  * Listed in the app's Validation panel; never printed in the final package.
  */
 export function validationItems(p: Project, design: ProjectDesign): ValidationItem[] {
@@ -344,6 +403,7 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
     const o = design.outcomes.get(m.id);
     const at = (text: string) => out.push({ where: m.mark, memberId: m.id, text });
     if (!o) continue;
+    for (const c of inputChecks(p, m)) at(`CHECK INPUT — ${c}`);
     if (o.error) {
       at(`Error: ${o.error}`);
       continue;
@@ -358,3 +418,7 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
   }
   return out;
 }
+
+/** the 3D frame analysis needs at least two beams / posts placed on plan */
+export const frameAvailable = (p: Project) =>
+  p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2;

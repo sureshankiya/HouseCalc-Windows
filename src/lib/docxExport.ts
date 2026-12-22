@@ -5,7 +5,7 @@
  * sheet body is a borderless two-column table (description | expression) with the data
  * tables nested in it. Column widths, borders, padding, fonts and emphasis are taken from
  * the browser layout; diagrams are embedded as images. The result is an editable Word
- * document in Arial, ready to add to a calculation package.
+ * document in Arial (fractions and radicals as Word equations), ready to add to a calculation package.
  */
 
 import {
@@ -16,9 +16,18 @@ import {
   Header,
   HeightRule,
   ImageRun,
+  LineRuleType,
+  Math as MathBox,
+  type MathComponent,
+  MathFraction,
+  MathRadical,
+  MathRun,
+  MathSubScript,
+  MathSuperScript,
   Packer,
   PageNumber,
   Paragraph,
+  ShadingType,
   type ParagraphChild,
   Table,
   TableCell,
@@ -44,6 +53,9 @@ interface RunSpec {
   text?: string;
   br?: boolean;
   img?: { png: Uint8Array; w: number; h: number };
+  /** a stacked fraction or a radical */
+  math?: Element;
+  serif: boolean;
   bold: boolean;
   italics: boolean;
   size: number;
@@ -62,6 +74,58 @@ interface ParaProps {
   indent?: { left: number; hanging: number };
   prefix?: string;
   borderTop?: { size: number; color: string };
+  borderLeft?: { size: number; color: string };
+  shading?: Shading;
+}
+
+type Shading = { type: typeof ShadingType.CLEAR; fill: string; color: string };
+/** background colour as Word shading; white and transparent need none */
+function shadingOf(cs: CSSStyleDeclaration): Shading | undefined {
+  const c = cssColor(cs.backgroundColor);
+  if (!c || (c.r === 1 && c.g === 1 && c.b === 1)) return undefined;
+  return { type: ShadingType.CLEAR, fill: hexOf(c), color: "auto" };
+}
+
+/** a typeset fraction / radical and its content as Word equation parts */
+function mathOf(node: Node): MathComponent[] {
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ? [new MathRun(node.nodeValue)] : [];
+  if (!(node instanceof Element)) return [];
+  if (node.hasAttribute("data-frac"))
+    return [new MathFraction({ numerator: mathKids(node.children[0]), denominator: mathKids(node.children[1]) })];
+  if (node.hasAttribute("data-root")) return [new MathRadical({ children: mathKids(node.children[0]) })];
+  return mathKids(node);
+}
+
+function mathKids(el: Element): MathComponent[] {
+  const out: MathComponent[] = [];
+  let base = "";
+  const flush = () => {
+    if (base) out.push(new MathRun(base));
+    base = "";
+  };
+  for (const n of el.childNodes) {
+    if (n instanceof Element && (n.tagName === "SUB" || n.tagName === "SUP")) {
+      // the script belongs to the one character in front of it
+      const ch = base.slice(-1);
+      base = base.slice(0, -1);
+      flush();
+      const children = [new MathRun(ch)];
+      const text = [new MathRun(n.textContent ?? "")];
+      out.push(
+        n.tagName === "SUB"
+          ? new MathSubScript({ children, subScript: text })
+          : new MathSuperScript({ children, superScript: text }),
+      );
+    } else if (
+      n instanceof Element &&
+      (n.querySelector("[data-frac],[data-root],sub,sup") || n.matches("[data-frac],[data-root]"))
+    ) {
+      flush();
+      out.push(...mathOf(n));
+    } else base += n.textContent ?? "";
+  }
+  flush();
+  return out;
 }
 
 const isBlock = (cs: CSSStyleDeclaration) => !/^inline/.test(cs.display) && cs.display !== "contents";
@@ -84,13 +148,16 @@ function lineOf(cs: CSSStyleDeclaration) {
 function runOf(el: Element, extra: Partial<RunSpec>): RunSpec {
   const cs = getComputedStyle(el);
   const c = cssColor(cs.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+  const scripted = el.closest("sub,sup");
   return {
     bold: Number(cs.fontWeight) >= 600 || cs.fontWeight === "bold",
     italics: /italic|oblique/.test(cs.fontStyle),
-    size: Math.max(2, Math.round(parseFloat(cs.fontSize) * 0.75 * 2)),
+    // Word shrinks scripts itself: they carry the size of the text around them
+    size: Math.max(2, Math.round(parseFloat(getComputedStyle(scripted?.parentElement ?? el).fontSize) * 0.75 * 2)),
     color: hexOf(c),
     sub: !!el.closest("sub"),
     sup: !!el.closest("sup"),
+    serif: /^"?Times/.test(cs.fontFamily),
     caps: cs.textTransform === "uppercase",
     spacing: cs.letterSpacing === "normal" ? 0 : Math.round((parseFloat(cs.letterSpacing) || 0) * 0.75 * 20),
     ...extra,
@@ -98,6 +165,7 @@ function runOf(el: Element, extra: Partial<RunSpec>): RunSpec {
 }
 
 function textRun(r: RunSpec): ParagraphChild {
+  if (r.math) return new MathBox({ children: mathOf(r.math) });
   if (r.img)
     return new ImageRun({
       type: "png",
@@ -111,7 +179,7 @@ function textRun(r: RunSpec): ParagraphChild {
     italics: r.italics,
     size: r.size,
     color: r.color,
-    font: "Arial",
+    font: r.serif ? "Times New Roman" : "Arial",
     subScript: r.sub && !r.sup ? true : undefined,
     superScript: r.sup ? true : undefined,
     allCaps: r.caps || undefined,
@@ -133,16 +201,18 @@ function paragraph(runs: RunSpec[], p: ParaProps): Paragraph {
       rs[i].text = rs[i].text!.slice(1);
   const children: ParagraphChild[] = [];
   if (p.prefix) children.push(new TextRun({ text: p.prefix, font: "Arial", size: rs[0]?.size ?? 19 }));
-  for (const r of rs) if (r.text !== "" || r.br || r.img) children.push(textRun(r));
+  for (const r of rs) if (r.text !== "" || r.br || r.img || r.math) children.push(textRun(r));
   return new Paragraph({
     children,
     alignment: p.align,
-    spacing: { before: p.before, after: p.after, line: p.line },
+    spacing: { before: p.before, after: p.after, line: p.line, lineRule: LineRuleType.AUTO },
     keepNext: p.keepNext || undefined,
     indent: p.indent,
-    border: p.borderTop
-      ? { top: { style: BorderStyle.SINGLE, size: p.borderTop.size, color: p.borderTop.color, space: 1 } }
-      : undefined,
+    shading: p.shading,
+    border: {
+      ...(p.borderTop && { top: { style: BorderStyle.SINGLE, ...p.borderTop, space: 1 } }),
+      ...(p.borderLeft && { left: { style: BorderStyle.SINGLE, ...p.borderLeft, space: 4 } }),
+    },
   });
 }
 
@@ -194,7 +264,7 @@ function blocksOf(el: Element, pngs: Pngs, base?: Partial<ParaProps>): Block[] {
   let runs: RunSpec[] = [];
   let first = true;
   const flush = (force = false) => {
-    if (runs.some((r) => (r.text ?? "").trim() || r.br || r.img) || force) {
+    if (runs.some((r) => (r.text ?? "").trim() || r.br || r.img || r.math) || force) {
       out.push(paragraph(runs, first ? props : { ...props, before: 0, prefix: undefined, borderTop: undefined }));
       first = false;
     }
@@ -211,6 +281,10 @@ function blocksOf(el: Element, pngs: Pngs, base?: Partial<ParaProps>): Block[] {
     if (ccs.display === "none" || node.tagName === "STYLE") return;
     if (node.tagName === "BR") {
       runs.push(runOf(node, { br: true }));
+      return;
+    }
+    if (node.matches("[data-frac],[data-root]")) {
+      runs.push(runOf(node, { math: node }));
       return;
     }
     if (node instanceof SVGSVGElement) {
@@ -267,7 +341,12 @@ function blockOf(node: Element, cs: CSSStyleDeclaration, pngs: Pngs): Block[] {
     before: tw(parseFloat(cs.marginTop) || 0),
     after: tw(parseFloat(cs.marginBottom) || 0),
     line: lineOf(cs),
+    shading: shadingOf(cs),
   };
+  if (parseFloat(cs.borderLeftWidth) > 0 && cs.borderLeftStyle !== "none") {
+    const b = borderOf(cs.borderLeftWidth, cs.borderLeftStyle, cs.borderLeftColor);
+    base.borderLeft = { size: b.size, color: b.color };
+  }
   if (top) {
     const b = borderOf(cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor);
     base.borderTop = { size: b.size, color: b.color };
@@ -328,6 +407,7 @@ function layoutTable(box: Element, items: Element[], pngs: Pngs): Table {
           columnSpan: c1 - c0 > 1 ? c1 - c0 : undefined,
           width: { size: widths.slice(c0, c1).reduce((a, b) => a + b, 0), type: WidthType.DXA },
           borders: cellBorders(cs),
+          shading: shadingOf(cs),
           verticalAlign: cs.alignItems === "center" ? VerticalAlignTable.CENTER : VerticalAlignTable.TOP,
           margins: {
             top: tw(parseFloat(cs.paddingTop) || 0),
@@ -384,6 +464,7 @@ function tableOf(table: HTMLTableElement, pngs: Pngs, skipHead = false): Table {
         rowSpan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
         width: { size: widths.slice(c0, c1).reduce((a, b) => a + b, 0), type: WidthType.DXA },
         borders: cellBorders(cs),
+        shading: shadingOf(cs),
         margins: {
           top: tw(parseFloat(cs.paddingTop) || 0),
           bottom: tw(parseFloat(cs.paddingBottom) || 0),

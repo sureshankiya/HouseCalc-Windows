@@ -163,7 +163,7 @@ export function DrawingsPanel({
   }
 
   return (
-    <Collapsible title={`Drawings & review table (${p.drawings.length} / ${p.review.length})`}>
+    <Collapsible open title={`Drawings & review table (${p.drawings.length} / ${p.review.length})`}>
       <input
         ref={fileRef}
         type="file"
@@ -389,6 +389,8 @@ function Viewer({
               <p className="text-sm text-destructive">
                 This drawing is not stored in this browser — upload the PDF again to view it.
               </p>
+            ) : state === "error" ? (
+              <p className="text-sm text-destructive">This page could not be displayed: {renderError}</p>
             ) : null}
             <canvas ref={canvas} className="mx-auto bg-white shadow" />
           </div>

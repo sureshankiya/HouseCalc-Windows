@@ -1,8 +1,8 @@
 /**
- * Diagram colours, shared by every sheet diagram (screen, PDF and Word export).
- * Each quantity keeps one colour across the package: shear blue, moment red, deflection
- * green, axial purple; loads by type. Fills are light tints of the line colour so the
- * diagrams still read when printed in grayscale.
+ * Diagram colours, shared by every sheet diagram, the 3D view and the exports: one colour per analysis
+ * quantity (shear blue, moment orange, deflection teal, axial purple) and per load type. The sets are
+ * checked for colour-blind separation; every curve and load is labelled as well, so a grayscale print
+ * still reads. Green, amber and red stay reserved for PASS / warning / FAIL.
  */
 
 import type { LoadType } from "@/engine/core/loads";
@@ -13,30 +13,30 @@ export const DC = {
   support: "#455a64",
   dim: "#616161",
   axis: "#9e9e9e",
-  shear: "#1565c0",
-  moment: "#c62828",
-  defl: "#2e7d32",
-  axial: "#6a1b9a",
-  tension: "#1565c0",
-  compression: "#c62828",
+  shear: "#2563eb",
+  moment: "#d9480f",
+  defl: "#0d9488",
+  axial: "#a21caf",
+  tension: "#2563eb",
+  compression: "#d9480f",
   zero: "#9e9e9e",
   concrete: "#757575",
   concreteFill: "#e0e0e0",
-  soil: "#8d6e63",
-  pressure: "#ef6c00",
-  rebar: "#b3261e",
+  soil: "#757575",
+  pressure: "#2563eb",
+  rebar: "#7f1d1d",
   /** fill opacity of a diagram area under its outline */
   tint: 0.16,
 } as const;
 
-/** load colour by type (D, L, Lr, S, W, E) */
+/** load colour by type (each load is labelled with its type) */
 export const LOAD_COLOR: Record<LoadType, string> = {
-  D: "#455a64",
-  L: "#c62828",
-  Lr: "#ef6c00",
-  S: "#0097a7",
-  W: "#2e7d32",
-  E: "#6a1b9a",
+  D: "#5b6b7f",
+  L: "#2563eb",
+  Lr: "#d9480f",
+  S: "#0d9488",
+  W: "#a21caf",
+  E: "#a16207",
 };
 
 export const loadColor = (t: string) => LOAD_COLOR[t as LoadType] ?? DC.ink;

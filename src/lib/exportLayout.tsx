@@ -94,6 +94,7 @@ export async function svgToPng(svg: SVGSVGElement, scale = 3): Promise<{ png: Ui
   }
 }
 
-/** File name for an exported report, e.g. "1550-bluebird-calculations.pdf". */
+/** File name for an exported report, e.g. "1550-bluebird-calculations.pdf", "…-summary.pdf" for the summary report. */
 export const reportFileName = (p: Project, ext: string) =>
-  fileNameFor(p).replace(/\.housecalc\.json$/, "") + `-calculations.${ext}`;
+  fileNameFor(p).replace(/\.housecalc\.json$/, "") +
+  `-${p.info.report?.format === "summary" ? "summary" : "calculations"}.${ext}`;

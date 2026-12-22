@@ -34,6 +34,8 @@ export type MarkKey =
   | "masonryWall"
   | "holdownFooting"
   | "tieIn"
+  | "woodConnection"
+  | "steelConnection"
   | "retainingWall"
   | "guardPost"
   | "cfsWall"
@@ -77,6 +79,8 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   masonryWall: "CW-{n}",
   holdownFooting: "HF-{n}",
   tieIn: "TI-{n}",
+  woodConnection: "WC-{n}",
+  steelConnection: "SCN-{n}",
   retainingWall: "RW-{n}",
   guardPost: "GP-{n}",
   cfsWall: "CS-{n}",

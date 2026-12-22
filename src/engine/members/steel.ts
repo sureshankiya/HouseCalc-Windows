@@ -207,7 +207,19 @@ export interface SteelBeamResult extends MemberResultBase {
   selfWeight: number;
   totalLength: number;
   supports: number[];
-  diagram: { x: number[]; M: number[]; V: number[] };
+  /** governing-combination envelopes (lb-ft, lb) and the largest service deflection (in, down +) */
+  diagrams: {
+    x: number[];
+    Mmax: number[];
+    Mmin: number[];
+    shearX: number[];
+    Vmax: number[];
+    Vmin: number[];
+    defl: number[];
+    comboLabel: string;
+    deflLabel: string;
+    patterned: boolean;
+  };
   girtResult?: { A: number; p: number; w: number; L: number; I: number; defl: number; limit: number };
   combinedResult?: {
     comp: CompressionResult;
@@ -217,6 +229,8 @@ export interface SteelBeamResult extends MemberResultBase {
     Ly: number;
     rows: SteelBeamCombinedRow[];
   };
+  /** the beam analysis by load type (the 3D frame comparison reads it) */
+  analysis: ReturnType<typeof analyseBeam>;
 }
 
 function envelope(analysis: ReturnType<typeof analyseBeam>, c: Combination, field: "M" | "VL" | "VR", sign: 1 | -1) {
@@ -723,15 +737,24 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
         cb.Lcy === undefined,
       ),
     );
-  const Mdiag = envelope(analysis, gm.combo, "M", 1).map((v, i) => {
-    const n = envelope(analysis, gm.combo, "M", -1)[i];
-    return Math.abs(n) > Math.abs(v) ? n / 1000 : v / 1000;
-  });
-  const Vdiag = analysis.x.map((_, i) => {
-    let s = 0;
-    for (const t of LOAD_TYPES) s += (gm.combo.factors[t] ?? 0) * analysis.byType[t].VR[i];
-    return s / 1000;
-  });
+  // shear just left and right of every station, so the steps at supports and point loads plot square
+  const shear2 = (sign: 1 | -1) => {
+    const L = envelope(analysis, gm.combo, "VL", sign);
+    const R = envelope(analysis, gm.combo, "VR", sign);
+    return L.flatMap((v, i) => [v, R[i]]);
+  };
+  // deflected shape of the service set with the largest total deflection
+  let deflLabel = "D";
+  let defl = Denv.max;
+  const peak = (v: number[]) => Math.max(...v.map(Math.abs));
+  for (const s of sets)
+    for (const side of ["max", "min"] as const) {
+      const v = xs.map((_, i) => TRANSIENT.reduce((sum, t) => sum + (s.f[t] ?? 0) * Tenv[t][side][i], Denv.max[i]));
+      if (peak(v) > peak(defl) + 1e-9) {
+        defl = v;
+        deflLabel = `D + ${s.label}`;
+      }
+    }
   return {
     id: b.id,
     mark: b.mark,
@@ -760,9 +783,21 @@ export function designSteelBeam(ctx: DesignContext, b: SteelBeamInput): SteelBea
     selfWeight: b.selfWeight ? shape.wt : 0,
     totalLength: total,
     supports: sup,
-    diagram: { x: analysis.x, M: Mdiag, V: Vdiag },
+    diagrams: {
+      x: analysis.x,
+      Mmax: envelope(analysis, gm.combo, "M", 1),
+      Mmin: envelope(analysis, gm.combo, "M", -1),
+      shearX: analysis.x.flatMap((x) => [x, x]),
+      Vmax: shear2(1),
+      Vmin: shear2(-1),
+      defl,
+      comboLabel: gm.combo.label,
+      deflLabel,
+      patterned: Object.keys(analysis.patterns).length > 0,
+    },
     girtResult,
     combinedResult,
+    analysis,
   };
 }
 

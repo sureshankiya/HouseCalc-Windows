@@ -9,6 +9,7 @@ import {
 import { DETAIL_SHEETS, projectDetails, type Detail, type DetailCat, type Prim } from "./details";
 import TEMPLATES from "./detailTemplates.json";
 import { layoutPackage } from "./exportLayout";
+import { drawLegend, drawPlan, planSheets, type PlanSheet } from "./framingPlans";
 
 /**
  * Schedules and general notes as an AutoCAD R12 ASCII DXF (no dependency): TEXT and LINE
@@ -91,7 +92,24 @@ function wrap(s: string, n: number): string[] {
   return out.length ? out : [""];
 }
 
-class Writer {
+/** what the sheet drawings draw with: the DXF writer, or the SVG preview (SvgPen) */
+export interface Pen {
+  text(
+    layer: string,
+    x: number,
+    y: number,
+    h: number,
+    s: string,
+    o?: { rot?: number; center?: boolean; right?: boolean; ha?: number; style?: string },
+  ): void;
+  solid(layer: string, p: Array<[number, number]>): void;
+  pline(layer: string, pts: Array<[number, number]>, width: number): void;
+  circle(layer: string, x: number, y: number, r: number): void;
+  rect(layer: string, x0: number, y0: number, x1: number, y1: number): void;
+  line(layer: string, x1: number, y1: number, x2: number, y2: number): void;
+}
+
+class Writer implements Pen {
   out: string[] = [];
   /** rot: degrees; center: x, y is the middle-centre (TEXT 72 = 1, 73 = 2); right: x, y is the right end of the baseline; style: text style name */
   text(
@@ -206,13 +224,7 @@ function measureTable(t: DxfTable, maxChars = MAX_CHARS) {
   };
 }
 
-function drawTable(
-  w: Writer,
-  t: DxfTable,
-  x: number,
-  y: number,
-  maxChars = MAX_CHARS,
-): { bottom: number; width: number } {
+function drawTable(w: Pen, t: DxfTable, x: number, y: number, maxChars = MAX_CHARS): { bottom: number; width: number } {
   const L = "S-ANNO-SCHD";
   const n = t.head.length;
   const m = measureTable(t, maxChars);
@@ -230,7 +242,7 @@ function drawTable(
   return { bottom: top, width: xs[n] - x };
 }
 
-function drawNotes(w: Writer, n: DxfNotes, x: number, y: number, width: number): number {
+function drawNotes(w: Pen, n: DxfNotes, x: number, y: number, width: number): number {
   const chars = Math.floor(width / CHAR_W);
   w.text("S-ANNO-TTLB", x, y, 1.33 * H, n.title.toUpperCase());
   let at = y - 2 * ROW;
@@ -542,7 +554,7 @@ function layout(bs: Block[], t: number): Segment[] {
   return segs;
 }
 
-function titleBlock(w: Writer, ox: number, info: SheetInfo, sheetNo: string, title = "GENERAL NOTES") {
+function titleBlock(w: Pen, ox: number, info: SheetInfo, sheetNo: string, title = "GENERAL NOTES") {
   const B = "S-ANNO-TTLB";
   const x1 = ox + SH.w - SH.m;
   const x0 = x1 - SH.tb;
@@ -651,6 +663,15 @@ const LAYERS: Array<[string, number, string]> = [
   ["S-ANNO-TTLB", 7, "CONTINUOUS"],
   ["S-ANNO-NOTE", 2, "CONTINUOUS"],
   ["S-ANNO-SCHD", 2, "CONTINUOUS"],
+  // framing plans
+  ["S-GRID", 8, "CENTER"],
+  ["S-FNDN", 7, "CONTINUOUS"],
+  ["S-COLS", 7, "CONTINUOUS"],
+  ["S-BEAM", 7, "CONTINUOUS"],
+  ["S-JOIS", 8, "CONTINUOUS"],
+  ["S-WALL", 7, "CONTINUOUS"],
+  ["S-WALL-PATT", 8, "CONTINUOUS"],
+  ["S-HIDN", 8, "HIDDEN"],
 ];
 const STYLES: Array<[string, string, number]> = [
   ["STANDARD", "txt", 0],
@@ -690,6 +711,30 @@ const dxfTables = () => [
       "2",
       "40",
       "0.375",
+      "49",
+      "0.25",
+      "49",
+      "-0.125",
+    ],
+    [
+      "0",
+      "LTYPE",
+      "2",
+      "CENTER",
+      "70",
+      "0",
+      "3",
+      "Center ____ _ ____ _",
+      "72",
+      "65",
+      "73",
+      "4",
+      "40",
+      "1.0",
+      "49",
+      "0.5",
+      "49",
+      "-0.125",
       "49",
       "0.25",
       "49",
@@ -895,7 +940,6 @@ function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, b
   const O = "S-DETL";
   const HT = "S-DETL-HATC";
   const T = "S-ANNO-TEXT";
-  const S = "S-ANNO-SYMB";
   const NOTE = { style: "HC-NOTE" };
   const band = GRID.band;
   if (d.tpl) {
@@ -1232,16 +1276,23 @@ export function nextSheetNo(no: string, k = 1): string {
 export interface SetSheet {
   number: string;
   title: string;
-  /** plan: drawn by the engineer; the others are generated */
-  kind: "notes" | "plan" | "details" | "schedules";
+  /** plan: drawn by the engineer; framing: plan drawn from the 3D model; the others are generated */
+  kind: "notes" | "plan" | "framing" | "details" | "schedules";
 }
 
 /**
  * The drawing set in order: general notes, the plan sheets the engineer lists in the drawing index,
- * the details sheets, the schedule sheets. Generated sheets are numbered on from the last plan
- * sheet in its own format; index rows for details / schedules sheets typed by hand are replaced.
+ * the framing plans drawn from the 3D model, the details sheets, the schedule sheets. Generated sheets
+ * are numbered on from the last plan sheet in its own format; index rows for details / schedules
+ * sheets typed by hand are replaced, and a plan sheet in the index with the title of a framing plan
+ * becomes that framing plan (it keeps its number).
  */
-export function sheetSet(p: Project, detailTitles: string[], scheduleSheets: number): SetSheet[] {
+export function sheetSet(
+  p: Project,
+  detailTitles: string[],
+  scheduleSheets: number,
+  planTitles: string[] = [],
+): SetSheet[] {
   const list = (p.drawingIndex ?? []).filter((s) => s.number.trim());
   const isNotes = (t: string) => /general notes/i.test(t);
   const generated = (t: string) => /detail|schedule/i.test(t) && !/plan/i.test(t);
@@ -1253,9 +1304,20 @@ export function sheetSet(p: Project, detailTitles: string[], scheduleSheets: num
     title: first?.title || "GENERAL NOTES AND SPECIFICATIONS",
     kind: "notes",
   };
-  const out: SetSheet[] = [notes, ...plans.map((s) => ({ ...s, kind: "plan" as const }))];
+  const norm = (t: string) => t.trim().toUpperCase();
+  const left = planTitles.map(norm);
+  const out: SetSheet[] = [
+    notes,
+    ...plans.map((s) => {
+      const i = left.indexOf(norm(s.title));
+      if (i < 0) return { ...s, kind: "plan" as const };
+      left.splice(i, 1);
+      return { ...s, title: norm(s.title), kind: "framing" as const };
+    }),
+  ];
   const add = (title: string, kind: SetSheet["kind"]) =>
     out.push({ number: nextSheetNo(out[out.length - 1].number), title, kind });
+  for (const t of left) add(t, "framing");
   for (const t of detailTitles) add(t, "details");
   for (let k = 0; k < scheduleSheets; k++) add("STRUCTURAL SCHEDULES", "schedules");
   return out.map((s) => ({ ...s, number: s.number.toUpperCase(), title: s.title.toUpperCase() }));
@@ -1355,8 +1417,10 @@ export function permitSetDxf(p: Project, d: ProjectDesign, tables: DxfTable[], i
   const set = planPermitSet(p, d, tables);
   const w = new Writer();
   const n0 = drawNotesSheets(w, set.notes, info);
-  drawDetailSheets(w, set.details, info, set.detailNumbers, n0);
-  drawScheduleSheets(w, set.tables, info, set.scheduleNumbers, n0 + set.details.length);
+  drawPlanSheets(w, set.plans, info, set.planNumbers, n0);
+  const n1 = n0 + set.plans.length;
+  drawDetailSheets(w, set.details, info, set.detailNumbers, n1);
+  drawScheduleSheets(w, set.tables, info, set.scheduleNumbers, n1 + set.details.length);
   return dxfFile(w);
 }
 
@@ -1364,12 +1428,20 @@ export function permitSetDxf(p: Project, d: ProjectDesign, tables: DxfTable[], i
 export function planPermitSet(p: Project, d: ProjectDesign, tables: DxfTable[] = []) {
   const details = planDetailSheets(projectDetails(p, d));
   const titles = details.map((s) => s.title);
+  const plans0 = p.framingPlans ? planSheets(p, d) : [];
+  const planTitles = plans0.map((s) => s.title);
   // detail numbers do not depend on the schedules (they come last), so the references are known first
   const numbersOf = (sheets: SetSheet[], kind: SetSheet["kind"]) =>
     sheets.filter((s) => s.kind === kind).map((s) => s.number);
-  const refs = detailRefs(details, numbersOf(sheetSet(p, titles, 0), "details"));
+  const refs = detailRefs(details, numbersOf(sheetSet(p, titles, 0, planTitles), "details"));
   const withRefs = withDetailColumn(tables, refs);
-  const sheets = sheetSet(p, titles, drawScheduleSheets(new Writer(), withRefs, {} as SheetInfo, undefined));
+  const plans = plans0.map((s) => ({ ...s, schedule: withDetailColumn([s.schedule], refs)[0] }));
+  const sheets = sheetSet(
+    p,
+    titles,
+    drawScheduleSheets(new Writer(), withRefs, {} as SheetInfo, undefined),
+    planTitles,
+  );
   const notes = generalNotesSheet(p, d, {
     index: sheets.map((s) => [s.number, s.title]),
     detailRef: (mark) => refs.get(mark) ?? "",
@@ -1378,9 +1450,126 @@ export function planPermitSet(p: Project, d: ProjectDesign, tables: DxfTable[] =
     sheets,
     notes,
     details,
+    plans,
+    planNumbers: planNumbersOf(sheets, planTitles),
     tables: withRefs,
     refs,
     detailNumbers: numbersOf(sheets, "details"),
     scheduleNumbers: numbersOf(sheets, "schedules"),
   };
+}
+
+/** the number of each framing plan, in plan order (a kept index row may sit before generated ones) */
+function planNumbersOf(sheets: SetSheet[], titles: string[]): string[] {
+  const framing = sheets.filter((s) => s.kind === "framing");
+  const used = new Set<SetSheet>();
+  return titles.map((t) => {
+    const s = framing.find((x) => !used.has(x) && x.title === t.trim().toUpperCase());
+    if (s) used.add(s);
+    return s?.number ?? "";
+  });
+}
+
+/* ---------------------------------------------------------------- framing plans */
+
+/** framing plan sheets: the plan on the left, its schedule and boxed notes in a column on the right */
+function drawPlanSheets(w: Pen, sheets: PlanSheet[], info: SheetInfo, numbers: string[], first = 0) {
+  const COL = 7.6;
+  sheets.forEach((sh, k) => {
+    const ox = (first + k) * (SH.w + 2);
+    titleBlock(w, ox, info, numbers[k], sh.title);
+    const cx = ox + DX1 - COL;
+    drawPlan(w, sh, { x0: ox + X0, y0: BOTTOM, x1: cx - 0.3, y1: TOP });
+    let max = MAX_CHARS;
+    while (max > 8 && measureTable(sh.schedule, max).width > COL) max -= 2;
+    let y = TOP - 0.4;
+    if (sh.schedule.rows.length) y = drawTable(w, sh.schedule, cx, y, max).bottom - 0.5;
+    // notes in a box, as on the engineer's plan sheets
+    const top = y;
+    const bottom = drawNotes(w, sh.notes, cx + 0.1, top - 0.2, COL - 0.2);
+    w.rect("S-ANNO-NOTE", cx, bottom, cx + COL, top);
+    drawLegend(w, sh, cx, bottom - 0.4, COL);
+  });
+}
+
+/** the framing plans alone (ARCH D), numbered as in the permit set */
+export function framingPlansDxf(p: Project, d: ProjectDesign, info: SheetInfo): string {
+  const plans = planSheets(p, d);
+  const numbers = planNumbersOf(
+    sheetSet(
+      p,
+      [],
+      0,
+      plans.map((s) => s.title),
+    ),
+    plans.map((s) => s.title),
+  );
+  const w = new Writer();
+  drawPlanSheets(w, plans, info, numbers);
+  return dxfFile(w);
+}
+
+/* ---------------------------------------------------------------- SVG preview */
+
+const SVG_DASH: Record<string, string> = { HIDDEN: "0.12 0.06", CENTER: "0.5 0.125 0.25 0.125" };
+const SVG_GREY = new Set(["S-GRID", "S-JOIS", "S-HIDN", "S-WALL-PATT", "S-DETL-HATC", "S-DETL-HIDN"]);
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const f3 = (v: number) => v.toFixed(3);
+
+/** draws what the DXF writer draws, as SVG in paper inches (y up on paper, flipped for the screen) */
+export class SvgPen implements Pen {
+  out: string[] = [];
+  constructor(private H = SH.h) {}
+  private Y = (y: number) => f3(this.H - y);
+  private stroke(layer: string, width = 0.01) {
+    const lt = LAYERS.find((l) => l[0] === layer)?.[2] ?? "CONTINUOUS";
+    const dash = SVG_DASH[lt] ? ` stroke-dasharray="${SVG_DASH[lt]}"` : "";
+    return `stroke="${SVG_GREY.has(layer) ? "#777" : "#000"}" stroke-width="${f3(width)}" fill="none"${dash}`;
+  }
+  text(
+    _layer: string,
+    x: number,
+    y: number,
+    h: number,
+    s: string,
+    o: { rot?: number; center?: boolean; right?: boolean; ha?: number; style?: string } = {},
+  ) {
+    const anchor = o.center || o.ha === 1 || o.ha === 4 ? "middle" : o.right || o.ha === 2 ? "end" : "start";
+    const base = o.center || o.ha === 4 ? ' dominant-baseline="central"' : "";
+    const rot = o.rot ? ` transform="rotate(${f3(-o.rot)} ${f3(x)} ${this.Y(y)})"` : "";
+    this.out.push(
+      `<text x="${f3(x)}" y="${this.Y(y)}" font-size="${f3(h * 1.38)}" text-anchor="${anchor}"${base}${rot}>${esc(s.replace(/\s+/g, " "))}</text>`,
+    );
+  }
+  solid(_layer: string, p: Array<[number, number]>) {
+    this.out.push(`<polygon points="${p.map(([x, y]) => `${f3(x)},${this.Y(y)}`).join(" ")}" fill="#000"/>`);
+  }
+  pline(layer: string, pts: Array<[number, number]>, width: number) {
+    this.out.push(
+      `<polyline points="${pts.map(([x, y]) => `${f3(x)},${this.Y(y)}`).join(" ")}" ${this.stroke(layer, Math.max(width, 0.01))}/>`,
+    );
+  }
+  circle(layer: string, x: number, y: number, r: number) {
+    this.out.push(`<circle cx="${f3(x)}" cy="${this.Y(y)}" r="${f3(r)}" ${this.stroke(layer)}/>`);
+  }
+  rect(layer: string, x0: number, y0: number, x1: number, y1: number) {
+    const [a, b] = [Math.min(x0, x1), Math.max(x0, x1)];
+    const [c, d] = [Math.min(y0, y1), Math.max(y0, y1)];
+    this.out.push(
+      `<rect x="${f3(a)}" y="${this.Y(d)}" width="${f3(b - a)}" height="${f3(d - c)}" ${this.stroke(layer)}/>`,
+    );
+  }
+  line(layer: string, x1: number, y1: number, x2: number, y2: number) {
+    this.out.push(`<line x1="${f3(x1)}" y1="${this.Y(y1)}" x2="${f3(x2)}" y2="${this.Y(y2)}" ${this.stroke(layer)}/>`);
+  }
+  svg() {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 ${SH.w} ${this.H}" font-family="Arial Narrow, Arial, Helvetica, sans-serif"><rect width="${SH.w}" height="${this.H}" fill="#fff"/>${this.out.join("")}</svg>`;
+  }
+}
+
+/** one framing plan sheet as SVG (the preview of the DXF sheet) */
+export function planSheetSvg(sheet: PlanSheet, info: SheetInfo, number: string): string {
+  const pen = new SvgPen();
+  drawPlanSheets(pen, [sheet], info, [number]);
+  return pen.svg();
 }

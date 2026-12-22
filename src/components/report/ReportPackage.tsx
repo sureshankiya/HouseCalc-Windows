@@ -16,6 +16,7 @@ import {
   PurlinSheet,
   RetainingWallSheet,
 } from "../sheets/Phase5Sheets";
+import { ConnectionSheet } from "../sheets/ConnectionSheets";
 import { metaFor } from "../sheets/common";
 import { CalcSheet } from "../sheets/CalcSheet";
 import { IJoistSheet } from "../sheets/IJoistSheet";
@@ -28,6 +29,7 @@ import {
   SchedulesSheet,
   SummarySheet,
 } from "../sheets/PackageSheets";
+import { MemberSummarySheet } from "../sheets/MemberSummarySheet";
 import { WoodMemberSheet } from "../sheets/WoodMemberSheet";
 import {
   ConnectorSheet,
@@ -38,6 +40,8 @@ import {
   TrussSheet,
   WallSheet,
 } from "../sheets/Phase2Sheets";
+import { FrameSheet } from "../sheets/FrameSheet";
+import { BuildingSheet } from "../sheets/BuildingSheet";
 import { LateralSheet, LoadPathSheet } from "../sheets/LateralSheets";
 import {
   BasePlateSheet,
@@ -168,12 +172,18 @@ function SheetSwitch({
       return <LateralSheet m={meta} design={design} />;
     case "loadpath":
       return <LoadPathSheet m={meta} design={design} />;
+    case "frame":
+      return <FrameSheet m={meta} design={design} />;
+    case "building":
+      return <BuildingSheet m={meta} design={design} />;
     case "schedules":
       return <SchedulesSheet m={meta} design={design} />;
     case "general-notes":
       return <GeneralNotesSheet m={meta} design={design} />;
     case "assumptions":
       return <AssumptionLogSheet m={meta} design={design} />;
+    case "member-summary":
+      return <MemberSummarySheet m={meta} design={design} ids={entry.memberIds ?? []} level={entry.group ?? ""} />;
     case "member": {
       const o = design.outcomes.get(entry.memberId!);
       const members = entries.filter((e) => e.kind === "member");
@@ -235,6 +245,9 @@ function SheetSwitch({
           return <HoldownFootingSheet {...common} r={r} />;
         case "tieIn":
           return <TieInSheet {...common} r={r} />;
+        case "woodConnection":
+        case "steelConnection":
+          return <ConnectionSheet m={meta} r={r} index={index} total={members.length} />;
         case "woodTruss":
           return <WoodTrussSheet {...common} r={r} />;
         case "steelTruss":

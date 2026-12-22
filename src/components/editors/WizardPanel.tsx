@@ -1,8 +1,38 @@
 /** House wizard: creates the typical members of a rectangular wood-frame house from a few dimensions. */
 
 import { useState } from "react";
-import { DEFAULT_HOUSE, houseInputErrors, houseWizard, type HouseWizardInput, type Project } from "@/engine/project";
-import { Collapsible, Field, Grid, Hint, NumberInput, Select, SmallButton } from "./fields";
+import {
+  DEFAULT_HOUSE,
+  houseInputErrors,
+  houseWizard,
+  type HouseWizardInput,
+  type Project,
+  type WallSide,
+  type WizardOpening,
+} from "@/engine/project";
+import { Collapsible, Field, Grid, Hint, NumberInput, Select, SmallButton, TextInput } from "./fields";
+
+const SIDES: Array<[WallSide, string]> = [
+  ["front", "Front"],
+  ["rear", "Rear"],
+  ["left", "Left gable"],
+  ["right", "Right gable"],
+  ["center", "Interior bearing line"],
+];
+
+/** "6.08+6.5, 23.48+6.5" → [[6.08, 6.5], [23.48, 6.5]]; undefined when a piece does not parse */
+function parseOpenings(text: string): WizardOpening[] | undefined {
+  const out: WizardOpening[] = [];
+  for (const piece of text
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean)) {
+    const [x, w] = piece.split("+").map((t) => Number(t.trim()));
+    if (!Number.isFinite(x) || !Number.isFinite(w)) return undefined;
+    out.push([x, w]);
+  }
+  return out;
+}
 
 type SetProject = (fn: (p: Project) => Project) => void;
 
@@ -14,14 +44,32 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
       <NumberInput value={o[k] as number} min={0} onChange={(v) => put({ [k]: v ?? 0 })} />
     </Field>
   );
-  const errors = houseInputErrors(o);
+  // openings typed per story and line, kept as text while editing
+  const [opText, setOpText] = useState<Record<string, string>>({});
+  const bad = Object.entries(opText).filter(([, t]) => t.trim() && !parseOpenings(t));
+  const withOpenings: HouseWizardInput = {
+    ...o,
+    openings: Array.from({ length: o.stories }, (_, s) =>
+      Object.fromEntries(
+        SIDES.flatMap(([side]) => {
+          const t = opText[`${s}-${side}`]?.trim();
+          const ops = t ? parseOpenings(t) : undefined;
+          return ops ? [[side, ops]] : [];
+        }),
+      ),
+    ),
+  };
+  const errors = [
+    ...houseInputErrors(withOpenings),
+    ...(bad.length ? ["Openings: enter start+width pairs separated by commas, e.g. 6.08+6.5, 23.48+6.5."] : []),
+  ];
   return (
-    <Collapsible title="House wizard (create the typical members)">
+    <Collapsible open title="House wizard (create the typical members)">
       <Hint>
-        Rectangular gable-roofed house on a slab, ridge along the length, one interior bearing wall at mid-width.
-        Creates roof framing, walls with a typical opening and header, second-floor framing, shear walls on the four
-        lines of each story, diaphragms, sole-plate transfers and footings, all linked for the load takedown and sized
-        until the checks pass. Edit, add or delete members afterwards as usual.
+        Rectangular gable-roofed house on a slab or over a crawl space, ridge along the length, one interior bearing
+        line at mid-width. Creates roof framing, walls with a typical opening and header, second-floor framing, shear
+        walls on the four lines of each story, diaphragms, sole-plate transfers and footings, all linked for the load
+        takedown and sized until the checks pass. Edit, add or delete members afterwards as usual.
       </Hint>
       <Grid>
         {num("length", "Length along ridge (ft)")}
@@ -33,7 +81,27 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
             onChange={(v) => put({ stories: v === "2" ? 2 : 1 })}
           />
         </Field>
-        {num("plate", "Plate height each story (ft)")}
+        {num("plate", "Plate height, first story (ft)")}
+        {o.stories === 2 ? (
+          <Field label="Plate height, second story (ft)">
+            <NumberInput value={o.plate2 ?? o.plate} min={0} onChange={(v) => put({ plate2: v })} />
+          </Field>
+        ) : (
+          <span />
+        )}
+        <Field label="Foundation">
+          <Select
+            value={o.foundation ?? "slab"}
+            options={[
+              { value: "slab", label: "Slab on grade" },
+              { value: "crawl", label: "Crawl space (raised wood floor)" },
+            ]}
+            onChange={(v) => put({ foundation: v })}
+          />
+        </Field>
+        <Field label="Exterior / shear wall studs">
+          <Select value={o.studs ?? "2x6"} options={["2x4", "2x6"]} onChange={(v) => put({ studs: v })} />
+        </Field>
         <Field label="Roof framing">
           <Select
             value={o.roof}
@@ -65,12 +133,30 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
         {num("shearEave", "Shear wall length, each eave line (ft)")}
         {num("shearGable", "Shear wall length, each gable line (ft)")}
       </Grid>
+      <Hint>
+        Openings by line (optional): start+width in ft, separated by commas. Front and rear lines run from the left end,
+        gable lines from the front. A line with openings entered gets a header (interior line: flush beam) over each
+        one, and its shear walls become the full-height pieces between them (h/b up to 3.5).
+      </Hint>
+      {Array.from({ length: o.stories }, (_, s) => (
+        <Grid key={s}>
+          {SIDES.map(([side, label]) => (
+            <Field key={side} label={`Story ${s + 1}, ${label}`}>
+              <TextInput
+                value={opText[`${s}-${side}`] ?? ""}
+                placeholder={side === "front" || side === "rear" ? "typical opening" : "none"}
+                onChange={(v) => setOpText((x) => ({ ...x, [`${s}-${side}`]: v }))}
+              />
+            </Field>
+          ))}
+        </Grid>
+      ))}
       {errors.length ? <p className="text-xs text-destructive">{errors.join(" ")}</p> : null}
       <SmallButton
         onClick={() => {
           if (errors.length) return;
           if (p.members.length && !window.confirm(`Replace the ${p.members.length} members of this project?`)) return;
-          set((x) => houseWizard(x, o));
+          set((x) => houseWizard(x, withOpenings));
           onDone("House created from the wizard: review each member, then edit sizes, loads and links as needed.");
         }}
       >

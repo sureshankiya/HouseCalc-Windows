@@ -1,0 +1,70 @@
+/** Expression typesetting and the full / summary report formats. */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { Expr } from "@/components/report/math";
+import { buildPackage, refResolver } from "@/components/report/package";
+import { ReportPackage } from "@/components/report/ReportPackage";
+import { designProject } from "@/engine/project/design";
+import { exampleProject } from "@/engine/project";
+import { reportFileName } from "@/lib/exportLayout";
+
+const html = (s: string) => renderToStaticMarkup(createElement(Expr, null, s));
+const text = (s: string) => s.replace(/<[^>]+>/g, "");
+const fracs = (s: string) => html(s).match(/data-frac/g)?.length ?? 0;
+
+describe("expression typesetting", () => {
+  it("stacks an unambiguous quotient and sets subscripts and radicals", () => {
+    expect(fracs("f_b = M / S_x = 12,000 / 13.141 = 913 psi")).toBe(2);
+    expect(html("F_b = 900 psi")).toContain("<sub>b</sub>");
+    expect(html("L_p = 1.76 r_y √(E / F_y) = 2.97 ft")).toMatch(/data-root.*data-frac/);
+  });
+  it("leaves what a stacked fraction would change as written", () => {
+    // two factors, a pair of values, a juxtaposed denominator, prose
+    for (const s of ["φ_v = 1.00 / Ω_v = 1.50", "0.43 / 0.49", "x = a / b c", "Utilisation = live load / total load"])
+      expect(fracs(s), s).toBe(0);
+  });
+  it("prints every character of the engine text", () => {
+    for (const s of [
+      "C_L = (1 + F_bE / F_b*) / 1.9 = 0.853",
+      "d = 7.890 in; b_f = 3.940 in; t_w = 0.170 in",
+      "R = 1 = 2 = 3 / 4 = 0.75",
+      "unbalanced (a / b = 2",
+    ])
+      // the fraction bar replaces " / ", its brackets go with it
+      expect(text(html(s)).replace(/[\s/()]/g, ""), s).toBe(s.replace(/_/g, "").replace(/[\s/()]/g, ""));
+  });
+});
+
+describe("report formats", () => {
+  const p = exampleProject();
+  const design = designProject(p);
+  const full = buildPackage(p, design);
+  const summary = buildPackage(p, design, "summary");
+
+  it("the summary carries every member and no calculation sheet", () => {
+    expect(summary.length).toBeLessThan(full.length / 3);
+    expect(summary.some((e) => e.kind === "member")).toBe(false);
+    expect(new Set(summary.flatMap((e) => e.memberIds ?? []))).toEqual(new Set(p.members.map((m) => m.id)));
+    const out = renderToStaticMarkup(createElement(ReportPackage, { project: p, design, entries: summary }));
+    for (const o of design.outcomes.values()) expect(out).toContain(`${o.result!.mark} — ${o.result!.title}`);
+    expect(out).toContain("detailed calculations are in the full report");
+  });
+  it("a mark reference resolves to its results sheet", () => {
+    const e = summary.find((x) => x.memberIds?.includes(p.members[0].id))!;
+    expect(refResolver(p, summary)(`{{sheet:${p.members[0].mark}}}`)).toBe(e.label);
+  });
+  it("names the file by format", () => {
+    expect(reportFileName(p, "pdf")).toMatch(/-calculations\.pdf$/);
+    p.info.report = { ...p.info.report, format: "summary" };
+    expect(reportFileName(p, "pdf")).toMatch(/-summary\.pdf$/);
+  });
+  it("steel beam diagrams match the check values", () => {
+    const r = [...design.outcomes.values()].map((o) => o.result).find((x) => x?.kind === "steelBeam");
+    if (r?.kind !== "steelBeam") throw new Error("no steel beam in the example");
+    const gm = r.rows.reduce((a, x) => (x.ratioM > a.ratioM ? x : a));
+    expect(Math.max(...r.diagrams.Mmax) / 1000).toBeCloseTo(gm.Mpos, 6);
+    expect(Math.max(...r.diagrams.Vmax.map(Math.abs), ...r.diagrams.Vmin.map(Math.abs)) / 1000).toBeCloseTo(gm.V, 6);
+    expect(Math.max(...r.diagrams.defl.map(Math.abs))).toBeCloseTo(Math.max(...r.deflection.map((d) => d.total)), 6);
+  });
+});

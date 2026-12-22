@@ -3,6 +3,7 @@
 import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
 import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
+import { fmt, fmtInFraction } from "@/engine/core/fmt";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
 import { GLULAM, SCL } from "@/engine/data/engineered";
@@ -35,6 +36,8 @@ import {
   type MasonryWallSpec,
   type HoldownFootingSpec,
   type TieInSpec,
+  type WoodConnectionSpec,
+  type SteelConnectionSpec,
   type WoodTrussSpec,
   type SteelTrussSpec,
   type RetainingWallSpec,
@@ -55,6 +58,7 @@ import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analys
 import { customLayoutError } from "@/engine/members/woodTruss";
 import { minJacks, minKings } from "@/engine/members/wall";
 import { STEEL_TRUSS_GROUPS, STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
+import { BOLT_DIAMETERS, LAG_DIAMETERS } from "@/engine/members/woodConnection";
 import { DIAPHRAGM_ROWS } from "@/engine/data/diaphragm";
 import { SHEATHING, edgeSpacings, panel1532Shear } from "@/engine/data/sdpws";
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
@@ -513,6 +517,21 @@ function DriftFields({ e, set }: { e: Extra; set: (patch: Partial<Extra>) => voi
   );
 }
 
+const LINE_SOURCES = new Set<MemberSpec["kind"]>([
+  "joist",
+  "ijoist",
+  "ceilingJoist",
+  "rafter",
+  "truss",
+  "woodTruss",
+  "wall",
+  "cfsWall",
+  "masonryWall",
+  "shearWall",
+  "ledger",
+]);
+const LINE_RECEIVERS = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "cfsWall", "masonryWall"]);
+
 function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: (links: LinkedLoad[]) => void }) {
   const sources = p.members.filter((x) => x.id !== m.id && supportCount(x) > 0);
   const set = (i: number, patch: Partial<LinkedLoad>) =>
@@ -583,16 +602,38 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
         );
       })}
       {sources.length ? (
-        <AddButton
-          onClick={() =>
+        <Select
+          value=""
+          options={[
+            { value: "", label: "+ Add a member that bears on this one…" },
+            ...sources.flatMap((x) =>
+              supportLabels(x).flatMap((name, k) =>
+                m.links.some((l) => l.sourceId === x.id && l.support === k)
+                  ? []
+                  : [{ value: `${x.id}|${k}`, label: `${x.mark} — ${name}` }],
+              ),
+            ),
+          ]}
+          onChange={(v) => {
+            const [sourceId, k] = v.split("|");
+            const src = sources.find((x) => x.id === sourceId);
+            if (!src) return;
+            // framing and wall bases bring a line load to a beam, wall or strip footing; the rest is a point load
+            const base = LINE_SOURCES.has(src.kind) && Number(k) < (src.kind === "wall" ? 1 : 9);
+            const takesLine = LINE_RECEIVERS.has(m.kind) || (m.kind === "footing" && m.type === "strip");
             onChange([
               ...m.links,
-              { id: newId("k"), kind: "line", sourceId: sources[0].id, support: 0, label: "", factor: 1 },
-            ])
-          }
-        >
-          + Carry reaction from another member
-        </AddButton>
+              {
+                id: newId("k"),
+                kind: base && takesLine ? "line" : "point",
+                sourceId,
+                support: Number(k),
+                label: "",
+                factor: 1,
+              },
+            ]);
+          }}
+        />
       ) : (
         <Hint>Add the supported members first, then link their reactions here.</Hint>
       )}
@@ -664,6 +705,7 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           />
         </Field>
       ) : null}
+      <PlanLocation m={m} upd={upd} />
       {m.pendingInputs?.length ? (
         <div className="space-y-1 rounded-md border border-destructive/60 p-2 text-xs">
           <div className="font-semibold text-destructive">Required input — not on the drawings (prints VERIFY)</div>
@@ -1047,6 +1089,12 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "tieIn":
       body = <TieInEditor p={p} m={m} upd={upd as Upd<TieInSpec>} />;
+      break;
+    case "woodConnection":
+      body = <WoodConnectionEditor p={p} m={m} upd={upd as Upd<WoodConnectionSpec>} />;
+      break;
+    case "steelConnection":
+      body = <SteelConnectionEditor p={p} m={m} upd={upd as Upd<SteelConnectionSpec>} />;
       break;
     case "woodTruss":
       body = <WoodTrussEditor p={p} m={m} upd={upd as Upd<WoodTrussSpec>} />;
@@ -1452,6 +1500,24 @@ function FireFields({
 type AreaList = BeamSpec["area"];
 type WallList = BeamSpec["walls"];
 
+/**
+ * The strip of floor or roof a line of joists / rafters brings to its end bearing: half the span, its
+ * loads. Simple spans only: continuous spans and overhangs do not share by halves (carry their reaction).
+ */
+function areaFrom(j: MemberSpec | undefined): AreaList[number] | undefined {
+  if (!j) return undefined;
+  const half = (L: number) => Math.round((L / 2) * 1000) / 1000;
+  const label = (L: number) => `${j.mark}, half of ${fmt(L, 2)} ft`;
+  if (j.kind === "joist" || j.kind === "ijoist") {
+    if (j.spans.length > 1 || j.leftCantilever || j.rightCantilever || j.extra.length) return undefined;
+    const L = j.spans[0];
+    return { label: label(L), trib: half(L), dead: j.dead, live: j.live };
+  }
+  if (j.kind === "rafter" && !j.overhang)
+    return { label: label(j.run), trib: half(j.run), dead: j.dead, roofLive: j.roofLive, snow: j.snow, rise: j.rise };
+  return undefined;
+}
+
 function AreaWallsEditor({
   p,
   area,
@@ -1510,6 +1576,20 @@ function AreaWallsEditor({
             </Grid>
           </div>
         ))}
+        <Select
+          value=""
+          options={[
+            { value: "", label: "+ Add from joists / rafters (half span, same loads)…" },
+            ...p.members.flatMap((j) => {
+              const a = areaFrom(j);
+              return a ? [{ value: j.id, label: `${j.mark}: ${fmt(a.trib, 2)} ft tributary` }] : [];
+            }),
+          ]}
+          onChange={(id) => {
+            const a = areaFrom(p.members.find((j) => j.id === id));
+            if (a) upd({ area: [...m.area, a] });
+          }}
+        />
         <AddButton
           onClick={() =>
             upd({
@@ -7052,6 +7132,495 @@ function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: U
         </Grid>
         <WeldFields weld={m.weld} onChange={(w) => upd({ weld: w })} label="Plate-to-support fillet weld" />
       </Section>
+    </>
+  );
+}
+
+/** plan location for the 3D model (ft from the project origin, X east, Y north) */
+function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
+  const pl = m.plan;
+  const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
+  const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
+  const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
+    upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
+  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0", label: string) => (
+    <Field label={label}>
+      <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
+    </Field>
+  );
+  return (
+    <details className="rounded-md border border-border p-2" open={!!pl}>
+      <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
+        Plan location (3D model){pl ? "" : " — not placed"}
+      </summary>
+      <div className="mt-2 space-y-2">
+        <Grid cols={3}>
+          {n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
+          {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
+          {n(
+            "z",
+            point || m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
+              ? "Base elev. (ft)"
+              : m.kind === "footing"
+                ? "Top elev. (ft)"
+                : "Top elev. (ft)",
+          )}
+          {point ? null : n("x2", area ? "Corner 2 X (ft)" : "End X (ft)")}
+          {point ? null : n("y2", area ? "Corner 2 Y (ft)" : "End Y (ft)")}
+          {area ? (
+            <Field label="Span direction">
+              <Select
+                value={pl?.dir ?? "X"}
+                options={[
+                  { value: "X", label: "X (east-west)" },
+                  { value: "Y", label: "Y (north-south)" },
+                ]}
+                onChange={(v) => set({ dir: v })}
+              />
+            </Field>
+          ) : null}
+          {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
+          {m.kind === "beam" || m.kind === "steelBeam"
+            ? n("s0", "Design span starts at (ft along; blank = centred)")
+            : null}
+          {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
+            <Field label="Roof form">
+              <Select
+                value={pl?.roof ?? "gable"}
+                options={[
+                  { value: "gable", label: "Gable (two slopes)" },
+                  { value: "hip", label: "Hip (four slopes)" },
+                ]}
+                onChange={(v) => set({ roof: v })}
+              />
+            </Field>
+          ) : null}
+        </Grid>
+        {m.kind === "retainingWall" ? (
+          <p className="text-xs text-muted-foreground">
+            Line from start to end with the retained soil on its left; elevation = top of footing.
+          </p>
+        ) : null}
+        {pl ? (
+          <button
+            type="button"
+            className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted"
+            onClick={() => upd({ plan: undefined } as Partial<MemberSpec>)}
+          >
+            Remove from 3D model
+          </button>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+/* ------------------------------------------------------------------ connections (WC / SCN) */
+
+const frac = (d: number) => `${fmtInFraction(d)}"`;
+
+/** load on a connection: a member's support reaction, or entered unfactored loads by type */
+function ConnectionLoadFields({
+  p,
+  m,
+  upd,
+  only,
+}: {
+  p: Project;
+  m: WoodConnectionSpec | SteelConnectionSpec;
+  upd: (patch: { sourceId?: string; support?: number; R?: WoodConnectionSpec["R"] }) => void;
+  only?: MemberSpec["kind"][];
+}) {
+  const sources = p.members.filter((x) => x.id !== m.id && supportCount(x) > 0 && (!only || only.includes(x.kind)));
+  const src = sources.find((x) => x.id === m.sourceId);
+  const R = m.R ?? { D: 0, L: 0, Lr: 0, S: 0, W: 0, E: 0 };
+  return (
+    <>
+      <Grid cols={2}>
+        <Field label="Load from member reaction">
+          <Select
+            value={m.sourceId ?? ""}
+            options={[
+              { value: "", label: "— entered loads —" },
+              ...sources.map((x) => ({ value: x.id, label: x.mark })),
+            ]}
+            onChange={(v) => upd({ sourceId: v || undefined, support: 0, R: v ? undefined : R })}
+          />
+        </Field>
+        {src ? (
+          <Field label="Support">
+            <Select
+              value={String(m.support)}
+              options={supportLabels(src).map((label, k) => ({ value: String(k), label }))}
+              onChange={(v) => upd({ support: Number(v) })}
+            />
+          </Field>
+        ) : (
+          <span />
+        )}
+      </Grid>
+      {!src ? (
+        <Grid cols={3}>
+          {LOAD_TYPES.map((t) => (
+            <Field key={t} label={`${t} (lb, unfactored)`}>
+              <NumberInput value={R[t]} onChange={(v) => upd({ R: { ...R, [t]: v ?? 0 } })} />
+            </Field>
+          ))}
+        </Grid>
+      ) : null}
+    </>
+  );
+}
+
+type Piece = WoodConnectionSpec["main"];
+
+function PieceFields({ v, onChange, label }: { v: Piece; onChange: (x: Partial<Piece>) => void; label: string }) {
+  return (
+    <>
+      <SawnFields species={v.species} grade={v.grade} size={v.size} sizes={SAWN_SIZES} onChange={onChange} />
+      <Grid cols={4}>
+        <Field label="Plies">
+          <NumberInput value={v.plies} min={1} max={4} step="1" onChange={(x) => onChange({ plies: x ?? 1 })} />
+        </Field>
+        <Field label="Load to grain">
+          <Select
+            value={String(v.theta) as "0" | "90"}
+            options={[
+              { value: "90", label: "Perpendicular (beam)" },
+              { value: "0", label: "Parallel (post / tie)" },
+            ]}
+            onChange={(x) =>
+              onChange({ theta: x === "0" ? 0 : 90, loadedEdge: x === "0" ? undefined : (v.loadedEdge ?? 3) })
+            }
+          />
+        </Field>
+        <Field label={v.theta === 90 ? "End dist. to nearest row (in)" : "End dist. to nearest fastener (in)"}>
+          <NumberInput value={v.end} min={0.5} onChange={(x) => onChange({ end: x ?? v.end })} />
+        </Field>
+        {v.theta === 90 ? (
+          <Field label="Loaded edge to nearest fastener (in)">
+            <NumberInput value={v.loadedEdge} min={0.5} onChange={(x) => onChange({ loadedEdge: x ?? 3 })} />
+          </Field>
+        ) : (
+          <span />
+        )}
+      </Grid>
+      {v.theta === 90 ? (
+        <Check
+          checked={v.nearEnd !== false}
+          onChange={(x) => onChange({ nearEnd: x })}
+          label={`${label} connection within 5d of the member end (NDS 3.4.3.3(a): (d_e/d)² reduction)`}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function WoodConnectionEditor({ p, m, upd }: { p: Project; m: WoodConnectionSpec; upd: Upd<WoodConnectionSpec> }) {
+  const lag = m.fastener.type === "lag";
+  const dias = lag ? LAG_DIAMETERS : BOLT_DIAMETERS;
+  return (
+    <>
+      <Section title="Bolted / lag-screwed wood connection">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Fastener">
+            <Select
+              value={m.fastener.type}
+              options={[
+                { value: "bolt", label: "Bolts (A307)" },
+                { value: "lag", label: "Lag screws" },
+              ]}
+              onChange={(v) =>
+                upd({
+                  fastener: v === "lag" ? { type: "lag", D: 0.5, length: 6 } : { type: "bolt", D: 0.75 },
+                  shear: v === "lag" ? "single" : m.shear,
+                })
+              }
+            />
+          </Field>
+          <Field label="Diameter">
+            <Select
+              value={String(m.fastener.D)}
+              options={dias.map((d) => ({ value: String(d), label: frac(d) }))}
+              onChange={(v) => upd({ fastener: { ...m.fastener, D: Number(v) } })}
+            />
+          </Field>
+          {lag ? (
+            <Field label="Lag length under head (in)">
+              <NumberInput
+                value={m.fastener.length}
+                min={2}
+                onChange={(v) => upd({ fastener: { ...m.fastener, length: v ?? 6 } })}
+              />
+            </Field>
+          ) : (
+            <Field label="Shear">
+              <Select
+                value={m.shear}
+                options={[
+                  { value: "single", label: "Single (one side member)" },
+                  { value: "double", label: "Double (side members each face)" },
+                ]}
+                onChange={(v) => upd({ shear: v })}
+              />
+            </Field>
+          )}
+        </Grid>
+        <Check checked={m.wet} onChange={(v) => upd({ wet: v })} label="Wet service (C_M = 0.7)" />
+        <ConnectionLoadFields p={p} m={m} upd={upd} />
+      </Section>
+      <Section title="Main member (receives the fastener threads / bolt nut side)">
+        <PieceFields v={m.main} label="Main member" onChange={(x) => upd({ main: { ...m.main, ...x } })} />
+      </Section>
+      <Section title={m.shear === "double" ? "Side members (each face)" : "Side member"}>
+        <Field label="Side member">
+          <Select
+            value={m.side.kind}
+            options={[
+              { value: "wood", label: "Wood" },
+              { value: "steel", label: "Steel plate (A36)" },
+            ]}
+            onChange={(v) =>
+              upd({
+                side:
+                  v === "steel"
+                    ? { kind: "steel", t: 0.25, w: 5, end: 1.5, grade: "A36-PL" }
+                    : { kind: "wood", species: "DF-L", grade: "No.1", size: "6x6", plies: 1, theta: 0, end: 6 },
+              })
+            }
+          />
+        </Field>
+        {m.side.kind === "wood" ? (
+          <PieceFields
+            v={m.side}
+            label="Side member"
+            onChange={(x) => upd({ side: { ...(m.side as Piece & { kind: "wood" }), ...x } })}
+          />
+        ) : (
+          <Grid cols={3}>
+            <Field label="Plate thickness">
+              <Select
+                value={String(m.side.t)}
+                options={[0.1875, 0.25, 0.3125, 0.375, 0.5, 0.625].map((t) => ({ value: String(t), label: frac(t) }))}
+                onChange={(v) => upd({ side: { ...(m.side as SteelSidePlate), t: Number(v) } })}
+              />
+            </Field>
+            <Field label="Plate width across the load (in)">
+              <NumberInput
+                value={m.side.w}
+                min={2}
+                onChange={(v) => upd({ side: { ...(m.side as SteelSidePlate), w: v ?? 5 } })}
+              />
+            </Field>
+            <Field label="Plate end distance along the load (in)">
+              <NumberInput
+                value={m.side.end}
+                min={0.75}
+                onChange={(v) => upd({ side: { ...(m.side as SteelSidePlate), end: v ?? 1.5 } })}
+              />
+            </Field>
+          </Grid>
+        )}
+      </Section>
+      <Section title="Fastener pattern (rows run with the load)">
+        <Grid cols={4}>
+          <Field label="Fasteners per row n">
+            <NumberInput value={m.n} min={1} max={12} step="1" onChange={(v) => upd({ n: v ?? 1 })} />
+          </Field>
+          <Field label="Spacing in a row s (in)">
+            <NumberInput value={m.s} min={1} onChange={(v) => upd({ s: v ?? m.s })} />
+          </Field>
+          <Field label="Rows">
+            <NumberInput value={m.rows} min={1} max={6} step="1" onChange={(v) => upd({ rows: v ?? 1 })} />
+          </Field>
+          <Field label="Row spacing g (in)">
+            <NumberInput value={m.g} min={1} onChange={(v) => upd({ g: v ?? m.g })} />
+          </Field>
+        </Grid>
+        <Field label="Members loaded parallel to grain: fasteners bear">
+          <Select
+            value={m.sense}
+            options={[
+              { value: "compression", label: "Away from the member end (compression end distance)" },
+              { value: "tension", label: "Toward the member end (tension end distance, net section, tear-out)" },
+            ]}
+            onChange={(v) => upd({ sense: v })}
+          />
+        </Field>
+      </Section>
+    </>
+  );
+}
+
+type SteelSidePlate = Extract<WoodConnectionSpec["side"], { kind: "steel" }>;
+
+function SteelConnectionEditor({ p, m, upd }: { p: Project; m: SteelConnectionSpec; upd: Upd<SteelConnectionSpec> }) {
+  const src = p.members.find((x) => x.id === m.sourceId);
+  const b = m.bolt;
+  const setB = (x: Partial<SteelConnectionSpec["bolt"]>) => upd({ bolt: { ...b, ...x } });
+  return (
+    <>
+      <Section title="Steel shear connection">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={2}>
+          <Field label="Type">
+            <Select
+              value={m.type}
+              options={[
+                { value: "shearTab", label: "Single-plate shear tab (welded to support)" },
+                { value: "doubleAngle", label: "All-bolted double angle" },
+              ]}
+              onChange={(v) => upd({ type: v })}
+            />
+          </Field>
+          <Field label="Method">
+            <Select value={m.method} options={METHODS} onChange={(v) => upd({ method: v })} />
+          </Field>
+        </Grid>
+        <ConnectionLoadFields p={p} m={m} upd={upd} only={["steelBeam", "beam", "joist", "truss", "steelTruss"]} />
+        {src?.kind === "steelBeam" ? (
+          <Hint>
+            Beam section from {src.mark}: {src.shape} ({src.grade})
+          </Hint>
+        ) : (
+          <Grid cols={2}>
+            <Field label="Supported beam">
+              <Select
+                value={m.beam.shape}
+                options={W_SHAPES.map((x) => x.name)}
+                onChange={(v) => upd({ beam: { ...m.beam, shape: v } })}
+              />
+            </Field>
+            <Field label="Beam grade">
+              <Select
+                value={m.beam.grade}
+                options={gradeOptions(m.beam.shape)}
+                onChange={(v) => upd({ beam: { ...m.beam, grade: v } })}
+              />
+            </Field>
+          </Grid>
+        )}
+        <Grid cols={3}>
+          <Field label="Supporting element">
+            <TextInput
+              value={m.supporting.label}
+              onChange={(v) => upd({ supporting: { ...m.supporting, label: v } })}
+            />
+          </Field>
+          <Field label="Its thickness (in)">
+            <NumberInput
+              value={m.supporting.t}
+              min={0.125}
+              onChange={(v) => upd({ supporting: { ...m.supporting, t: v ?? m.supporting.t } })}
+            />
+          </Field>
+          <Field label="Its F_u (ksi)">
+            <NumberInput
+              value={m.supporting.Fu}
+              min={36}
+              onChange={(v) => upd({ supporting: { ...m.supporting, Fu: v ?? 65 } })}
+            />
+          </Field>
+        </Grid>
+      </Section>
+      <Section title="Bolts">
+        <Grid cols={4}>
+          <Field label="Diameter">
+            <Select
+              value={String(b.d)}
+              options={[0.625, 0.75, 0.875, 1].map((d) => ({ value: String(d), label: frac(d) }))}
+              onChange={(v) => setB({ d: Number(v) })}
+            />
+          </Field>
+          <Field label="Grade">
+            <Select
+              value={b.group}
+              options={[
+                { value: "A", label: "Group A (A325)" },
+                { value: "B", label: "Group B (A490)" },
+                { value: "A307", label: "A307" },
+              ]}
+              onChange={(v) => setB({ group: v })}
+            />
+          </Field>
+          <Field label="Threads">
+            <Select
+              value={b.threads}
+              options={[
+                { value: "N", label: "N — included in shear plane" },
+                { value: "X", label: "X — excluded" },
+              ]}
+              onChange={(v) => setB({ threads: v })}
+            />
+          </Field>
+          <Field label="Number in the row">
+            <NumberInput value={b.n} min={2} max={12} step="1" onChange={(v) => setB({ n: v ?? 2 })} />
+          </Field>
+        </Grid>
+        <Grid cols={4}>
+          <Field label="Spacing s (in)">
+            <NumberInput value={b.s} min={1.5} onChange={(v) => setB({ s: v ?? 3 })} />
+          </Field>
+          <Field label="Vertical edge L_ev (in)">
+            <NumberInput value={b.Lev} min={0.75} onChange={(v) => setB({ Lev: v ?? 1.5 })} />
+          </Field>
+          <Field label={m.type === "shearTab" ? "Plate horiz. edge L_eh (in)" : "Angle web-leg edge L_eh (in)"}>
+            <NumberInput value={b.Leh} min={0.75} onChange={(v) => setB({ Leh: v ?? 1.5 })} />
+          </Field>
+          <Field label="Bolt line to beam end (in)">
+            <NumberInput value={b.LehBeam} min={0.75} onChange={(v) => setB({ LehBeam: v ?? 1.75 })} />
+          </Field>
+        </Grid>
+      </Section>
+      {m.type === "shearTab" ? (
+        <Section title="Plate and weld">
+          <Grid cols={4}>
+            <Field label="Plate thickness">
+              <Select
+                value={String(m.plate.t)}
+                options={[0.25, 0.3125, 0.375, 0.5, 0.625].map((t) => ({ value: String(t), label: frac(t) }))}
+                onChange={(v) => upd({ plate: { ...m.plate, t: Number(v) } })}
+              />
+            </Field>
+            <Field label="Weld line to bolt line a (in)">
+              <NumberInput value={m.plate.a} min={1.5} onChange={(v) => upd({ plate: { ...m.plate, a: v ?? 3 } })} />
+            </Field>
+            <Field label="Fillet weld size">
+              <Select
+                value={String(m.weld.w)}
+                options={[0.1875, 0.25, 0.3125, 0.375].map((t) => ({ value: String(t), label: frac(t) }))}
+                onChange={(v) => upd({ weld: { ...m.weld, w: Number(v) } })}
+              />
+            </Field>
+            <Field label="F_EXX (ksi)">
+              <NumberInput value={m.weld.FEXX} min={60} onChange={(v) => upd({ weld: { ...m.weld, FEXX: v ?? 70 } })} />
+            </Field>
+          </Grid>
+        </Section>
+      ) : (
+        <Section title="Angles (2L, equal legs, A36)">
+          <Grid cols={3}>
+            <Field label="Leg (in)">
+              <Select
+                value={String(m.angle.leg)}
+                options={["3", "3.5", "4", "5"]}
+                onChange={(v) => upd({ angle: { ...m.angle, leg: Number(v) } })}
+              />
+            </Field>
+            <Field label="Thickness">
+              <Select
+                value={String(m.angle.t)}
+                options={[0.25, 0.3125, 0.375, 0.5].map((t) => ({ value: String(t), label: frac(t) }))}
+                onChange={(v) => upd({ angle: { ...m.angle, t: Number(v) } })}
+              />
+            </Field>
+            <Field label="Support-leg gage from heel (in)">
+              <NumberInput value={m.angle.g} min={1} onChange={(v) => upd({ angle: { ...m.angle, g: v ?? 2.5 } })} />
+            </Field>
+          </Grid>
+        </Section>
+      )}
     </>
   );
 }

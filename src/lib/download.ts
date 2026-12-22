@@ -31,9 +31,6 @@ export function prepareDownloads(): Promise<DownloadsNs | null> {
   return nsPromise;
 }
 
-/** true when this view can hand over real files (download or viewer save). */
-export const canDownload = () => !inViewer() || !!ns;
-
 function copyText(text: string): Promise<boolean> {
   try {
     return navigator.clipboard.writeText(text).then(

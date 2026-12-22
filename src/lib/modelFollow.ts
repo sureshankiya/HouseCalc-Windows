@@ -1,0 +1,148 @@
+/**
+ * The design follows the model, as in an analysis program: after an edit in the 3D model, members whose
+ * design lengths, spans and load path agreed with the drawn geometry before the edit are brought back
+ * into agreement with it. What was entered on purpose — a design length that differs from the drawn
+ * one, links the geometry does not show — is never touched.
+ */
+
+import { fmtFtIn } from "@/engine/core/fmt";
+import type { MemberSpec, Project } from "@/engine/project/schema";
+import { autoLink } from "./loadPath";
+import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
+import { ownMark } from "./modelDraw";
+
+/** every location as a member of its own, id "<id>#<k>", so each is checked */
+const byLocation = (p: Project): Project => ({
+  ...p,
+  members: p.members.flatMap((m): MemberSpec[] => {
+    if (!m.plan?.also?.length) return [{ ...m, id: `${m.id}#0` }];
+    const { also, ...plan } = m.plan;
+    return [plan, ...also.map((c) => ({ ...plan, ...c }))].map((pl, k) => ({ ...m, id: `${m.id}#${k}`, plan: pl }));
+  }),
+});
+
+/** a design length is the drawn one within 5/8 in. */
+const TOL = 0.05;
+const checksOf = (p: Project) => {
+  const by = new Map<string, LengthCheck[]>();
+  for (const c of lengthChecks(byLocation(p), TOL)) {
+    const id = c.id.slice(0, c.id.lastIndexOf("#"));
+    by.set(id, [...(by.get(id) ?? []), c]);
+  }
+  return by;
+};
+/** the one design covers this location: not longer than designed, and on the same supports */
+const covered = (c: LengthCheck) => c.drawn <= c.design && c.field !== "spans";
+const locK = (c: LengthCheck) => Number(c.id.slice(c.id.lastIndexOf("#") + 1));
+const fieldOf = (c: LengthCheck) => (c.field === "spans" ? "span" : c.field);
+const count = (m: MemberSpec) => 1 + (m.plan?.also?.length ?? 0);
+
+const placedLinks = (p: Project) => {
+  const on = new Set(p.members.filter((m) => m.plan).map((m) => m.id));
+  return (m: MemberSpec) => (on.has(m.id) ? m.links.filter((l) => on.has(l.sourceId)) : []);
+};
+const unlinked = (p: Project): Project => {
+  const placed = placedLinks(p);
+  return {
+    ...p,
+    members: p.members.map((m) => {
+      const drop = new Set(placed(m));
+      return drop.size ? ({ ...m, links: m.links.filter((l) => !drop.has(l)) } as MemberSpec) : m;
+    }),
+  };
+};
+const linkKeys = (p: Project) => {
+  const placed = placedLinks(p);
+  const r = (v?: number) => (v === undefined ? "" : v.toFixed(1));
+  return p.members
+    .flatMap((m) =>
+      placed(m).map((l) => [m.id, l.sourceId, l.support, l.kind, l.factor, r(l.x), r(l.x1), r(l.x2)].join("|")),
+    )
+    .sort()
+    .join();
+};
+
+/** projects whose load path is the one their geometry gives (made here, or found so) */
+const connected = new WeakMap<Project, boolean>();
+/** the links between the placed members are exactly those the geometry gives (true with none placed) */
+export function isConnected(p: Project): boolean {
+  let v = connected.get(p);
+  if (v === undefined) connected.set(p, (v = linkKeys(p) === linkKeys(autoLink(unlinked(p)).project)));
+  return v;
+}
+
+/** the load path of the placed members taken again from the geometry; links to members off the model stay */
+export function reconnect(p: Project): Project {
+  const { project } = autoLink(unlinked(p));
+  connected.set(project, true);
+  return project;
+}
+
+/** the drawn length of a check, a beam on several supports as its spans */
+export const drawnText = (c: LengthCheck) =>
+  c.layout
+    ? [c.layout.left, ...c.layout.spans, c.layout.right]
+        .filter(Boolean)
+        .map((v) => fmtFtIn(v))
+        .join(" + ")
+    : fmtFtIn(c.field === "run" ? c.drawn * 2 : c.drawn);
+
+/**
+ * Design lengths that agreed with the model before the edit, set from it again. A mark drawn at several
+ * places is designed for its longest; a place that outgrows it gets a mark of its own. sizesOnly: heights
+ * of the members the edit did not touch (a beam above became deeper).
+ */
+function settle(before: Project, after: Project, sizesOnly = false): { project: Project; notes: string[] } {
+  const old = checksOf(before);
+  const was = new Map(before.members.map((m) => [m.id, m]));
+  const edited = new Map(after.members.map((m) => [m.id, m]));
+  const notes: string[] = [];
+  let p = after;
+  // a length set here changes what is clear below it: a few rounds settle it
+  for (let round = 0; round < 4; round++) {
+    let changed = false;
+    for (const [id, all] of checksOf(p)) {
+      for (const field of new Set(all.map(fieldOf))) {
+        const list = all.filter((c) => fieldOf(c) === field);
+        const o = was.get(id);
+        if (sizesOnly && (field !== "height" || !o || o !== edited.get(id))) continue;
+        if (o) {
+          // entered on purpose: a member not on the model before, or a design with a length of its own
+          const w = (old.get(id) ?? []).filter((c) => fieldOf(c) === field);
+          if (!o.plan || w.length === count(o) || !w.every(covered)) continue;
+        }
+        const set = (q: Project, to: string, c: LengthCheck) => {
+          notes.push(`${q.members.find((x) => x.id === to)!.mark} ${field} ${drawnText(c)}`);
+          changed = true;
+          return setLengthFromModel(q, { ...c, id: to });
+        };
+        const top = list.reduce((x, c) => (c.drawn > x.drawn ? c : x));
+        const slight = field === "height" && top.drawn > top.design && top.drawn - top.design <= 1;
+        if (slight || list.length === count(p.members.find((x) => x.id === id)!)) {
+          if (top.settable) p = set(p, id, top);
+          continue;
+        }
+        const out = list.filter((c) => !covered(c) && c.settable).sort((a, b) => locK(b) - locK(a));
+        for (const c of out) {
+          const r = ownMark(p, { id, k: locK(c) });
+          p = set(r.project, r.id, c);
+        }
+        // the locations are renumbered: other lengths of this member in the next round
+        if (out.length) break;
+      }
+    }
+    if (!changed) break;
+  }
+  return { project: p, notes: [...new Set(notes)] };
+}
+
+/** an edit of the model, with the design lengths and the load path brought along */
+export function follow(before: Project, after: Project): { project: Project; notes: string[] } {
+  if (after === before) return { project: after, notes: [] };
+  const r = settle(before, after);
+  return isConnected(before) ? { ...r, project: reconnect(r.project) } : r;
+}
+
+/** any other edit: a size changed in the properties changes the clear height of the walls and posts below */
+export const followSizes = (before: Project, after: Project): Project =>
+  after.members === before.members || !after.members.some((m) => m.plan) ? after : settle(before, after, true).project;

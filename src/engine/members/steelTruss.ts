@@ -16,7 +16,7 @@
  * Units: geometry ft, forces lb (reported in kip on the sheet), steel checks in kip / ksi / in.
  */
 
-import { asdCombinations, combine, relevantCombinations, type Combination } from "../core/combos";
+import { asdCombinations, relevantCombinations, type Combination } from "../core/combos";
 import { fmt } from "../core/fmt";
 import { LOAD_TYPES, zeroLoads, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
@@ -43,15 +43,7 @@ import {
   type LoadLine,
 } from "./common";
 import { steelCombos } from "./steel";
-import {
-  K_VERIFY,
-  rectKGap,
-  toeGaps,
-  rectLimits,
-  rectTY,
-  type JointBranch,
-  type JointMember,
-} from "../design/hssJoints";
+import { K_VERIFY, rectKGap, toeGaps, rectLimits, rectTY, type JointMember } from "../design/hssJoints";
 import type { LimitState } from "../design/connections";
 import type { MemberReaction, MemberResultBase } from "./types";
 

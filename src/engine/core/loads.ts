@@ -9,15 +9,6 @@ export type LoadType = (typeof LOAD_TYPES)[number];
 
 export type LoadVector = Record<LoadType, number>;
 
-export const LOAD_TYPE_LABEL: Record<LoadType, string> = {
-  D: "Dead",
-  L: "Floor live",
-  Lr: "Roof live",
-  S: "Snow",
-  W: "Wind",
-  E: "Seismic",
-};
-
 export const zeroLoads = (): LoadVector => ({ D: 0, L: 0, Lr: 0, S: 0, W: 0, E: 0 });
 
 export function addLoads(a: LoadVector, b: LoadVector, k = 1): LoadVector {
@@ -33,5 +24,3 @@ export function scaleLoads(a: LoadVector, k: number): LoadVector {
 }
 
 export const loadVector = (partial: Partial<LoadVector>): LoadVector => ({ ...zeroLoads(), ...partial });
-
-export const isZeroVector = (a: LoadVector, tol = 1e-9) => LOAD_TYPES.every((t) => Math.abs(a[t]) <= tol);

@@ -16,14 +16,7 @@ import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { issuedNoteLine } from "@/engine/project/drawingData";
 import { STEEL_TRUSS_PATTERNS } from "@/engine/members/steelTruss";
-import {
-  contextOf,
-  generateNotes,
-  hardwareSchedule,
-  type AnyResult,
-  type Project,
-  type ProjectDesign,
-} from "@/engine/project";
+import { contextOf, generateNotes, hardwareSchedule, type AnyResult, type ProjectDesign } from "@/engine/project";
 import {
   B,
   DataTable,
@@ -32,12 +25,15 @@ import {
   SectionHead,
   Sheet,
   SheetTitle,
+  Status,
   TextRow,
   TR,
   eq,
   scrubText,
   useFinal,
 } from "../report/primitives";
+import { buildModel3D } from "@/lib/model3d";
+import { Figure, PhysicalFigure, RatioLegend } from "./FrameFigures";
 import { issuedAssumptions, issuedSource } from "./blocks";
 import type { PackageCheck, SheetEntry } from "../report/package";
 import {
@@ -85,6 +81,10 @@ export function spansText(r: AnyResult): string {
       return `${fmtFtIn(r.input.Lf)} long`;
     case "tieIn":
       return "—";
+    case "woodConnection":
+      return `${r.nf} fasteners`;
+    case "steelConnection":
+      return `${r.input.bolt.n} bolts`;
     case "woodTruss":
     case "steelTruss":
       return fmtFtIn(r.input.span);
@@ -136,6 +136,11 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
       <tr>
         <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
           Structural calculations
+          {entries.some((e) => e.kind === "member-summary") ? (
+            <div className="text-[10pt] font-normal normal-case tracking-normal">
+              Summary report — governing results only; detailed calculations are in the full report
+            </div>
+          ) : null}
         </td>
       </tr>
       <tr>
@@ -213,9 +218,12 @@ export function SummarySheet({
   const final = useFinal();
   const rows: React.ReactNode[][] = [];
   let i = 0;
-  for (const e of entries) {
-    if (e.kind !== "member") continue;
-    const o = design.outcomes.get(e.memberId!);
+  const listed = entries.flatMap((e) =>
+    (e.memberIds ?? (e.memberId ? [e.memberId] : [])).map((id) => ({ id, label: e.label })),
+  );
+  const model = buildModel3D(m.project, design);
+  for (const e of listed) {
+    const o = design.outcomes.get(e.id);
     i += 1;
     if (!o?.result) {
       rows.push([
@@ -239,9 +247,7 @@ export function SummarySheet({
       spansText(r),
       f3(r.governing.ratio),
       e.label,
-      <b key="p" className="italic">
-        {r.pass ? "PASS" : "FAIL"}
-      </b>,
+      <Status key="p" pass={r.pass} />,
     ]);
   }
   return (
@@ -252,8 +258,13 @@ export function SummarySheet({
         head={["Sheet", "Contents"]}
         align={["right", "left"]}
         small
-        rows={entries.map((e) => [e.label, e.group ? `${e.group}: ${e.title}` : e.title])}
+        rows={entries.map((e) => [e.label, e.group && e.memberId ? `${e.group}: ${e.title}` : e.title])}
       />
+      {model?.members.length ? (
+        <Figure n={1} title="Structural model coloured by governing D/C (isometric)" note={<RatioLegend />}>
+          <PhysicalFigure model={model} dc />
+        </Figure>
+      ) : null}
       <DataTable
         caption="Framing schedule — summary of member checks"
         head={["#", "Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}
@@ -264,7 +275,11 @@ export function SummarySheet({
       <SectionHead title="Package checks" />
       {/* final issue prints the passing checks only; open items are in the app's Validation panel */}
       {(final ? checks.filter((c) => c.ok) : checks).map((c, k) => (
-        <TR key={k} desc={c.ok ? "OK" : "ATTENTION"} expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>} />
+        <TR
+          key={k}
+          desc={c.ok ? <Status pass>OK</Status> : <Flag>ATTENTION</Flag>}
+          expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>}
+        />
       ))}
     </Sheet>
   );
@@ -337,6 +352,30 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
       return [["Cold-formed steel", `${r.input.shape} purlin, F_y = ${fmt(r.input.Fy / 1000, 0)} ksi (AISI S100)`]];
     case "connector":
       return [["Connectors", `${r.item.manufacturer} connectors`]];
+    case "woodConnection":
+      return [
+        ["Wood", `${r.input.main.species} ${r.input.main.grade}`],
+        ["Bolts / lag screws", r.input.fastener.type === "lag" ? "Lag screws, ASME B18.2.1" : "Bolts, ASTM A307"],
+        ...(r.input.side.kind === "steel"
+          ? [["Structural steel", `Side plates: ${steelGrade(r.input.side.grade).label}`] as [string, string]]
+          : []),
+      ];
+    case "steelConnection":
+      return [
+        [
+          "Structural steel",
+          `Connection material: ${steelGrade(r.input.type === "shearTab" ? r.input.plate.grade : r.input.angle.grade).label}`,
+        ],
+        [
+          "Bolts",
+          r.input.bolt.group === "A307"
+            ? "ASTM A307"
+            : `ASTM F3125 Grade ${r.input.bolt.group === "A" ? "A325" : "A490"}`,
+        ],
+        ...(r.input.type === "shearTab"
+          ? [["Welding", `E${r.input.weld.FEXX}XX electrodes, AWS D1.1`] as [string, string]]
+          : []),
+      ];
     case "transfer":
     case "uplift":
       return [["Connectors", "Nails / connectors per the shear transfer and uplift schedules"]];
@@ -765,7 +804,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
 }
 
 const byMark = <T extends { mark: string }>(a: T, b: T) => a.mark.localeCompare(b.mark, undefined, { numeric: true });
-const pf = (r: { pass: boolean }) => (r.pass ? "PASS" : "FAIL");
+const pf = (r: { pass: boolean }) => <Status pass={r.pass} />;
 
 export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const ft = footers(m);
@@ -794,6 +833,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const cws = of("masonryWall");
   const hfs = of("holdownFooting");
   const tis = of("tieIn");
+  const cons = [...of("woodConnection"), ...of("steelConnection")];
   const rws = of("retainingWall");
   const gps = of("guardPost");
   const css = of("cfsWall");
@@ -1229,7 +1269,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
                 x.model,
                 `${f0(x.spacing)}" o.c.`,
                 `${f0(x.F)} / ${f0(x.capacity)}`,
-                x.F <= x.capacity ? "OK" : "FAIL",
+                <Status key="s" pass={x.F <= x.capacity}>
+                  {x.F <= x.capacity ? "OK" : "FAIL"}
+                </Status>,
               ]),
             ),
           ]}
@@ -1304,6 +1346,21 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             `${f1(r.input.hef)}"`,
             `${r.input.product.name} (${r.input.product.report})`,
             `${f0(r.perFoot.phiNn)} / ${f0(r.perFoot.phiVn)}`,
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {cons.length ? (
+        <DataTable
+          caption="Connection schedule"
+          head={["Mark", "Type", "Connection", "Load from", "Gov. D/C", "Result"]}
+          small
+          rows={cons.map((r) => [
+            r.mark,
+            r.title,
+            r.callout,
+            r.input.source || "entered",
+            f3(r.governing.ratio),
             pf(r),
           ])}
         />

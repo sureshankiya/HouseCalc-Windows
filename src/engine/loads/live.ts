@@ -150,13 +150,6 @@ export function liveLoad(
     : { psf: d.ibc, ref: `${c?.building ?? "IBC"} ${d.refIbc}`, label: d.label };
 }
 
-/** Guard and handrail loads, both bases (IRC Table R301.5; IBC 1607.9). */
-export const GUARD_LOADS = {
-  concentrated: 200,
-  infill: 50,
-  ref: "IRC Table R301.5 / IBC 1607.9",
-} as const;
-
 export interface RoofLiveReduction {
   L0: number;
   At: number;

@@ -124,6 +124,33 @@ const common = {
   /** inputs still to be entered (e.g. from a drawing-data conversion); each prints VERIFY */
   pendingInputs: z.array(z.string()).optional(),
   links: z.array(linkedLoadSchema).default([]),
+  /**
+   * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
+   * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a
+   * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
+   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area;
+   * roof the roof form of a rafter area (hip: all four sides slope); a retaining wall holds its soil on
+   * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
+   * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z;
+   * s0: for a beam drawn longer than its design span (part of it seated on a wall), where the design's
+   * first support sits along (x1, y1) → (x2, y2), ft (default: the design span centred on the line)
+   */
+  plan: z
+    .object({
+      x1: num,
+      y1: num,
+      x2: num.optional(),
+      y2: num.optional(),
+      z: num.default(0),
+      dir: z.enum(["X", "Y"]).optional(),
+      rise: nonneg.optional(),
+      roof: z.enum(["gable", "hip"]).optional(),
+      s0: nonneg.optional(),
+      also: z
+        .array(z.object({ x1: num, y1: num, x2: num.optional(), y2: num.optional(), z: num.optional() }))
+        .optional(),
+    })
+    .optional(),
 };
 
 export const joistSpecSchema = z.object({
@@ -856,6 +883,65 @@ export const tieInSpecSchema = z.object({
   shearFriction: z.object({ Vu: nonneg, roughened: z.boolean(), Ac: pos }).optional(),
 });
 
+const woodPieceSchema = z.object({
+  species: speciesSchema,
+  grade: gradeSchema,
+  size: z.string(),
+  plies: z.number().int().min(1).max(4).default(1),
+  theta: z.union([z.literal(0), z.literal(90)]),
+  end: pos,
+  loadedEdge: pos.optional(),
+  nearEnd: z.boolean().optional(),
+});
+
+/** bolted / lag-screwed wood connection (NDS Ch. 12); load from a member reaction or entered */
+export const woodConnectionSpecSchema = z.object({
+  kind: z.literal("woodConnection"),
+  ...common,
+  fastener: z.object({ type: z.enum(["bolt", "lag"]), D: pos, length: pos.optional() }),
+  main: woodPieceSchema,
+  side: z.discriminatedUnion("kind", [
+    woodPieceSchema.extend({ kind: z.literal("wood") }),
+    z.object({ kind: z.literal("steel"), t: pos, w: pos, end: pos, grade: z.string() }),
+  ]),
+  shear: z.enum(["single", "double"]),
+  n: z.number().int().min(1).max(12),
+  s: pos,
+  rows: z.number().int().min(1).max(6),
+  g: pos,
+  sense: z.enum(["tension", "compression"]).default("tension"),
+  wet: z.boolean().default(false),
+  sourceId: z.string().optional(),
+  support: z.number().int().min(0).default(0),
+  R: loadVectorSchema.optional(),
+});
+
+/** steel simple shear connection (AISC 360): shear tab or all-bolted double angle */
+export const steelConnectionSpecSchema = z.object({
+  kind: z.literal("steelConnection"),
+  ...common,
+  type: z.enum(["shearTab", "doubleAngle"]),
+  method: z.enum(["LRFD", "ASD"]),
+  beam: z.object({ shape: z.string(), grade: z.string() }),
+  supporting: z.object({ label: z.string(), t: pos, Fu: pos }),
+  bolt: z.object({
+    d: pos,
+    group: z.enum(["A307", "A", "B"]),
+    threads: z.enum(["N", "X"]),
+    n: z.number().int().min(1).max(12),
+    s: pos,
+    Lev: pos,
+    Leh: pos,
+    LehBeam: pos,
+  }),
+  plate: z.object({ t: pos, grade: z.string(), a: pos }),
+  weld: z.object({ w: pos, FEXX: pos }),
+  angle: z.object({ leg: pos, t: pos, grade: z.string(), g: pos }),
+  sourceId: z.string().optional(),
+  support: z.number().int().min(0).default(0),
+  R: loadVectorSchema.optional(),
+});
+
 const trussLumberSchema = z.object({ species: speciesSchema, grade: gradeSchema, size: z.string() });
 
 export const retainingWallSpecSchema = z.object({
@@ -1346,6 +1432,8 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   masonryWallSpecSchema,
   holdownFootingSpecSchema,
   tieInSpecSchema,
+  woodConnectionSpecSchema,
+  steelConnectionSpecSchema,
   woodTrussSpecSchema,
   steelTrussSpecSchema,
   retainingWallSpecSchema,
@@ -1486,7 +1574,17 @@ export const assemblySchema = z.object({
 export const structureSchema = z.object({
   id: z.string(),
   name: z.string(),
-  levels: z.array(z.object({ id: z.string(), name: z.string(), number: z.number().int().min(0) })).min(1),
+  levels: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        number: z.number().int().min(0),
+        /** 3D model datum: elevation the level's walls and posts stand on (top of slab / subfloor), ft */
+        elevation: num.optional(),
+      }),
+    )
+    .min(1),
 });
 
 export const drawingSchema = z.object({
@@ -1545,6 +1643,8 @@ export const projectSchema = z.object({
         hideClient: z.boolean().optional(),
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
+        /** full = every calculation sheet (default); summary = short report, one result card per member */
+        format: z.enum(["full", "summary"]).optional(),
         /** member note box colour (CSS colour; absent = black) */
         noteColor: z.string().optional(),
       })
@@ -1627,6 +1727,14 @@ export const projectSchema = z.object({
     )
     .optional(),
   lateral: lateralSchema.optional(),
+  /** print the 3D frame analysis sheet in the calculation package (absent / false: the package without it) */
+  frameReport: z.boolean().optional(),
+  /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */
+  buildingReport: z.boolean().optional(),
+  /** add the framing plans drawn from the 3D model (foundation, wall layout, floor / roof framing) to the permit set */
+  framingPlans: z.boolean().optional(),
+  /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
+  grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
   drawings: z.array(drawingSchema).default([]),
   review: z.array(reviewItemSchema).default([]),
   notes: z.string().default(""),
@@ -1668,6 +1776,8 @@ export type LedgerSpec = z.infer<typeof ledgerSpecSchema>;
 export type MasonryWallSpec = z.infer<typeof masonryWallSpecSchema>;
 export type HoldownFootingSpec = z.infer<typeof holdownFootingSpecSchema>;
 export type TieInSpec = z.infer<typeof tieInSpecSchema>;
+export type WoodConnectionSpec = z.infer<typeof woodConnectionSpecSchema>;
+export type SteelConnectionSpec = z.infer<typeof steelConnectionSpecSchema>;
 export type WoodTrussSpec = z.infer<typeof woodTrussSpecSchema>;
 export type SteelTrussSpec = z.infer<typeof steelTrussSpecSchema>;
 export type RetainingWallSpec = z.infer<typeof retainingWallSpecSchema>;

@@ -263,12 +263,3 @@ export function loadAssumptions(
   if (live?.override) out.push(fromOverride("Live load", `${fmt(live.psf, 1)} psf`, `${live.label} per ${live.ref}`));
   return out;
 }
-
-export const typeName: Record<LoadType, string> = {
-  D: "Dead",
-  L: "Live",
-  Lr: "Roof live",
-  S: "Snow",
-  W: "Wind",
-  E: "Seismic",
-};

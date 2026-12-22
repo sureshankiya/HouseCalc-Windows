@@ -196,13 +196,6 @@ export const f1 = (v: number) => fmt(v, 1);
 export const f2 = (v: number) => fmt(v, 2);
 export const f3 = (v: number) => fmt(v, 3);
 
-export const Sub = ({ b, s }: { b: React.ReactNode; s: React.ReactNode }) => (
-  <>
-    {b}
-    <sub>{s}</sub>
-  </>
-);
-
 export const unitOf = (u: string) => (u === "psi" ? "lb/in²" : u);
 
 /**
@@ -210,7 +203,7 @@ export const unitOf = (u: string) => (u === "psi" ? "lb/in²" : u);
  * subscripts on the sheets.
  */
 export function rich(text: string): React.ReactNode {
-  const re = /([A-Za-zφΩλψΔδθσγεταβμρℓ]'?)_([A-Za-z0-9,]+)/g;
+  const re = /([A-Za-zφΩλψΔδθσγεταβμρℓ]'?)_([A-Za-z0-9,Δθ]+)/g;
   const out: React.ReactNode[] = [];
   let last = 0;
   let k = 0;

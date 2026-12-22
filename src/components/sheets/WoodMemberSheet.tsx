@@ -24,6 +24,7 @@ import {
   TR,
   VerdictLine,
   eq,
+  Status,
 } from "../report/primitives";
 import { LoadingDiagram, ResultDiagrams, type DiagramGeometry } from "../report/diagrams";
 import { DesignBasis, f0, f1, f2, f3, footers, titleFields, type SheetMeta } from "./common";
@@ -1225,19 +1226,7 @@ export function WoodMemberSheet({
           </>
         }
       />
-      <ResultDiagrams
-        g={geomD}
-        x={d.diagrams.x}
-        Mmax={d.diagrams.Mmax}
-        Mmin={d.diagrams.Mmin}
-        shearX={d.diagrams.shearX}
-        Vmax={d.diagrams.Vmax}
-        Vmin={d.diagrams.Vmin}
-        defl={d.diagrams.defl}
-        comboLabel={d.diagrams.comboLabel}
-        deflLabel={d.diagrams.deflLabel}
-        patterned={d.diagrams.patterned}
-      />
+      <ResultDiagrams g={geomD} d={d.diagrams} />
       <SectionHead title="Strength in bending — NDS 3.3" />
       <BendingRows d={d} />
       {d.bendingNeg ? <BendingRows d={d} neg /> : null}
@@ -1253,7 +1242,12 @@ export function WoodMemberSheet({
           ["Selected member", <b key="s">{`${r.mark}: ${r.callout}`}</b>],
           ["Material", d.mat.speciesLabel],
           ["Governing load combination", r.governing.combo],
-          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"}`],
+          [
+            "Governing check",
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} />
+            </span>,
+          ],
           ["Deflection", govDeflection(r)],
           ["Reactions (max down)", r.reactions.map((x) => `${x.name} ${f0(x.maxDown)} lb`).join("; ")],
           [

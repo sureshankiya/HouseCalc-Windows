@@ -1,0 +1,249 @@
+/**
+ * Lightest standard sizes that pass every check of a member, tried in the full design (loads carried
+ * from other members included). Nothing is changed here: the caller applies a choice.
+ */
+
+import { fmt, fmtInFraction } from "@/engine/core/fmt";
+import { TJI_SERIES, tjiDepths } from "@/engine/data/ijoist";
+import { GLULAM_WIDTHS, PSL_WIDTHS, SCL_DEPTHS } from "@/engine/data/sections";
+import { steelShape, W_SHAPES, HSS_NAMES } from "@/engine/data/steel";
+import { dependencies, designProject } from "@/engine/project/design";
+import type { MemberSpec, Project } from "@/engine/project/schema";
+
+export interface SizeOption {
+  label: string;
+  member: MemberSpec;
+  ratio: number;
+  governing: string;
+}
+
+/** group: variants of one size (bar counts), of which only the lightest is offered */
+type Cand = { label: string; w: number; member: MemberSpec; group?: string };
+
+const SAWN = ["2x4", "2x6", "2x8", "2x10", "2x12"];
+const area = (size: string) => {
+  const [b, d] = size.split("x").map(Number);
+  return b * d;
+};
+
+/** dressed depth of a nominal size, near enough to rank by */
+const dress = (size: string) => {
+  const d = Number(size.split("x")[1]);
+  return d > 7 ? d - 0.75 : d - 0.5;
+};
+
+function candidates(m: MemberSpec): Cand[] {
+  const set = (label: string, w: number, patch: object): Cand => ({
+    label,
+    w,
+    member: { ...m, ...patch } as MemberSpec,
+  });
+  switch (m.kind) {
+    case "joist":
+    case "rafter":
+    case "ceilingJoist":
+      return SAWN.flatMap((size) =>
+        [24, 16, 12]
+          .filter((s) => s <= Math.max(16, m.spacing))
+          .map((spacing) => set(`${size} @ ${spacing} in. o.c.`, area(size) / spacing, { size, spacing })),
+      );
+    case "wall":
+      return ["2x4", "2x6", "2x8"].flatMap((size) =>
+        [16, 12].map((spacing) => set(`${size} @ ${spacing} in. o.c.`, area(size) / spacing, { size, spacing })),
+      );
+    case "ijoist":
+      return TJI_SERIES.flatMap((series, i) =>
+        tjiDepths(series).flatMap((depth) =>
+          [16, 12].map((spacing) =>
+            set(`${series} ${depth} @ ${spacing} in. o.c.`, (parseFloat(depth) * (10 + i)) / spacing, {
+              series,
+              depth,
+              spacing,
+            }),
+          ),
+        ),
+      );
+    case "beam":
+    case "post": {
+      const mat = m.material;
+      const mk = (label: string, w: number, patch: object) => {
+        const scl = "kind" in patch && patch.kind !== mat.kind;
+        return set(label, w, { material: scl ? patch : { ...mat, ...patch } });
+      };
+      const lvl = (product: string, plyWidth: number, plies: number, d: number) =>
+        mk(
+          `${plies > 1 ? `(${plies}) ` : ""}${fmtInFraction(plyWidth)} × ${fmtInFraction(d)} ${product}`,
+          plies * plyWidth * d,
+          {
+            kind: "scl",
+            product,
+            plies,
+            plyWidth,
+            d,
+          },
+        );
+      const LVL = (product: string, plyWidth: number) =>
+        SCL_DEPTHS.filter((d) => d >= 7.25).flatMap((d) => [1, 2, 3, 4].map((n) => lvl(product, plyWidth, n, d)));
+      if (mat.kind === "sawn") {
+        if (m.kind === "post")
+          return ["4x4", "4x6", "6x6", "6x8", "8x8"].map((size) => mk(size, area(size), { size, plies: 1 }));
+        return [
+          ...SAWN.slice(1).flatMap((size) =>
+            [2, 3, 4].map((n) => mk(`(${n}) ${size}`, 1.5 * dress(size) * n, { size, plies: n })),
+          ),
+          ...["4x6", "4x8", "4x10", "4x12", "6x8", "6x10", "6x12"].map((size) =>
+            mk(size, (Number(size[0]) - 0.5) * dress(size), { size, plies: 1 }),
+          ),
+          ...LVL("LVL 2.0E", 1.75),
+        ];
+      }
+      if (mat.kind === "glulam")
+        return GLULAM_WIDTHS.flatMap((b) =>
+          Array.from({ length: 13 }, (_, i) => (i + 4) * 1.5).map((d) =>
+            mk(`${fmt(b, 3)} × ${fmt(d, 1)} ${mat.combo}`, b * d, { b, d }),
+          ),
+        );
+      return mat.product.startsWith("PSL")
+        ? SCL_DEPTHS.filter((d) => d >= 9.25).flatMap((d) => PSL_WIDTHS.map((w) => lvl(mat.product, w, 1, d)))
+        : LVL(mat.product, mat.plyWidth);
+    }
+    case "steelBeam":
+    case "steelColumn": {
+      const names = m.shape.startsWith("HSS") ? HSS_NAMES : W_SHAPES.map((s) => s.name);
+      return names.map((shape) => set(shape, steelShape(shape).A, { shape }));
+    }
+    case "footing": {
+      const n0 = m.rebar?.count;
+      const steps = m.type === "pad" ? 0.5 : 0.25;
+      const out: Cand[] = [];
+      for (let B = m.type === "pad" ? 1.5 : 1; B <= (m.type === "pad" ? 8 : 4) + 1e-9; B += steps)
+        for (const h of [...new Set([m.h, 12, 18, 24])])
+          for (const count of n0 ? [2, 3, 4, 5, 6, 8, 10] : [undefined])
+            out.push({
+              group: `${B}x${h}`,
+              ...set(
+                `${fmt(B * 12, 0)}${m.type === "pad" ? ` × ${fmt(B * 12, 0)}` : " wide"} × ${fmt(h, 0)} in.${count ? `, (${count}) ${m.rebar!.size}` : ""}`,
+                B * (m.type === "pad" ? B : 1) * h + (count ?? 0) * 0.01,
+                {
+                  B,
+                  ...(m.type === "pad" ? { L: B } : {}),
+                  h,
+                  ...(count ? { rebar: { ...m.rebar!, count } } : {}),
+                },
+              ),
+            });
+      return out;
+    }
+    default:
+      return [];
+  }
+}
+
+export const canSize = (m: MemberSpec) => candidates(m).length > 0;
+
+const WOOD: Extract<MemberSpec, { kind: "beam" }>["material"][] = [
+  { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 },
+  { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
+  { kind: "scl", product: "PSL 2.2E", plies: 1, plyWidth: 3.5, d: 11.875 },
+  { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 },
+];
+const groupOf = (m: MemberSpec) =>
+  m.kind === "beam" || m.kind === "post"
+    ? m.material.kind === "sawn"
+      ? `Sawn ${m.material.species} ${m.material.grade}`
+      : m.material.kind === "glulam"
+        ? `Glulam ${m.material.combo}`
+        : m.material.product
+    : m.kind === "steelBeam" || m.kind === "steelColumn"
+      ? m.shape.startsWith("HSS")
+        ? "HSS"
+        : "W shapes"
+      : "Sizes";
+
+/**
+ * The standard sections a member can be given, in every material of its kind; within its own material
+ * the species, grade or combination stays. A footing keeps its bar count.
+ */
+export function sectionOptions(m: MemberSpec): { group: string; label: string; member: MemberSpec }[] {
+  const as: MemberSpec[] =
+    m.kind === "beam" || m.kind === "post"
+      ? [
+          m,
+          ...WOOD.filter((w) => w.kind !== m.material.kind || w.kind === "scl").map((material) => ({ ...m, material })),
+        ]
+      : m.kind === "steelBeam" || m.kind === "steelColumn"
+        ? [W_SHAPES[0].name, HSS_NAMES[0]].map((shape) => ({ ...m, shape }))
+        : [m];
+  const bars = m.kind === "footing" ? m.rebar?.count : undefined;
+  const seen = new Set<string>();
+  return as
+    .flatMap(candidates)
+    .filter((c) => bars === undefined || (c.member as { rebar?: { count?: number } }).rebar?.count === bars)
+    .filter((c) => !seen.has(c.label) && seen.add(c.label))
+    .map(({ label, member }) => ({ group: groupOf(member), label, member }));
+}
+
+/** members whose design needs the whole project (their demand is shared along a wall line) */
+const LATERAL = new Set<MemberSpec["kind"]>(["shearWall", "shearPanel", "diaphragm"]);
+
+/** the member and everything it takes load from */
+function upstream(p: Project, m: MemberSpec): Project {
+  const byId = new Map(p.members.map((x) => [x.id, x]));
+  const keep = new Set([m.id]);
+  const stack = [m.id];
+  while (stack.length)
+    for (const d of dependencies(byId.get(stack.pop()!)!))
+      if (byId.has(d) && !keep.has(d)) {
+        keep.add(d);
+        stack.push(d);
+      }
+  const members = p.members.filter((x) => keep.has(x.id));
+  return members.some((x) => LATERAL.has(x.kind)) ? p : { ...p, lateral: undefined, members };
+}
+
+/** the `n` lightest sizes that pass, lightest first */
+export function passingSizes(p: Project, m: MemberSpec, n = 5): SizeOption[] {
+  const sub = upstream(p, m);
+  const out: SizeOption[] = [];
+  const done = new Set<string>();
+  for (const c of candidates(m).sort((a, b) => a.w - b.w)) {
+    if (c.group && done.has(c.group)) continue;
+    const r = designProject({ ...sub, members: sub.members.map((x) => (x.id === m.id ? c.member : x)) }).outcomes.get(
+      m.id,
+    )?.result;
+    if (!r?.pass) continue;
+    if (c.group) done.add(c.group);
+    out.push({ label: c.label, member: c.member, ratio: r.governing.ratio, governing: r.governing.name });
+    if (out.length === n) break;
+  }
+  return out;
+}
+
+export interface Resize {
+  id: string;
+  mark: string;
+  /** D/C now (undefined: the member does not design) */
+  before?: number;
+  option?: SizeOption;
+}
+
+/**
+ * The lightest passing size for one failing member after another, down the load path, each with the
+ * sizes chosen before it in place. Members existing on site are left to the engineer.
+ */
+export async function sizeFailing(p: Project, onStep: (done: number, of: number) => void): Promise<Resize[]> {
+  const d = designProject(p);
+  const failing = d.order
+    .map((id) => p.members.find((m) => m.id === id)!)
+    .filter((m) => m.status === "new" && !d.outcomes.get(m.id)?.result?.pass && canSize(m));
+  let q = p;
+  const out: Resize[] = [];
+  for (const [i, m] of failing.entries()) {
+    onStep(i, failing.length);
+    await new Promise((r) => setTimeout(r)); // let the page draw between members
+    const option = passingSizes(q, m, 1)[0];
+    if (option) q = { ...q, members: q.members.map((x) => (x.id === m.id ? option.member : x)) };
+    out.push({ id: m.id, mark: m.mark, before: d.outcomes.get(m.id)?.result?.governing.ratio, option });
+  }
+  return out;
+}
