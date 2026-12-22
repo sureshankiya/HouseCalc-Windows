@@ -5,9 +5,6 @@ export function fmt(v: number, d = 2): string {
   return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
-/** Ratio to 3 decimals, the D/C convention used on the Tedds-style sheets. */
-export const fmtRatio = (v: number) => fmt(v, 3);
-
 /** Nearest 1/16 in. as a mixed fraction, e.g. 11.875 → 11-7/8. */
 export function fmtInFraction(inches: number, denom = 16): string {
   if (!Number.isFinite(inches)) return "—";
@@ -36,5 +33,3 @@ export function fmtFtIn(ft: number): string {
   }
   return `${sign}${f}′-${fmtInFraction(inch)}″`;
 }
-
-export const lbToKip = (lb: number) => lb / 1000;

@@ -10,7 +10,7 @@
 import { memberLength, type BeamLoad } from "../analysis/beam";
 import { asdCombinations, loadDurationFactor, relevantCombinations } from "../core/combos";
 import { fmt } from "../core/fmt";
-import { LOAD_TYPES, loadVector, type LoadType, type LoadVector } from "../core/loads";
+import { LOAD_TYPES, type LoadType, type LoadVector } from "../core/loads";
 import { nailDef, nailSingleShear, type NailShearResult } from "../design/dowel";
 import {
   beamStabilityFactor,
@@ -264,5 +264,3 @@ export function designCeilingJoist(ctx: DesignContext, j: CeilingJoistInput): Ce
     tension: ev.tension,
   };
 }
-
-export const zeroTension = (): LoadVector => loadVector({});

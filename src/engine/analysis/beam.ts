@@ -451,9 +451,3 @@ export function reactionEnvelope(a: BeamAnalysis, t: LoadType): { max: number[];
     });
   return { max, min };
 }
-
-/** Shear at a position for one load type (non-patterned), lb. */
-export function shearAt(a: BeamAnalysis, t: LoadType, x: number, side: "L" | "R"): number {
-  const r = a.byType[t];
-  return staticsAt(x, a.supports, r.R, r.loads, side).V;
-}

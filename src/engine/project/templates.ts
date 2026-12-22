@@ -38,6 +38,8 @@ import type {
   HandCalcSpec,
   HoldownFootingSpec,
   TieInSpec,
+  WoodConnectionSpec,
+  SteelConnectionSpec,
   WoodTrussSpec,
   SteelTrussSpec,
 } from "./schema";
@@ -72,6 +74,8 @@ export type NewMemberKind =
   | "concreteWall"
   | "holdownFooting"
   | "tieIn"
+  | "woodConnection"
+  | "steelConnection"
   | "woodTruss"
   | "steelTruss"
   | "retainingWall"
@@ -116,6 +120,8 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   concreteWall: "Concrete wall / stem wall (CW)",
   holdownFooting: "Shear-wall / hold-down footing (HF)",
   tieIn: "Tie-in to existing concrete — dowels / adhesive anchors (TI)",
+  woodConnection: "Bolted / lag-screwed wood connection — NDS Ch. 12 (WC)",
+  steelConnection: "Steel shear connection — shear tab / double angle (SCN)",
   woodTruss: "Wood truss — designed in HouseCalc (T)",
   steelTruss: "Steel roof truss (STR)",
   retainingWall: "Cantilever retaining wall (RW)",
@@ -569,6 +575,54 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         shearDir: "toward-edge",
         demand: { Nu: 0, Vu: 0, source: "" },
       } satisfies TieInSpec;
+    case "woodConnection": {
+      const src = p.members.find((m) => m.kind === "beam" || m.kind === "joist");
+      return {
+        kind: "woodConnection",
+        ...base,
+        fastener: { type: "bolt", D: 0.75 },
+        main: {
+          species: "DF-L",
+          grade: "No.2",
+          size: "4x10",
+          plies: 1,
+          theta: 90,
+          end: 4,
+          loadedEdge: 3,
+          nearEnd: true,
+        },
+        side: { kind: "wood", species: "DF-L", grade: "No.1", size: "6x6", plies: 1, theta: 0, end: 6 },
+        shear: "single",
+        n: 2,
+        s: 3,
+        rows: 1,
+        g: 3,
+        sense: "compression",
+        wet: false,
+        sourceId: src?.id,
+        support: 0,
+        R: src ? undefined : { ...zeroLoads(), D: 400, L: 600 },
+      } satisfies WoodConnectionSpec;
+    }
+    case "steelConnection": {
+      const src = p.members.find((m) => m.kind === "steelBeam");
+      return {
+        kind: "steelConnection",
+        ...base,
+        type: "shearTab",
+        method: src && src.kind === "steelBeam" ? src.method : "LRFD",
+        beam:
+          src && src.kind === "steelBeam" ? { shape: src.shape, grade: src.grade } : { shape: "W12x26", grade: "A992" },
+        supporting: { label: "column flange", t: 0.435, Fu: 65 },
+        bolt: { d: 0.75, group: "A", threads: "N", n: 3, s: 3, Lev: 1.5, Leh: 1.5, LehBeam: 1.75 },
+        plate: { t: 0.375, grade: "A36-PL", a: 3 },
+        weld: { w: 0.25, FEXX: 70 },
+        angle: { leg: 4, t: 0.375, grade: "A36", g: 2.5 },
+        sourceId: src?.id,
+        support: 0,
+        R: src ? undefined : { ...zeroLoads(), D: 6000, L: 9000 },
+      } satisfies SteelConnectionSpec;
+    }
     case "woodTruss":
       return {
         kind: "woodTruss",
@@ -871,14 +925,17 @@ export function supportCount(m: MemberSpec): number {
       return 1 + m.packs.length;
     case "post":
       return 1;
+    case "shearWall":
+      return 1;
     case "connector":
     case "footing":
-    case "shearWall":
     case "diaphragm":
     case "transfer":
     case "uplift":
     case "holdownFooting":
     case "tieIn":
+    case "woodConnection":
+    case "steelConnection":
     case "retainingWall":
     case "guardPost":
     case "shearPanel":
@@ -920,6 +977,8 @@ export function supportLabels(m: MemberSpec): string[] {
       return ["Base (line)", ...m.packs.map((k) => k.label || `Stud pack at ${k.x} ft`)];
     case "post":
       return ["Base"];
+    case "shearWall":
+      return ["Base (line, gravity)"];
     case "steelColumn":
       return ["Base", "Base shear"];
     case "basePlate":

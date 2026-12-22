@@ -698,6 +698,8 @@ describe("office defaults and jurisdiction presets", () => {
 });
 
 import { DEFAULT_HOUSE, houseInputErrors, houseWizard } from "@/engine/project";
+import { packageChecks } from "@/components/report/package";
+import { planSheets } from "@/lib/framingPlans";
 
 describe("house wizard", () => {
   it.each([
@@ -728,6 +730,64 @@ describe("house wizard", () => {
     }
     // every footing carries load linked from the walls above
     for (const f of p.members.filter((m) => m.kind === "footing")) expect(f.links.length).toBeGreaterThan(0);
+    // every reaction reaches a footing, the upper stud packs included (2844 Baily Ave portfolio run)
+    expect(packageChecks(p, d).find((c) => c.text.startsWith("Reactions not yet carried"))).toBeUndefined();
+    // gable-end shear walls of the first story each have a footing designed for overturning and uplift
+    const gables = p.members.filter((m) => m.kind === "shearWall" && m.levelId === "L1" && /gable/.test(m.description));
+    for (const g of gables)
+      expect(p.members.some((f) => f.kind === "holdownFooting" && f.sourceId === g.id)).toBe(true);
+    expect(gables.length).toBe(2);
+  });
+
+  it("crawl space, given openings, 2x4 studs (1320 La Presa Ave portfolio run): segments, HF per segment, plan sheets", () => {
+    const o = {
+      ...DEFAULT_HOUSE,
+      length: 40,
+      width: 35,
+      plate: 9.167,
+      plate2: 8.5,
+      roof: "trusses" as const,
+      floor: "ijoist" as const,
+      foundation: "crawl" as const,
+      studs: "2x4" as const,
+      openings: [
+        {
+          front: [
+            [5, 8.5],
+            [17.433, 3],
+            [27, 8.5],
+          ] as [number, number][],
+          left: [
+            [6.083, 6.5],
+            [23.48, 6.5],
+          ] as [number, number][],
+        },
+      ],
+    };
+    const p = houseWizard(newProject("C"), o);
+    const d = designProject(p);
+    const bad = p.members.flatMap((m) => {
+      const oc = d.outcomes.get(m.id)!;
+      return oc.error ? [`${m.mark}: ${oc.error}`] : oc.result!.pass ? [] : [`${m.mark}: ${oc.result!.governing.name}`];
+    });
+    expect(bad).toEqual([]);
+    expect(packageChecks(p, d).find((c) => c.text.startsWith("Reactions not yet carried"))).toBeUndefined();
+    // four full-height pieces on the front, three on the left gable, each with its own footing
+    const sw = p.members.filter((m) => m.kind === "shearWall" && m.levelId === "L1");
+    expect(sw.filter((m) => m.description.startsWith("Front")).length).toBe(4);
+    expect(sw.filter((m) => m.description.startsWith("Left")).length).toBe(3);
+    for (const m of sw) expect(p.members.some((f) => f.kind === "holdownFooting" && f.sourceId === m.id)).toBe(true);
+    // no slab; girders on posts on pads; 2x4 exterior walls
+    expect(p.slab).toBeUndefined();
+    expect(p.members.some((m) => m.kind === "post")).toBe(true);
+    expect(p.members.some((m) => m.kind === "footing" && m.type === "pad")).toBe(true);
+    expect(p.members.filter((m) => m.kind === "beam" && m.role !== "header").length).toBeGreaterThan(0);
+    // crawl-space floor framing on its own sheet, first-story headers on the second floor framing plan
+    const sheets = planSheets(p, d);
+    const marks = (t: string) => sheets.find((s) => s.title === t)!.items.map((l) => l.m.kind);
+    expect(marks("FIRST FLOOR FRAMING PLAN")).toContain("ijoist");
+    expect(marks("FOUNDATION PLAN")).not.toContain("ijoist");
+    expect(marks("SECOND FLOOR FRAMING PLAN")).toContain("beam");
   });
 
   it("rejects dimensions outside its range", () => {

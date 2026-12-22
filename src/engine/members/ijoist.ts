@@ -16,7 +16,7 @@ import { LOAD_TYPES, loadVector, type LoadType } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { governingCheck, type Check } from "../design/wood";
 import { tjiProps, type TjiDepth, type TjiProps, type TjiSeries } from "../data/ijoist";
-import { TABLES, tableStatusText } from "../data/library";
+import { tableStatusText } from "../data/library";
 import {
   extraToBeamLoads,
   loadAssumptions,
@@ -269,7 +269,7 @@ export function designIJoist(ctx: DesignContext, j: IJoistInput): IJoistResult {
     CD: gv.CD,
     unit: "lb",
   });
-  a.supports.forEach((xs, i) => {
+  a.supports.forEach((_, i) => {
     const end =
       i === 0
         ? (j.leftCantilever ?? 0) <= 0.25

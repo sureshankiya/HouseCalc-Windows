@@ -18,6 +18,8 @@ export type SheetKind =
   | "lateral"
   | "member"
   | "loadpath"
+  | "frame"
+  | "building"
   | "schedules"
   | "general-notes"
   | "assumptions";
@@ -63,6 +65,8 @@ const KIND_ORDER: Record<string, number> = {
   masonryWall: 9.8,
   holdownFooting: 10.5,
   tieIn: 10.8,
+  woodConnection: 9.2,
+  steelConnection: 7.6,
   woodTruss: 1,
   steelTruss: 1.2,
   retainingWall: 10.9,
@@ -124,6 +128,13 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Lateral analysis",
       title: "Seismic (ELF) and wind (MWFRS) story forces, wall-line distribution",
     });
+  if (p.lateral?.enabled && p.buildingReport)
+    out.push({
+      key: "building",
+      kind: "building",
+      section: "Building lateral analysis",
+      title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
+    });
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
       const o = design.outcomes.get(m.id);
@@ -147,6 +158,16 @@ export function buildPackage(p: Project, design: ProjectDesign): SheetEntry[] {
       section: "Load path",
       title: "Load-path summary — reactions carried from roof to foundation",
     },
+    ...(p.frameReport && frameAvailable(p)
+      ? [
+          {
+            key: "frame",
+            kind: "frame" as const,
+            section: "3D frame analysis",
+            title: "3D frame analysis — whole structure, member design vs frame, final results",
+          },
+        ]
+      : []),
     {
       key: "schedules",
       kind: "schedules",
@@ -243,6 +264,8 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "rafter" && o.result!.input.ridge === "board" && i === 1) return;
       // ledgers deliver their load into the wall they are anchored to (outside the member model)
       if (o.result!.kind === "ledger") return;
+      // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
+      if (o.result!.kind === "shearWall") return;
       if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`)) uncarried.push(`${o.result!.mark} ${r.name}`);
       if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`)) untied.push(`${o.result!.mark} ${r.name}`);
     });
@@ -358,3 +381,7 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
   }
   return out;
 }
+
+/** the 3D frame analysis needs at least two beams / posts placed on plan */
+export const frameAvailable = (p: Project) =>
+  p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2;

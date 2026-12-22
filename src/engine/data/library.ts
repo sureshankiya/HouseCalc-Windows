@@ -251,8 +251,6 @@ export const TABLES: Record<string, TableMeta> = {
   },
 };
 
-export const tableRef = (id: string) => TABLES[id];
-
 export function tableStatusText(id: string): string {
   const t = TABLES[id];
   if (!t) return "—";

@@ -61,7 +61,6 @@ export function rigidDistribution(
   const sum = (a: RigidLine[]) => a.reduce((s, l) => s + l.k, 0);
   const kX = sum(X);
   const kY = sum(Y);
-  const resisting = dir === "X" ? X : Y;
   const kR = dir === "X" ? kX : kY;
   if (!(kR > 0)) throw new Error(`Rigid distribution: no line stiffness in the ${dir} direction`);
   const ycr = kX > 0 ? X.reduce((s, l) => s + l.k * l.pos, 0) / kX : plan.Ly / 2;

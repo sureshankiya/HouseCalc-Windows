@@ -1,0 +1,575 @@
+/**
+ * Isometric figures of the 3D model for the frame-analysis sheet, drawn as SVG in minimal colour (greys, one accent for results, status colours for D/C)
+ * (prints and exports like the rest of the sheet, no WebGL): physical model, analytical model, deflected
+ * shape, shear, bending moment and axial force diagrams and footing reactions. Faces are drawn far to near (painter's order),
+ * so walls and members in front hide what is behind them.
+ */
+
+import type React from "react";
+import { combine, type Combination } from "@/engine/core/combos";
+import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
+import type { Project } from "@/engine/project";
+import type { FrameResult } from "@/lib/frameModel";
+import type { Model3D, Stick } from "@/lib/model3d";
+import { STATUS } from "../report/primitives";
+
+type P3 = [number, number, number];
+interface Prim {
+  pts: P3[];
+  close?: boolean;
+  fill?: string;
+  fillOpacity?: number;
+  stroke?: string;
+  w?: number;
+  dash?: string;
+  text?: string;
+  color?: string;
+  /** text anchor point offset in screen px */
+  dy?: number;
+  /** drawing order key (larger = nearer = later); default from the points */
+  depth?: number;
+}
+
+const C30 = Math.cos(Math.PI / 6);
+const S30 = Math.sin(Math.PI / 6);
+/** isometric view from +X +Y +Z: X to the right and down, Y to the left and down, Z up */
+const proj = (v: P3): [number, number] => [(v[0] - v[1]) * C30, (v[0] + v[1]) * S30 - v[2]];
+const depthOf = (pts: P3[]) => pts.reduce((s, v) => s + v[0] + v[1] + v[2], 0) / pts.length;
+const add = (a: P3, b: P3): P3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a: P3, k: number): P3 => [a[0] * k, a[1] * k, a[2] * k];
+const unit = (a: P3): P3 => {
+  const l = Math.hypot(...a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const cross = (a: P3, b: P3): P3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const k1 = (v: number) => `${(Math.round(v / 100) / 10).toFixed(1)}`;
+
+/** minimal colour: model in greys, results in the one accent, status colours for D/C and added supports */
+const ACCENT = "#1f4e79";
+export const COL = {
+  wood: "#dcdcdc",
+  engineered: "#c4c4c4",
+  steel: "#9a9a9a",
+  concrete: "#d0d0d0",
+  masonry: "#bcbcbc",
+  wall: "#f3f3f3",
+  wallEdge: "#7a7a7a",
+  framing: "#a0a0a0",
+  beam: "#1a1a1a",
+  post: "#1a1a1a",
+  plate: "#8c8c8c",
+  pier: "#b4b4b4",
+  area: "#9e9e9e",
+  added: STATUS.warn,
+  light: "#cfcfcf",
+  deformed: ACCENT,
+  sag: ACCENT,
+  hog: ACCENT,
+  react: ACCENT,
+};
+/** D/C in the status colours: OK green, 0.90 – 1.00 orange, over capacity red */
+export const dcColor = (r: number) => (r > 1 ? STATUS.fail : r > 0.9 ? STATUS.warn : STATUS.pass);
+
+const W = 720;
+const FONT = 7;
+
+function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: number; sort?: boolean }) {
+  const all = prims.flatMap((p) => p.pts.map(proj));
+  if (!all.length) return null;
+  const x0 = Math.min(...all.map((p) => p[0]));
+  const x1 = Math.max(...all.map((p) => p[0]));
+  const y0 = Math.min(...all.map((p) => p[1]));
+  const y1 = Math.max(...all.map((p) => p[1]));
+  const pad = 18;
+  const s = Math.min((W - 2 * pad) / (x1 - x0 || 1), (height - 2 * pad) / (y1 - y0 || 1));
+  const H = Math.min(height, (y1 - y0) * s + 2 * pad);
+  const sx = (p: [number, number]) => `${((p[0] - x0) * s + pad).toFixed(1)},${((p[1] - y0) * s + pad).toFixed(1)}`;
+  const list = sort ? [...prims].sort((a, b) => (a.depth ?? depthOf(a.pts)) - (b.depth ?? depthOf(b.pts))) : prims;
+  return (
+    <svg viewBox={`0 0 ${W} ${H.toFixed(0)}`} width="100%" style={{ display: "block" }}>
+      {list.map((p, i) => {
+        if (p.text) {
+          const [x, y] = sx(proj(p.pts[0])).split(",").map(Number);
+          return (
+            <text
+              key={i}
+              x={x}
+              y={y + (p.dy ?? -2)}
+              fontSize={FONT}
+              textAnchor="middle"
+              fontFamily="Arial"
+              fill={p.color ?? "#000"}
+            >
+              {p.text}
+            </text>
+          );
+        }
+        const d = p.pts.map((v) => sx(proj(v))).join(" ");
+        const style = {
+          fill: p.close ? (p.fill ?? "none") : "none",
+          fillOpacity: p.fillOpacity,
+          stroke: p.stroke ?? "#000",
+          strokeWidth: p.w ?? 0.5,
+          strokeDasharray: p.dash,
+          strokeLinejoin: "round" as const,
+        };
+        return p.close ? <polygon key={i} points={d} style={style} /> : <polyline key={i} points={d} style={style} />;
+      })}
+      <Triad x={pad + 4} y={H - pad - 4} />
+    </svg>
+  );
+}
+
+/** global axes X, Y, Z at the lower left, as analysis programs draw them */
+function Triad({ x, y }: { x: number; y: number }) {
+  const L = 16;
+  const ax: [string, P3][] = [
+    ["X", [1, 0, 0]],
+    ["Y", [0, 1, 0]],
+    ["Z", [0, 0, 1]],
+  ];
+  return (
+    <g fontFamily="Arial" fontSize={FONT}>
+      {ax.map(([n, v]) => {
+        const [px, py] = proj(v);
+        const k = L / Math.hypot(px, py);
+        const ex = x + px * k;
+        const ey = y + py * k;
+        return (
+          <g key={n}>
+            <line x1={x} y1={y} x2={ex} y2={ey} stroke="#1a1a1a" strokeWidth={0.7} />
+            <text
+              x={ex + (px * 6) / Math.hypot(px, py)}
+              y={ey + (py * 6) / Math.hypot(px, py) + 2.5}
+              textAnchor="middle"
+            >
+              {n}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+export function Figure({
+  n,
+  title,
+  note,
+  children,
+}: {
+  n: number;
+  title: string;
+  note?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <tr className="avoid-break">
+      <td colSpan={2} className="px-3 pb-3 pt-1">
+        <div className="border border-black p-1">{children}</div>
+        <div className="pt-1 text-center text-[9pt] font-bold">
+          Figure {n} — {title}
+        </div>
+        {note ? <div className="text-center text-[8pt]">{note}</div> : null}
+      </td>
+    </tr>
+  );
+}
+
+/** the 8 corners of a stick, as 6 faces */
+function boxFaces(st: Stick): P3[][] {
+  const a = st.a as P3;
+  const b = st.b as P3;
+  const u = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+  const vertical = Math.abs(u[2]) > 0.99;
+  const h: P3 = vertical ? [Math.cos(st.yaw ?? 0), Math.sin(st.yaw ?? 0), 0] : unit(cross(u, [0, 0, 1]));
+  const v: P3 = vertical ? cross([0, 0, 1], h) : cross(h, u);
+  const [hw, hd] = [st.w / 2, st.d / 2];
+  const c = (p: P3, i: number, j: number) => add(add(p, mul(h, i * hw)), mul(v, j * hd));
+  const ring = (p: P3) => [c(p, -1, -1), c(p, 1, -1), c(p, 1, 1), c(p, -1, 1)];
+  const A = ring(a);
+  const B = ring(b);
+  return [A, B, ...[0, 1, 2, 3].map((k) => [A[k], A[(k + 1) % 4], B[(k + 1) % 4], B[k]])];
+}
+
+const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
+const BIG = new Set(["beam", "steelBeam", "post", "steelColumn", "footing", "masonryWall", "retainingWall"]);
+
+/** Figure: the physical model — walls as panels, beams, posts, steel and footings as solids, framing as lines */
+export function PhysicalFigure({ model }: { model: Model3D }) {
+  const prims: Prim[] = [];
+  for (const m of model.members) {
+    if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "cfsWall")
+      for (const s of m.analytical.surfaces)
+        prims.push({ pts: s as P3[], close: true, fill: COL.wall, stroke: COL.wallEdge, w: 0.5 });
+    for (const st of m.physical) {
+      if (st.mat && SKIN.has(st.mat)) continue;
+      if (BIG.has(m.kind) || st.mat === "steel" || st.mat === "concrete" || st.mat === "masonry") {
+        const fill = COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
+        for (const f of boxFaces(st)) prims.push({ pts: f, close: true, fill, stroke: "#333", w: 0.3 });
+      } else if (m.kind !== "wall" && m.kind !== "shearWall" && m.kind !== "cfsWall")
+        prims.push({
+          pts: [st.a as P3, st.b as P3],
+          stroke: st.mat === "engineered" ? COL.engineered : COL.framing,
+          w: 0.4,
+        });
+    }
+  }
+  for (const g of model.grids) {
+    const z = model.datums[0]?.z ?? 0;
+    prims.push({
+      pts: [
+        [g.a[0], g.a[1], z],
+        [g.b[0], g.b[1], z],
+      ],
+      stroke: "#000",
+      w: 0.3,
+      dash: "6 2 1 2",
+      depth: -1e9,
+    });
+    prims.push({ pts: [[g.a[0], g.a[1], z]], text: g.name, depth: 1e9 });
+  }
+  return <Iso prims={prims} sort height={520} />;
+}
+
+/** frame elements by role, with styles */
+function frameLines(r: FrameResult, opts: { piers?: boolean; light?: boolean } = {}): Prim[] {
+  const md = r.model;
+  const out: Prim[] = [];
+  md.els.forEach((e, k) => {
+    const role = md.info[k].role;
+    if (role === "pier" && !opts.piers) return;
+    const a = md.nodes[e.i];
+    const b = md.nodes[e.j];
+    const main = role === "beam" || role === "post";
+    out.push({
+      pts: [
+        [a.x, a.y, a.z],
+        [b.x, b.y, b.z],
+      ],
+      stroke: opts.light
+        ? COL.light
+        : role === "beam"
+          ? COL.beam
+          : role === "post"
+            ? COL.post
+            : role === "plate"
+              ? COL.plate
+              : COL.pier,
+      w: opts.light ? 0.4 : main ? 1.3 : role === "plate" ? 0.6 : 0.3,
+    });
+  });
+  return out;
+}
+
+/** joist / rafter / truss areas: their outline at the framing elevation, and the span direction */
+function areaOutlines(p: Project): Prim[] {
+  const out: Prim[] = [];
+  for (const m of p.members) {
+    if (!m.plan || !["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"].includes(m.kind)) continue;
+    const { x1, y1, z } = m.plan;
+    const x2 = m.plan.x2 ?? x1;
+    const y2 = m.plan.y2 ?? y1;
+    const locs = [
+      { x1, y1, x2, y2 },
+      ...(m.plan.also ?? []).map((c) => ({ x1: c.x1, y1: c.y1, x2: c.x2 ?? c.x1, y2: c.y2 ?? c.y1 })),
+    ];
+    for (const q of locs) {
+      out.push({
+        pts: [
+          [q.x1, q.y1, z],
+          [q.x2, q.y1, z],
+          [q.x2, q.y2, z],
+          [q.x1, q.y2, z],
+        ],
+        close: true,
+        stroke: COL.area,
+        w: 0.5,
+        dash: "3 2",
+      });
+      const dir = m.plan.dir ?? (Math.abs(q.x2 - q.x1) >= Math.abs(q.y2 - q.y1) ? "X" : "Y");
+      const cx = (q.x1 + q.x2) / 2;
+      const cy = (q.y1 + q.y2) / 2;
+      const h = dir === "X" ? Math.abs(q.x2 - q.x1) / 2 : Math.abs(q.y2 - q.y1) / 2;
+      // one-way span arrow
+      out.push({
+        pts:
+          dir === "X"
+            ? [
+                [cx - h * 0.6, cy, z],
+                [cx + h * 0.6, cy, z],
+              ]
+            : [
+                [cx, cy - h * 0.6, z],
+                [cx, cy + h * 0.6, z],
+              ],
+        stroke: COL.area,
+        w: 0.5,
+      });
+      out.push({ pts: [[cx, cy, z]], text: m.mark, dy: -2, color: COL.area });
+    }
+  }
+  return out;
+}
+
+const objMid = (o: FrameResult["model"]["objs"][number]): P3 =>
+  o.role === "post" ? add(o.a, [0, 0, o.L]) : add(o.a, mul(o.u, o.L / 2));
+
+/** Figure: the analytical model — frame members, wall piers, one-way areas, supports, member marks */
+export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
+  const md = r.model;
+  const prims: Prim[] = [...areaOutlines(p), ...frameLines(r, { piers: true })];
+  for (const s of md.supports) {
+    const n = md.nodes[s.node];
+    const t = 0.35;
+    prims.push({
+      pts: [
+        [n.x, n.y, n.z],
+        [n.x - t, n.y, n.z - t * 1.4],
+        [n.x + t, n.y, n.z - t * 1.4],
+      ],
+      close: true,
+      fill: s.why === "footing" ? "#000" : COL.added,
+      stroke: s.why === "footing" ? "#000" : COL.added,
+      w: 0.4,
+    });
+  }
+  for (const o of md.objs)
+    if ((o.role === "beam" || o.role === "post") && o.inst.k === 0)
+      prims.push({ pts: [objMid(o)], text: o.inst.m.mark });
+  return <Iso prims={prims} height={520} />;
+}
+
+const combined = (byType: (t: LoadType) => number, c: Combination) =>
+  combine(Object.fromEntries(LOAD_TYPES.map((t) => [t, byType(t)])) as LoadVector, c);
+
+/** the combination with the largest vertical node displacement */
+export function deflCombo(r: FrameResult): { combo: Combination; max: number; node: number } | undefined {
+  const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
+  let best: { combo: Combination; max: number; node: number } | undefined;
+  for (const c of r.combos)
+    r.model.nodes.forEach((_, n) => {
+      const v = combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[n][2] : 0), c);
+      if (!best || Math.abs(v) > Math.abs(best.max)) best = { combo: c, max: v, node: n };
+    });
+  return best;
+}
+
+/** Figure: deflected shape under the combination with the largest deflection, exaggerated */
+export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Combination; scale: number }) {
+  const md = r.model;
+  const ix = new Map(md.cases.map((c, i) => [c.id as LoadType, i]));
+  const prims: Prim[] = frameLines(r, { light: true });
+  md.els.forEach((e, k) => {
+    const role = md.info[k].role;
+    // beams and posts; wall plates between piers would only show the plate sag between studs
+    if (role === "pier" || role === "plate") return;
+    const ax = r.sol.axes[k];
+    const f0 = r.forces[k][0];
+    const a: P3 = [md.nodes[e.i].x, md.nodes[e.i].y, md.nodes[e.i].z];
+    const di: P3 = [0, 1, 2].map((q) =>
+      combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[e.i][q] : 0), combo),
+    ) as P3;
+    const dj: P3 = [0, 1, 2].map((q) =>
+      combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[e.j][q] : 0), combo),
+    ) as P3;
+    const ux = (x: number) => {
+      const s = x / ax.L;
+      return (
+        (di[0] * (1 - s) + dj[0] * s) * ax.ex[0] +
+        (di[1] * (1 - s) + dj[1] * s) * ax.ex[1] +
+        (di[2] * (1 - s) + dj[2] * s) * ax.ex[2]
+      );
+    };
+    const pts = f0.x.map((x, j) => {
+      const dy = combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].dy[j] : 0), combo);
+      const dz = combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].dz[j] : 0), combo);
+      const disp = add(add(mul(ax.ex as P3, ux(x)), mul(ax.ey as P3, dy)), mul(ax.ez as P3, dz));
+      return add(add(a, mul(ax.ex as P3, x)), mul(disp, scale / 12));
+    });
+    prims.push({ pts, stroke: COL.deformed, w: 1.1 });
+  });
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: bending moment (ASD envelope) on the beams, drawn in their vertical plane, sagging below */
+export function MomentFigure({ r }: { r: FrameResult }) {
+  const prims: Prim[] = frameLines(r, { light: true });
+  const all = [...r.elements.values()].flatMap((e) => [...e.Mmax, ...e.Mmin].map(Math.abs));
+  const Mref = Math.max(1, ...all);
+  const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
+  const k = (0.18 * span) / Mref; // ft per lb-ft: the largest moment drawn at 18% of the longest beam
+  for (const o of r.model.objs) {
+    const e = r.elements.get(o.key);
+    if (!e) continue;
+    const at = (x: number, M: number): P3 => add(add(o.a, mul(o.u, x)), [0, 0, -M * k]);
+    // sagging and hogging parts of the envelope in their own colours
+    for (const [M, sign, col] of [
+      [e.Mmax, 1, COL.sag],
+      [e.Mmin, -1, COL.hog],
+    ] as const) {
+      const part = M.map((v) => (sign * v > 0 ? v : 0));
+      if (Math.max(...part.map(Math.abs)) < 1) continue;
+      prims.push({
+        pts: [at(e.x[0], 0), ...e.x.map((x, j) => at(x, part[j])), at(e.x[e.x.length - 1], 0)],
+        close: true,
+        fill: col,
+        fillOpacity: 0.3,
+        stroke: col,
+        w: 0.6,
+      });
+    }
+    const j = e.Mmax.reduce((b, v, i) => (v > e.Mmax[b] ? i : b), 0);
+    if (e.Mmax[j] > 1) prims.push({ pts: [at(e.x[j], e.Mmax[j])], text: `${o.inst.m.mark} ${k1(e.Mmax[j])}`, dy: 8 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: shear force (ASD envelope) on the beams, drawn in their vertical plane; maximum |V| labelled */
+export function ShearFigure({ r }: { r: FrameResult }) {
+  const prims: Prim[] = frameLines(r, { light: true });
+  const all = [...r.elements.values()].flatMap((e) => [...e.Vmax, ...e.Vmin].map(Math.abs));
+  const Vref = Math.max(1, ...all);
+  const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
+  const k = (0.15 * span) / Vref; // ft per lb: the largest shear drawn at 15% of the longest beam
+  for (const o of r.model.objs) {
+    const e = r.elements.get(o.key);
+    if (!e) continue;
+    const x = e.shearX;
+    const at = (xx: number, V: number): P3 => add(add(o.a, mul(o.u, xx)), [0, 0, V * k]);
+    for (const V of [e.Vmax, e.Vmin]) {
+      if (Math.max(...V.map(Math.abs)) < 1) continue;
+      prims.push({
+        pts: [at(x[0], 0), ...x.map((xx, j) => at(xx, V[j])), at(x[x.length - 1], 0)],
+        close: true,
+        fill: ACCENT,
+        fillOpacity: 0.25,
+        stroke: ACCENT,
+        w: 0.6,
+      });
+    }
+    const abs = x.map((_, j) => Math.max(Math.abs(e.Vmax[j]), Math.abs(e.Vmin[j])));
+    const j = abs.reduce((b, v, i) => (v > abs[b] ? i : b), 0);
+    if (abs[j] > 1) {
+      const v = Math.abs(e.Vmax[j]) >= Math.abs(e.Vmin[j]) ? e.Vmax[j] : e.Vmin[j];
+      prims.push({ pts: [at(x[j], v)], text: `${o.inst.m.mark} ${k1(abs[j])}`, dy: v > 0 ? -2 : 8 });
+    }
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** maximum compression of each vertical element over the combinations, lb */
+function axialCompression(r: FrameResult): Map<number, { P: number; combo: string }> {
+  const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
+  const out = new Map<number, { P: number; combo: string }>();
+  r.model.els.forEach((_, k) => {
+    const role = r.model.info[k].role;
+    if (role !== "post" && role !== "pier") return;
+    for (const c of r.combos) {
+      // N at the bottom end (largest compression on a member loaded along its height)
+      const P = -combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].N.at(-1)! : 0), c);
+      if (!out.has(k) || P > out.get(k)!.P) out.set(k, { P, combo: c.label });
+    }
+  });
+  return out;
+}
+
+/** Figure: axial compression in posts, wall piers and cripples (ASD envelope): line weight by the force */
+export function AxialFigure({ r }: { r: FrameResult }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true });
+  const P = axialCompression(r);
+  const Pref = Math.max(1, ...[...P.values()].map((v) => v.P));
+  for (const [k, v] of P) {
+    if (v.P < 1) continue;
+    const e = md.els[k];
+    const a = md.nodes[e.i];
+    const b = md.nodes[e.j];
+    prims.push({
+      pts: [
+        [a.x, a.y, a.z],
+        [b.x, b.y, b.z],
+      ],
+      stroke: ACCENT,
+      w: 0.4 + (2.6 * v.P) / Pref,
+    });
+    // label the posts and the more heavily loaded piers
+    if (md.info[k].role === "post" || v.P >= 0.4 * Pref)
+      prims.push({ pts: [[(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2]], text: k1(v.P), dy: 3 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: footing reactions (max down ASD), kips, at each footing */
+export function ReactionFigure({ r }: { r: FrameResult }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true, piers: true });
+  for (const f of r.footings) {
+    const nodes = md.supports
+      .filter((s) => s.memberId === f.memberId && (s.k ?? 0) === f.k && s.why === "footing")
+      .map((s) => md.nodes[s.node]);
+    if (!nodes.length) continue;
+    for (const n of nodes)
+      prims.push({
+        pts: [
+          [n.x, n.y, n.z - 1.2],
+          [n.x, n.y, n.z],
+        ],
+        stroke: COL.react,
+        w: 0.8,
+      });
+    const c: P3 = [
+      nodes.reduce((s, n) => s + n.x, 0) / nodes.length,
+      nodes.reduce((s, n) => s + n.y, 0) / nodes.length,
+      Math.min(...nodes.map((n) => n.z)) - 1.2,
+    ];
+    prims.push({ pts: [c], text: `${f.mark} ${k1(f.asd)} k`, dy: 8 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: members coloured by their final D/C with the frame forces (beams, posts), D/C labelled */
+export function RatioFigure({ r, dc }: { r: FrameResult; dc: Map<string, number> }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true });
+  md.els.forEach((e, k) => {
+    const info = md.info[k];
+    const v = dc.get(info.memberId);
+    if (v === undefined || (info.role !== "beam" && info.role !== "post")) return;
+    const a = md.nodes[e.i];
+    const b = md.nodes[e.j];
+    prims.push({
+      pts: [
+        [a.x, a.y, a.z],
+        [b.x, b.y, b.z],
+      ],
+      stroke: dcColor(v),
+      w: 2.2,
+    });
+  });
+  for (const o of md.objs) {
+    const v = dc.get(o.inst.m.id);
+    if (v === undefined || o.inst.k !== 0 || (o.role !== "beam" && o.role !== "post")) continue;
+    prims.push({ pts: [objMid(o)], text: `${o.inst.m.mark} ${v.toFixed(2)}`, color: v > 1 ? dcColor(v) : "#000" });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** the D/C colour bands, for the figure note */
+export function RatioLegend() {
+  const bands: [string, number][] = [
+    ["≤ 0.90 OK", 0.5],
+    ["0.90 – 1.00 near capacity", 0.95],
+    ["> 1.00 over capacity", 1.2],
+  ];
+  return (
+    <span className="inline-flex gap-3">
+      {bands.map(([t, v]) => (
+        <span key={t} className="inline-flex items-center gap-1">
+          <span style={{ display: "inline-block", width: 18, height: 4, background: dcColor(v) }} />
+          {t}
+        </span>
+      ))}
+    </span>
+  );
+}

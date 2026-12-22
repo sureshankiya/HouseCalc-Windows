@@ -313,7 +313,7 @@ export function analyseLateral(inp: LateralInput, site: Site, assemblies: DeadAs
     dist = {
       ...dist,
       k: 0,
-      rows: dist.rows.map((r, i) => ({ ...r, h: hx[inp.stories.findIndex((s) => s.id === r.id)] ?? r.h, whk: r.w })),
+      rows: dist.rows.map((r) => ({ ...r, h: hx[inp.stories.findIndex((s) => s.id === r.id)] ?? r.h, whk: r.w })),
     };
   }
   const rho = simplified ? 1 : inp.rho;

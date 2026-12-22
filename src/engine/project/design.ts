@@ -11,7 +11,7 @@
  */
 
 import { getCycle } from "../core/codes";
-import { LOAD_TYPES, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
+import { LOAD_TYPES, zeroLoads, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
 import { analyseLateral, bayForces, type Dir, type LateralResult } from "../lateral/analysis";
@@ -46,6 +46,8 @@ import { designLedger, type LedgerResult } from "../members/ledger";
 import { designMasonryWall, type MasonryWallResult } from "../members/masonryWall";
 import { designHoldownFooting, type HoldownFootingResult } from "../members/holdownFooting";
 import { designTieIn, type TieInResult } from "../members/tieIn";
+import { designWoodConnection, type WoodConnectionResult } from "../members/woodConnection";
+import { designSteelConnection, type SteelConnectionResult } from "../members/steelConnection";
 import { designWoodTruss, type WoodTrussResult } from "../members/woodTruss";
 import { designSteelTruss, type SteelTrussResult } from "../members/steelTruss";
 import { designRetainingWall, type RetainingWallResult } from "../members/retainingWall";
@@ -95,6 +97,8 @@ export type AnyResult =
   | MasonryWallResult
   | HoldownFootingResult
   | TieInResult
+  | WoodConnectionResult
+  | SteelConnectionResult
   | WoodTrussResult
   | SteelTrussResult
   | RetainingWallResult
@@ -189,6 +193,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
   if (m.kind === "holdownFooting") ids.add(m.sourceId);
+  if ((m.kind === "woodConnection" || m.kind === "steelConnection") && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
   if (m.kind === "footing") for (const loc of m.locations ?? []) for (const l of loc.links) ids.add(l.sourceId);
   return [...ids];
@@ -222,6 +227,20 @@ export function designOrder(members: MemberSpec[]): { order: string[]; circular:
 const importanceFactor = (rc: string) => ({ I: 1, II: 1, III: 1.25, IV: 1.5 })[rc] ?? 1;
 
 const markOf = (p: Project, id: string) => p.members.find((m) => m.id === id)?.mark ?? id;
+
+/** load on a connection: a member's support reaction by type, or the entered vector */
+function connectionLoad(
+  p: Project,
+  m: { sourceId?: string; support: number; R?: LoadVector },
+  outcomes: Map<string, DesignOutcome>,
+) {
+  if (!m.sourceId) return { R: m.R ?? zeroLoads(), source: "entered loads", src: undefined };
+  const src = outcomes.get(m.sourceId);
+  if (!src?.result) throw new Error(`Connection source ${markOf(p, m.sourceId)} has an error or is missing`);
+  const r = src.result.reactions[m.support];
+  if (!r) throw new Error(`${src.result.mark}: support ${m.support + 1} does not exist`);
+  return { R: r.byType, source: `${src.result.mark} reaction ${r.name}`, src: src.result };
+}
 
 function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>): ExtraLoad[] {
   const out: ExtraLoad[] = [];
@@ -562,6 +581,16 @@ function designOne(
       return designCfsOpening(ctx, m);
     case "handCalc":
       return designHandCalc(m);
+    case "woodConnection": {
+      const { R, source } = connectionLoad(p, m, outcomes);
+      return designWoodConnection(ctx, { ...m, R, source });
+    }
+    case "steelConnection": {
+      const { R, source, src } = connectionLoad(p, m, outcomes);
+      // the supported steel beam's own section and grade, so the calculation matches the beam
+      const beam = src?.kind === "steelBeam" ? { shape: src.input.shape, grade: src.input.grade } : m.beam;
+      return designSteelConnection(ctx, { ...m, beam, R, source });
+    }
     case "tieIn":
       return designTieIn(ctx, {
         ...m,
@@ -846,8 +875,8 @@ export function designProject(p: Project): ProjectDesign {
  * the flexible and rigid forces. Returns false when the rigid distribution
  * cannot be formed (positions or stiffness missing).
  */
-function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
-  const lat = p.lateral!;
+/** Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. */
+export function wallLineStiffness(outcomes: Map<string, DesignOutcome>): Map<string, number> {
   const k = new Map<string, number>();
   for (const o of outcomes.values()) {
     const r = o.result;
@@ -855,6 +884,12 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
     const id = (o.spec as ShearWallSpec | ShearPanelSpec).lineId;
     k.set(id, (k.get(id) ?? 0) + r.demand.QE / r.drift.dxe);
   }
+  return k;
+}
+
+function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
+  const lat = p.lateral!;
+  const k = wallLineStiffness(outcomes);
   const results: Array<RigidStoryResult & { storyId: string; storyName: string; kind: "seismic" | "wind" }> = [];
   const semi: NonNullable<LateralResult["semiRigid"]> = [];
   let applied = false;
@@ -969,12 +1004,3 @@ function semiRigidStory(
     per,
   };
 }
-
-/** Members that take load from the given member (for the load-path view). */
-export function supportedBy(p: Project, id: string): MemberSpec[] {
-  return p.members.filter((m) => dependencies(m).includes(id));
-}
-
-export const loadTypesOf = (v: LoadVector): LoadType[] => LOAD_TYPES.filter((t) => Math.abs(v[t]) > 1e-9);
-
-export const emptyVector = zeroLoads;

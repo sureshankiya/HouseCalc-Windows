@@ -8,7 +8,6 @@
 import type React from "react";
 import type { BeamLoad } from "@/engine/analysis/beam";
 import { fmt } from "@/engine/core/fmt";
-import { LOAD_TYPE_LABEL } from "@/engine/core/loads";
 import { Dim, Hatches, INK, LW, PinSupport, T, TS } from "./drafting";
 import { DC, LOAD_COLOR, loadColor } from "./diagramColors";
 
@@ -16,7 +15,7 @@ const W = 470;
 const X0 = 50;
 const X1 = W - 70;
 /** filled arrowheads in each diagram colour (marker id = "ah-" + colour without #) */
-const MARKER_COLORS = [...Object.values(LOAD_COLOR), DC.shear, DC.moment, DC.defl];
+const MARKER_COLORS = [...new Set([...Object.values(LOAD_COLOR), DC.shear, DC.moment, DC.defl])];
 const mk = (c: string) => `url(#ah-${c.slice(1)})`;
 function ColorMarkers() {
   return (
@@ -368,5 +367,3 @@ export function ResultDiagrams({
     </>
   );
 }
-
-export const loadTypeName = (t: keyof typeof LOAD_TYPE_LABEL) => LOAD_TYPE_LABEL[t];

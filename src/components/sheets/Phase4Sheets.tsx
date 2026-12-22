@@ -1043,7 +1043,6 @@ function TrussElevation({
 
 export function WoodTrussSheet({ m, r, index, total, received, connections }: SheetProps<WoodTrussResult>) {
   const t = r.input;
-  const L = r.loads;
   const tc = r.tcCombined;
   const bc = r.bcCombined;
   return (

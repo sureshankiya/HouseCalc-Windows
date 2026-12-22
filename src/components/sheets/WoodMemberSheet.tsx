@@ -24,6 +24,7 @@ import {
   TR,
   VerdictLine,
   eq,
+  Status,
 } from "../report/primitives";
 import { LoadingDiagram, ResultDiagrams, type DiagramGeometry } from "../report/diagrams";
 import { DesignBasis, f0, f1, f2, f3, footers, titleFields, type SheetMeta } from "./common";
@@ -1253,7 +1254,12 @@ export function WoodMemberSheet({
           ["Selected member", <b key="s">{`${r.mark}: ${r.callout}`}</b>],
           ["Material", d.mat.speciesLabel],
           ["Governing load combination", r.governing.combo],
-          ["Governing check", `${r.governing.name} — D/C ${f3(r.governing.ratio)} ${r.pass ? "PASS" : "FAIL"}`],
+          [
+            "Governing check",
+            <span key="g">
+              {r.governing.name} — D/C {f3(r.governing.ratio)} <Status pass={r.pass} />
+            </span>,
+          ],
           ["Deflection", govDeflection(r)],
           ["Reactions (max down)", r.reactions.map((x) => `${x.name} ${f0(x.maxDown)} lb`).join("; ")],
           [

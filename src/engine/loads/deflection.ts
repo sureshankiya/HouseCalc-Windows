@@ -57,9 +57,3 @@ export function deflectionLimits(preset: DeflectionPreset, custom?: { live: numb
   }
   return DEFLECTION_PRESETS[preset];
 }
-
-export const KCR_OPTIONS = [
-  { value: 1.0, label: "1.0 — full D + L (conservative; IBC Table 1604.3 note d permits 0.5 Δ_D for dry wood)" },
-  { value: 1.5, label: "1.5 — long-term, seasoned lumber / glulam / SCL / I-joists, dry service (NDS 3.5.2)" },
-  { value: 2.0, label: "2.0 — long-term, unseasoned lumber or wet service (NDS 3.5.2)" },
-] as const;

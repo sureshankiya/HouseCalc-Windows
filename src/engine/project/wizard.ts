@@ -1,6 +1,6 @@
 /**
- * House wizard: the typical members of a rectangular gable-roofed wood-frame house on a slab,
- * created from a few dimensions and linked for the load takedown (roof → walls → floor → walls
+ * House wizard: the typical members of a rectangular gable-roofed wood-frame house on a slab or
+ * over a crawl space, created from a few dimensions (and the openings of each wall line, when given) and linked for the load takedown (roof → walls → floor → walls
  * → footings) and the lateral analysis. Every member is an ordinary member afterwards: sizes
  * are starting points raised until the checks pass, and all inputs stay editable.
  */
@@ -30,6 +30,53 @@ export interface HouseWizardInput {
   /** full-height sheathed length on each eave wall line and each gable wall line, ft */
   shearEave: number;
   shearGable: number;
+  /** second-story plate height, ft (absent: `plate`) */
+  plate2?: number;
+  /**
+   * openings by story (index 0: first story) and wall line, [left edge from the line start, width] ft;
+   * the front and rear lines run along the length from the left end, the gable lines along the width
+   * from the front. A line given here takes these in place of the typical opening, and its shear
+   * walls are the full-height pieces between them (aspect ratio h / b up to 3.5, SDPWS 4.3.4).
+   */
+  openings?: Array<Partial<Record<WallSide, WizardOpening[]>>>;
+  /** first floor framed over a crawl space (girders on posts and pads at mid-width) in place of a slab */
+  foundation?: "slab" | "crawl";
+  /** stud size of the exterior and shear walls (absent: 2x6) */
+  studs?: "2x4" | "2x6";
+}
+
+/** wall lines; "center" is the interior bearing line, its openings spanned by flush beams */
+export type WallSide = "front" | "rear" | "left" | "right" | "center";
+/** an opening in a wall line: [left edge from the start of the line, width], ft */
+export type WizardOpening = [number, number];
+
+const plateOf = (o: HouseWizardInput, s: number) => (s > 0 ? (o.plate2 ?? o.plate) : o.plate);
+const lineLength = (o: HouseWizardInput, side: WallSide) => (side === "left" || side === "right" ? o.width : o.length);
+
+/** openings of a wall line, in order: the ones given, else the typical opening centered in an eave wall */
+function openingsOf(o: HouseWizardInput, s: number, side: WallSide): Array<{ x1: number; x2: number }> {
+  const given = o.openings?.[s]?.[side];
+  if (given) return given.map(([x, w]) => ({ x1: x, x2: r3(x + w) })).sort((a, b) => a.x1 - b.x1);
+  if ((side === "front" || side === "rear") && o.opening > 0) {
+    const x1 = Math.round((o.length - o.opening) / 2);
+    return [{ x1, x2: x1 + o.opening }];
+  }
+  return [];
+}
+
+/** shear wall segments of a line, [start, length] ft: the pieces between given openings, else one at the start */
+function segmentsOf(o: HouseWizardInput, s: number, side: WallSide): Array<[number, number]> {
+  if (!o.openings?.[s]?.[side]) return [[0, side === "front" || side === "rear" ? o.shearEave : o.shearGable]];
+  const L = lineLength(o, side);
+  const out: Array<[number, number]> = [];
+  let a = 0;
+  for (const op of [...openingsOf(o, s, side), { x1: L, x2: L }]) {
+    const b = r3(op.x1 - a);
+    // narrower piers are not counted as shear walls (h / b over 3.5)
+    if (b > 0 && plateOf(o, s) / b <= 3.5 + 1e-9) out.push([r3(a), b]);
+    a = Math.max(a, op.x2);
+  }
+  return out;
 }
 
 export const DEFAULT_HOUSE: HouseWizardInput = {
@@ -65,6 +112,29 @@ export function houseInputErrors(o: HouseWizardInput): string[] {
     e.push("Opening: 0 to 16 ft, leaving 4 ft of wall each side.");
   if (!(o.shearEave >= 3 && o.shearEave <= o.length)) e.push("Eave shear wall length: 3 ft up to the house length.");
   if (!(o.shearGable >= 3 && o.shearGable <= o.width)) e.push("Gable shear wall length: 3 ft up to the house width.");
+  if (o.plate2 !== undefined && !(o.plate2 >= 7 && o.plate2 <= 12)) e.push("Second-story plate height: 7 to 12 ft.");
+  const stories = Array.from({ length: o.stories }, (_, s) => s);
+  // the typical opening is centered: the eave shear wall at the left end must stop short of it
+  const x1 = Math.round((o.length - o.opening) / 2);
+  if (o.opening > 0 && o.shearEave > x1 && stories.some((s) => !o.openings?.[s]?.front || !o.openings?.[s]?.rear))
+    e.push(`Eave shear wall length: at most ${x1} ft, beside the typical opening.`);
+  for (const s of stories)
+    for (const side of ["front", "rear", "left", "right", "center"] as const) {
+      const ops = o.openings?.[s]?.[side];
+      if (!ops) continue;
+      const where = `Story ${s + 1}, ${side} line:`;
+      const L = lineLength(o, side);
+      const sorted = [...ops].sort((a, b) => a[0] - b[0]);
+      if (
+        sorted.some(
+          ([x, w], i) =>
+            !(x >= 0 && w > 0 && x + w <= L + 1e-9) || (i > 0 && x < sorted[i - 1][0] + sorted[i - 1][1] - 1e-9),
+        )
+      )
+        e.push(`${where} openings must lie within the ${L} ft line without overlapping.`);
+      else if (side !== "center" && !segmentsOf(o, s, side).length)
+        e.push(`${where} no full-height piece is left for a shear wall.`);
+    }
   return e;
 }
 
@@ -88,17 +158,20 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
     members: [],
     lateral: undefined,
     review: [],
-    slab: base.slab ?? {
-      thickness: 4,
-      reinforcement: '#3 @ 18" o.c. each way at mid-depth',
-      vaporRetarder: "10 mil polyethylene, lapped 12 in. and taped",
-      base: "4 in. crushed rock",
-      joints: "Sawcut contraction joints at 15 ft max. each way",
-    },
+    slab:
+      o.foundation === "crawl"
+        ? base.slab
+        : (base.slab ?? {
+            thickness: 4,
+            reinforcement: '#3 @ 18" o.c. each way at mid-depth',
+            vaporRetarder: "10 mil polyethylene, lapped 12 in. and taped",
+            base: "4 in. crushed rock",
+            joints: "Sawcut contraction joints at 15 ft max. each way",
+          }),
   };
   const stories = [
     { id: "ST1", name: "First story", height: o.plate, items: [] },
-    ...(two ? [{ id: "ST2", name: "Second story", height: o.plate, items: [] }] : []),
+    ...(two ? [{ id: "ST2", name: "Second story", height: plateOf(o, 1), items: [] }] : []),
   ];
   const lines = stories.flatMap((s, i) => [
     { id: `LN1-${i + 1}`, name: `Line 1 (front), ${s.name}`, storyId: s.id, dir: "X" as const, trib: half, pos: 0 },
@@ -161,6 +234,10 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
     x,
     factor: 1,
   });
+  /** where each member sits in the 3D model: placed once the sizes are final (floor depth sets the upper elevations) */
+  const roles = new Map<string, Role>();
+  /** longest piece of footing each shear-wall footing check may take, ft */
+  const hfMax = new Map<string, number>();
   /** adds a member from the standard template, with the wizard's values over it */
   const add = <K extends MemberSpec["kind"]>(
     kind: NewMemberKind,
@@ -189,6 +266,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       tieSpacing: 24,
       windPressure: -20,
     });
+    roles.set(r, { t: "rafter" });
     const cj = add<"ceilingJoist">("ceilingJoist", "RF", "Ceiling joists / rafter ties, lapped over the center wall", {
       spans: [half, half],
       bearing: [5.5, 3.5, 5.5],
@@ -196,6 +274,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       tensionFrom: r,
       heel: { nail: "16d-common", count: 8, rafterThickness: 1.5 },
     });
+    roles.set(cj, { t: "ceiling" });
     roofOnEave = (side) => [
       [r, 0, "Rafters"],
       [cj, side ? 2 : 0, "Ceiling joists"],
@@ -213,6 +292,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       overhang: o.overhang,
       bearingLen: 5.5,
     });
+    roles.set(t, { t: "truss" });
     roofOnEave = (side) => [[t, side, "Roof trusses"]];
   }
   const top = stories[stories.length - 1].id;
@@ -226,128 +306,156 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
   // ---------------------------------------------------------------- stories, top down
   /** what the story above puts on [front wall, center wall, rear wall] as line loads */
   let above: Array<Array<[string, number, string]>> = [roofOnEave(0), roofOnCenter, roofOnEave(1)];
-  /** upper shear wall on each line, for the uplift carried down */
-  let upperShear: Record<string, string> = {};
+  /** stud-pack point loads of the story above on [front, center, rear]: [member, support, label, x] */
+  let abovePts: Array<Array<[string, number, string, number]>> = [[], [], []];
+  /** shear wall segments of the story above on each line, for the uplift carried down */
+  let upperSegs: Partial<Record<LineKey, Segment[]>> = {};
   for (let s = stories.length - 1; s >= 0; s--) {
     const lv = s === 0 ? "L1" : "L2";
     const n = s + 1;
-    // openings centered in the eave walls
-    const x1 = Math.round((o.length - o.opening) / 2);
-    const x2 = x1 + o.opening;
+    const plate = plateOf(o, s);
+    const storyName = n === 1 ? "first story" : "second story";
     const wallIds: string[] = [];
+    const wallPacks: Array<Array<{ x: number; studs: number; label: string }>> = [];
     (["Front", "Center", "Rear"] as const).forEach((name, k) => {
       const exterior = k !== 1;
       const loads = above[k];
-      if (!exterior && !loads.length && !(two && s === 0)) {
+      const pts = abovePts[k];
+      if (!exterior && !loads.length && !pts.length && !(two && s === 0)) {
         wallIds.push("");
+        wallPacks.push([]);
         return;
       }
-      const opening = exterior && o.opening > 0;
-      let header = "";
-      if (opening)
-        header = add<"beam">("header", lv, `${name} wall opening header, ${n === 1 ? "first" : "second"} story`, {
-          spans: [o.opening],
-          links: loads.map(([id, sup, label]) => line(id, sup, label)),
-          material: {
-            kind: "sawn",
-            species: "DF-L",
-            grade: "No.2",
-            size: o.opening > 8 ? "6x12" : o.opening > 5 ? "4x10" : "4x8",
-            plies: 1,
-          },
+      const ops = openingsOf(o, s, k === 0 ? "front" : k === 1 ? "center" : "rear");
+      const inside = (x: number) => ops.findIndex((op) => x > op.x1 + 1e-6 && x < op.x2 - 1e-6);
+      const many = ops.length > 1;
+      // a header over each opening; stud packs from above that land inside an opening bear on its header
+      const headers = ops.map((op, i) => {
+        const w = r3(op.x2 - op.x1);
+        const what = exterior
+          ? `${name} wall opening ${many ? `${i + 1} ` : ""}header`
+          : `Flush beam ${many ? `${i + 1} ` : ""}over the interior bearing line opening`;
+        const h = add<"beam">("header", lv, `${what}, ${storyName}`, {
+          spans: [w],
+          links: [
+            ...loads.map(([id, sup, label]) => line(id, sup, label)),
+            ...pts
+              .filter(([, , , x]) => inside(x) === i)
+              .map(([id, sup, label, x]) => point(id, sup, label, r3(x - op.x1))),
+          ],
+          // interior line: LVL flush beam in the floor depth; exterior: sawn header
+          material: exterior
+            ? { kind: "sawn", species: "DF-L", grade: "No.2", size: w > 8 ? "6x12" : w > 5 ? "4x10" : "4x8", plies: 1 }
+            : { kind: "scl", product: "LVL 2.0E", plies: 3, plyWidth: 1.75, d: 11.875 },
           deflection: { preset: two && s === 0 ? "floor" : "roof-nonplaster" },
         });
+        roles.set(h, { t: "header", s, k, x1: op.x1, x2: op.x2 });
+        return h;
+      });
+      // stud packs: both jambs of each opening, and under the stud packs above that miss them
+      const packs = ops.flatMap((op, i) =>
+        (["left", "right"] as const).map((side) => ({
+          x: side === "left" ? op.x1 : op.x2,
+          studs: 2,
+          label: `Jack + king studs, opening ${many ? `${i + 1} ` : ""}${side}`,
+        })),
+      );
+      for (const [, , , x] of pts)
+        if (inside(x) < 0 && !packs.some((pk) => Math.abs(pk.x - x) <= 1))
+          packs.push({ x, studs: 2, label: `Stud pack under the stud pack above at ${x} ft` });
+      packs.sort((a, b) => a.x - b.x);
+      // line loads on the full-height wall between the openings
+      const pieces: Array<[number, number]> = [];
+      let a = 0;
+      for (const op of [...ops, { x1: o.length, x2: o.length }]) {
+        if (op.x1 > a + 1e-6) pieces.push([a, op.x1]);
+        a = Math.max(a, op.x2);
+      }
       const wall = add<"wall">(
         "wall",
         lv,
-        exterior ? `${name} exterior bearing wall` : "Interior bearing wall at mid-width",
+        exterior ? `${name} exterior bearing wall, ${storyName}` : `Interior bearing wall at mid-width, ${storyName}`,
         {
           length: o.length,
-          plateHeight: o.plate,
-          size: exterior ? "2x6" : "2x4",
+          plateHeight: plate,
+          size: exterior ? (o.studs ?? "2x6") : "2x4",
           self: {
             assemblyId:
               p.assemblies.find((a) => a.id === (exterior ? "WD1" : "WD2"))?.id ??
               p.assemblies.find((a) => a.kind === "wall")?.id,
           },
           wind: exterior ? { mode: "computed", zone: 4 } : { mode: "none" },
-          links: opening
-            ? [
-                ...loads.flatMap(([id, sup, label]) => [
-                  line(id, sup, label, 0, x1),
-                  line(id, sup, label, x2, o.length),
-                ]),
-                point(header, 0, "Header", x1),
-                point(header, 1, "Header", x2),
-              ]
-            : loads.map(([id, sup, label]) => line(id, sup, label)),
-          packs: opening
-            ? [
-                { x: x1, studs: 2, label: "Jack + king studs, opening left" },
-                { x: x2, studs: 2, label: "Jack + king studs, opening right" },
-              ]
-            : [],
-          openings: opening ? [{ label: "Typical opening", x1, x2, kings: 1 }] : [],
+          links: [
+            ...loads.flatMap(([id, sup, label]) =>
+              ops.length ? pieces.map(([x1, x2]) => line(id, sup, label, x1, x2)) : [line(id, sup, label)],
+            ),
+            ...headers.flatMap((h, i) => [point(h, 0, "Header", ops[i].x1), point(h, 1, "Header", ops[i].x2)]),
+            ...pts.filter(([, , , x]) => inside(x) < 0).map(([id, sup, label, x]) => point(id, sup, label, x)),
+          ],
+          packs,
+          openings: ops.map((op, i) => ({ label: many ? `Opening ${i + 1}` : "Typical opening", ...op, kings: 1 })),
         },
       );
+      roles.set(wall, { t: "wall", s, k });
       wallIds.push(wall);
+      wallPacks.push(packs);
     });
 
-    // shear walls: one full-height segment per line, at the left / front end of the line
-    const shear: Record<string, string> = {};
-    (
-      [
-        ["LN1", "Front", o.shearEave, 0],
-        ["LN2", "Rear", o.shearEave, 2],
-        ["LNA", "Left gable", o.shearGable, -1],
-        ["LNB", "Right gable", o.shearGable, -1],
-      ] as const
-    ).forEach(([ln, name, b, wallIndex]) => {
-      const lineId = `${ln}-${n}`;
+    // shear walls: the full-height segments of each line
+    const segs: Partial<Record<LineKey, Segment[]>> = {};
+    for (const [ln, side, name, wallIndex] of LINES) {
       const loads = wallIndex >= 0 ? above[wallIndex] : [];
-      shear[ln] = add<"shearWall">("shearWall", lv, `${name} wall`, {
-        lineId,
-        b,
-        h: o.plate,
-        x: 0,
-        stud: { species: "DF-L", grade: "No.2", size: "2x6", spacing: 16 },
-        endPost: { size: "2x6", plies: 2, holeDia: 0.75 },
-        sillSize: "2x6",
-        self: {
-          assemblyId: p.assemblies.find((a) => a.id === "WD1")?.id ?? p.assemblies.find((a) => a.kind === "wall")?.id,
-        },
-        links: loads.map(([id, sup, label]) => line(id, sup, label)),
-        upliftFrom: upperShear[ln],
-        // upper story: sole plate on the floor framing; first story: 5/8 in. anchor bolts in the slab edge
-        sill:
-          s > 0
-            ? { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 }
-            : { type: "cast-in", d: 0.625, spacing: 48, embed: 7, edge: 1.75 },
-      });
-      if (s > 0)
-        add<"transfer">("transfer", lv, `${name} shear wall sole plate to the floor framing`, {
-          interface: "sole-plate",
-          source: { kind: "wall", id: shear[ln] },
-          connector: { type: "nails", nail: "16d-common", ts: 1.5, tm: 1.5, species: "DF-L", toenail: false, rows: 1 },
-          spacing: 6,
+      const list = segmentsOf(o, s, side);
+      segs[ln] = list.map(([x, b], j) => {
+        const label = `${name} shear wall${list.length > 1 ? `, segment ${j + 1}` : ""}, ${storyName}`;
+        // shortcut: the chord uplift above is carried by the segment below it overlaps most (stacked ends assumed)
+        const up = (upperSegs[ln] ?? [])
+          .map((u) => ({ u, ov: Math.min(u.x + u.b, x + b) - Math.max(u.x, x) }))
+          .filter((q) => q.ov > 0)
+          .sort((q1, q2) => q2.ov - q1.ov)[0]?.u;
+        const id = add<"shearWall">("shearWall", lv, label, {
+          lineId: `${ln}-${n}`,
+          b,
+          h: plate,
+          x,
+          stud: { species: "DF-L", grade: "No.2", size: o.studs ?? "2x6", spacing: 16 },
+          endPost: { size: o.studs ?? "2x6", plies: 2, holeDia: 0.75 },
+          sillSize: o.studs ?? "2x6",
+          self: {
+            assemblyId: p.assemblies.find((a) => a.id === "WD1")?.id ?? p.assemblies.find((a) => a.kind === "wall")?.id,
+          },
+          links: loads.map(([id, sup, l]) => line(id, sup, l)),
+          upliftFrom: up?.id,
+          // upper story: sole plate on the floor framing; first story: 5/8 in. anchor bolts in the slab edge / stem wall
+          sill:
+            s > 0
+              ? { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 }
+              : { type: "cast-in", d: 0.625, spacing: 48, embed: 7, edge: 1.75 },
         });
-    });
-    upperShear = shear;
+        roles.set(id, { t: "shear", s, ln, x, b });
+        if (s > 0)
+          add<"transfer">("transfer", lv, `${label}: sole plate to the floor framing`, {
+            interface: "sole-plate",
+            source: { kind: "wall", id },
+            connector: {
+              type: "nails",
+              nail: "16d-common",
+              ts: 1.5,
+              tm: 1.5,
+              species: "DF-L",
+              toenail: false,
+              rows: 1,
+            },
+            spacing: 6,
+          });
+        return { id, x, b };
+      });
+    }
+    upperSegs = segs;
 
     if (s > 0) {
       // the floor under this story bears on the walls of the story below
-      const fj =
-        o.floor === "ijoist"
-          ? add<"ijoist">("ijoist", lv, "Second-floor I-joists, continuous over the center wall", {
-              spans: [half, half],
-              bearing: [1.75, 3.5, 1.75],
-              depth: half > 16 ? '14"' : '11-7/8"',
-            })
-          : add<"joist">("joist", lv, "Second-floor joists, lapped over the center wall", {
-              spans: [half, half],
-              bearing: [1.5, 3.5, 1.5],
-              size: half > 14 ? "2x12" : "2x10",
-            });
+      const fj = floorJoists(lv, "Second-floor");
       add<"diaphragm">("floorDiaphragm", lv, "Second-floor diaphragm, X-direction load", {
         storyId: stories[s - 1].id,
         dir: "X",
@@ -361,39 +469,325 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
         ...(wallIds[k] ? ([[wallIds[k], 0, "Bearing wall above"]] as Array<[string, number, string]>) : []),
         [fj, k, "Floor joists"],
       ]);
+      // the stud packs of the walls above land on the walls below (on a header where over an opening)
+      abovePts = [0, 1, 2].map((k): Array<[string, number, string, number]> =>
+        wallPacks[k].map((pk, i) => [wallIds[k], i + 1, "Stud pack above", pk.x]),
+      );
     } else {
-      // footings under the first-story walls (slab on grade: no stem wall)
-      (["Front", "Interior", "Rear"] as const).forEach((name, k) => {
-        if (!wallIds[k]) return;
-        const packs = k !== 1 && o.opening > 0 ? 2 : 0;
-        add<"footing">("footing", "L1", `${name} continuous footing`, {
+      foundation(wallIds, wallPacks, segs);
+    }
+  }
+
+  /** floor joists across the width, continuous over the mid-width support */
+  function floorJoists(lv: string, what: string) {
+    const fj =
+      o.floor === "ijoist"
+        ? add<"ijoist">("ijoist", lv, `${what} I-joists, continuous over the mid-width support`, {
+            spans: [half, half],
+            bearing: [1.75, 3.5, 1.75],
+            depth: half > 16 ? '14"' : '11-7/8"',
+          })
+        : add<"joist">("joist", lv, `${what} joists, lapped over the mid-width support`, {
+            spans: [half, half],
+            bearing: [1.5, 3.5, 1.5],
+            size: half > 14 ? "2x12" : "2x10",
+          });
+    roles.set(fj, { t: "floor", s: lv === "L1" ? 0 : 1 });
+    return fj;
+  }
+
+  /**
+   * footings under the first story: continuous footings on the four perimeter lines (stem walls over
+   * a crawl space), a shear-wall footing check under each first-story shear wall segment, and for a
+   * crawl space the first-floor joists on girders at mid-width, on posts and pads
+   */
+  function foundation(
+    wallIds: string[],
+    wallPacks: Array<Array<{ x: number }>>,
+    segs: Partial<Record<LineKey, Segment[]>>,
+  ) {
+    const crawl = o.foundation === "crawl";
+    const stem = crawl ? { stem: { width: 8, height: STEM_H } } : {};
+    const fj = crawl ? floorJoists("L1", "First-floor") : "";
+    // girders at mid-width in equal simple spans between posts, ends on the gable footings
+    const nG = Math.ceil(o.length / 14);
+    const span = r3(o.length / nG);
+    const girders = crawl
+      ? Array.from({ length: nG }, (_, i) => {
+          const g = add<"beam">(
+            "beam",
+            "L1",
+            `Crawl-space girder ${i + 1} of ${nG} at mid-width, flush with the joists`,
+            {
+              spans: [span],
+              links: [
+                line(fj, 1, "First-floor joists"),
+                ...(wallIds[1] ? [line(wallIds[1], 0, "Bearing wall above")] : []),
+                // stud packs of the bearing wall above (flush-beam jambs) within this span
+                ...wallPacks[1].flatMap((pk, j) =>
+                  pk.x >= i * span - 1e-6 && (pk.x < (i + 1) * span - 1e-6 || i === nG - 1)
+                    ? [point(wallIds[1], j + 1, "Stud pack above", r3(pk.x - i * span))]
+                    : [],
+                ),
+              ],
+              material: { kind: "scl", product: "LVL 2.0E", plies: 3, plyWidth: 1.75, d: 11.875 },
+              // on the 5-1/2 in. face of the posts and in the stem-wall pockets
+              bearing: [5.5, 5.5],
+              deflection: { preset: "floor" },
+            },
+          );
+          roles.set(g, { t: "girder", x1: r3(i * span), x2: r3((i + 1) * span) });
+          return g;
+        })
+      : [];
+    girders.slice(1).forEach((g, i) => {
+      const x = r3((i + 1) * span);
+      const post = add<"post">("post", "L1", `Crawl-space post under the girders at ${x} ft`, {
+        material: { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x6", plies: 1 },
+        height: POST_H,
+        bearing: { on: "concrete" },
+        links: [point(girders[i], 1, "Girder", 0), point(g, 0, "Girder", 0)],
+      });
+      roles.set(post, { t: "post", x });
+      const pad = add<"footing">("pad", "L1", `Pad footing under the crawl-space post at ${x} ft`, {
+        c1: 3.5,
+        c2: 5.5,
+        stories: o.stories,
+        frost: false,
+        links: [point(post, 0, "Post", 0)],
+      });
+      roles.set(pad, { t: "pad", x });
+    });
+    // girder ends in pockets of the gable stem walls, on pads (a point load the strip footing alone would not spread)
+    if (crawl)
+      ([0, o.length] as const).forEach((x, e) => {
+        const pad = add<"footing">("pad", "L1", `Pad footing under the girder pocket at ${x} ft`, {
+          c1: 8,
+          c2: 8,
           stories: o.stories,
-          links: [
-            line(wallIds[k], 0, "Bearing wall"),
-            ...Array.from({ length: packs }, (_, i) =>
-              point(wallIds[k], i + 1, "Stud pack", Math.round((o.length - o.opening) / 2) + i * o.opening),
-            ),
-          ],
+          frost: true,
+          links: [e ? point(girders[nG - 1], 1, "Girder", 0) : point(girders[0], 0, "Girder", 0)],
         });
+        roles.set(pad, { t: "pad", x, end: true });
+      });
+    (["Front", "Interior", "Rear"] as const).forEach((name, k) => {
+      if (!wallIds[k] || (crawl && k === 1)) return;
+      const ft = add<"footing">("footing", "L1", `${name} continuous footing${crawl ? " and stem wall" : ""}`, {
+        stories: o.stories,
+        ...stem,
+        links: [
+          line(wallIds[k], 0, "Bearing wall"),
+          ...wallPacks[k].map((pk, i) => point(wallIds[k], i + 1, "Stud pack", pk.x)),
+          ...(crawl ? [line(fj, k, "First-floor joists")] : []),
+        ],
+      });
+      roles.set(ft, { t: "footing", k });
+    });
+    // gable lines: continuous footing under the shear walls (and the girder ends over a crawl space)
+    (["LNA", "LNB"] as const).forEach((ln) => {
+      const ft = add<"footing">(
+        "footing",
+        "L1",
+        `${ln === "LNA" ? "Left" : "Right"} gable continuous footing${crawl ? " and stem wall" : ""}`,
+        {
+          stories: o.stories,
+          ...stem,
+          links: [...(segs[ln] ?? []).map((sg) => line(sg.id, 0, "Shear wall", sg.x, r3(sg.x + sg.b)))],
+        },
+      );
+      roles.set(ft, { t: "gableFooting", ln });
+    });
+    // each first-story shear wall: its piece of footing checked for overturning, sliding and hold-down
+    // uplift; 1 ft past each end to start, lengthened by the sizer up to half-way to the next segment
+    for (const [ln, , name] of LINES) {
+      const list = [...(segs[ln] ?? [])].sort((a, b) => a.x - b.x);
+      const L = ln === "LN1" || ln === "LN2" ? o.length : o.width;
+      list.forEach((sg, i) => {
+        const lo = i ? r3((list[i - 1].x + list[i - 1].b + sg.x) / 2) : 0;
+        const hi = i < list.length - 1 ? r3((sg.x + sg.b + list[i + 1].x) / 2) : L;
+        const hf = add<"holdownFooting">("holdownFooting", "L1", `${name} shear wall footing at ${sg.x} ft`, {
+          sourceId: sg.id,
+          Lf: r3(Math.min(sg.b + 2, hi - lo)),
+          B: 1.25,
+          h: 12,
+          depth: 18,
+          ...stem,
+          longitudinal: { size: "#4", top: 2, bottom: 2 },
+        });
+        roles.set(hf, { t: "hf", ln, x: sg.x, b: sg.b, lo, hi });
+        hfMax.set(hf, r3(hi - lo));
       });
     }
   }
 
   // roof load path on top first, foundation last: the order the sheets print in
-  return sized(p);
+  return placed(matched(sized(p, hfMax), roles), o, roles);
+}
+
+type LineKey = "LN1" | "LN2" | "LNA" | "LNB";
+interface Segment {
+  id: string;
+  x: number;
+  b: number;
+}
+/** wall lines: key, side, name, index of the bearing wall on the line (-1: gable, no bearing wall) */
+const LINES = [
+  ["LN1", "front", "Front", 0],
+  ["LN2", "rear", "Rear", 2],
+  ["LNA", "left", "Left gable", -1],
+  ["LNB", "right", "Right gable", -1],
+] as const;
+
+type Role =
+  | { t: "rafter" | "ceiling" | "truss" }
+  | { t: "floor"; s: number }
+  | { t: "wall"; s: number; k: number }
+  | { t: "header"; s: number; k: number; x1: number; x2: number }
+  | { t: "shear"; s: number; ln: LineKey; x: number; b: number }
+  | { t: "footing"; k: number }
+  | { t: "gableFooting"; ln: "LNA" | "LNB" }
+  | { t: "hf"; ln: LineKey; x: number; b: number; lo: number; hi: number }
+  | { t: "girder"; x1: number; x2: number }
+  | { t: "post"; x: number }
+  | { t: "pad"; x: number; end?: boolean };
+
+const IN = 1 / 12;
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+/** crawl space: stem wall height from the top of footing to the sill, in; post height, pad to girder, ft */
+const STEM_H = 24;
+const POST_H = 2;
+/** actual depth of a sawn size or an I-joist depth, in */
+const depthIn = (size: string) => {
+  const sawn = size.match(/^(\d+)x(\d+)$/);
+  if (sawn) return Number(sawn[2]) - (Number(sawn[1]) >= 5 || Number(sawn[2]) <= 6 ? 0.5 : 0.75);
+  return parseFloat(size.replace("-1/2", ".5").replace("-7/8", ".875"));
+};
+const joistDepth = (m?: MemberSpec) =>
+  m?.kind === "joist" ? depthIn(m.size) : m?.kind === "ijoist" ? depthIn(m.depth) : 0;
+
+/**
+ * a shear-wall footing piece is the continuous footing of its line made larger where needed: at
+ * least as wide and deep as that footing, so the plan and the calculations agree
+ */
+function matched(p: Project, roles: Map<string, Role>): Project {
+  const lineOf = (r?: Role): LineKey | undefined =>
+    r?.t === "footing"
+      ? r.k === 0
+        ? "LN1"
+        : r.k === 2
+          ? "LN2"
+          : undefined
+      : r?.t === "gableFooting"
+        ? r.ln
+        : undefined;
+  const strip = new Map<LineKey, { B: number; h: number }>();
+  for (const m of p.members) {
+    const ln = lineOf(roles.get(m.id));
+    if (ln && m.kind === "footing") strip.set(ln, { B: m.B, h: m.h });
+  }
+  return {
+    ...p,
+    members: p.members.map((m): MemberSpec => {
+      const r = roles.get(m.id);
+      const f = r?.t === "hf" ? strip.get(r.ln) : undefined;
+      return f && m.kind === "holdownFooting" ? { ...m, B: Math.max(m.B, f.B), h: Math.max(m.h, f.h) } : m;
+    }),
+  };
+}
+
+/**
+ * plan locations for the 3D model, from the final sizes: X along the ridge (length), Y across;
+ * wall centrelines on the front (Y = 0), center (Y = width / 2) and rear (Y = width) lines; first
+ * story on the slab or the first floor (Z = 0), second story on the subfloor; roof framing seated on
+ * the top plates; over a crawl space the girders flush with the joists, posts and footings below
+ */
+function placed(p: Project, o: HouseWizardInput, roles: Map<string, Role>): Project {
+  const half = o.width / 2;
+  const ys = [0, half, o.width];
+  const floorOf = (s: number) =>
+    p.members.find((m) => {
+      const r = roles.get(m.id);
+      return r?.t === "floor" && r.s === s;
+    });
+  const fd1 = joistDepth(floorOf(0));
+  const fd2 = joistDepth(floorOf(1));
+  const base = (s: number) => (s === 0 ? 0 : r3(o.plate + (fd2 + 0.75) * IN));
+  const wallTop = r3(base(o.stories - 1) + plateOf(o, o.stories - 1));
+  const rise = r3((half * o.pitch) / 12);
+  const area = { x1: 0, y1: 0, x2: o.length, y2: o.width, dir: "Y" as const };
+  // top of the footings: on the slab, or under the sill, rim and stem wall of a crawl space
+  const ftgTop = o.foundation === "crawl" ? r3(-(0.75 + fd1 + 1.5 + STEM_H) * IN) : 0;
+  const girder = p.members.find((m) => roles.get(m.id)?.t === "girder");
+  const girderBottom =
+    girder?.kind === "beam" ? r3(-(0.75 + (girder.material.kind === "scl" ? girder.material.d : 11.25)) * IN) : 0;
+  const lineAt = (ln: LineKey, a: number, b: number, z: number) =>
+    ln === "LN1" || ln === "LN2"
+      ? { x1: a, y1: ln === "LN1" ? 0 : o.width, x2: b, y2: ln === "LN1" ? 0 : o.width, z }
+      : { x1: ln === "LNA" ? 0 : o.length, y1: a, x2: ln === "LNA" ? 0 : o.length, y2: b, z };
+  return {
+    ...p,
+    members: p.members.map((m): MemberSpec => {
+      const r = roles.get(m.id);
+      if (!r) return m;
+      let plan: MemberSpec["plan"];
+      if (r.t === "rafter" && m.kind === "rafter") plan = { ...area, z: r3(wallTop + depthIn(m.size) * IN), rise };
+      // ceiling joists beside the rafters, not in their plane
+      else if (r.t === "ceiling" && m.kind === "ceilingJoist")
+        plan = { ...area, x1: 0.125, z: r3(wallTop + depthIn(m.size) * IN) };
+      else if (r.t === "truss") plan = { ...area, z: wallTop, rise };
+      else if (r.t === "floor") plan = { ...area, z: r.s === 0 ? r3(-0.75 * IN) : r3(o.plate + fd2 * IN) };
+      else if (r.t === "wall") plan = { x1: 0, y1: ys[r.k], x2: o.length, y2: ys[r.k], z: base(r.s) };
+      else if (r.t === "header")
+        // header tight under the double top plate
+        plan = { x1: r.x1, y1: ys[r.k], x2: r.x2, y2: ys[r.k], z: r3(base(r.s) + plateOf(o, r.s) - 3 * IN) };
+      else if (r.t === "shear") plan = lineAt(r.ln, r.x, r3(r.x + r.b), base(r.s));
+      else if (r.t === "footing") plan = { x1: 0, y1: ys[r.k], x2: o.length, y2: ys[r.k], z: ftgTop };
+      else if (r.t === "gableFooting") plan = lineAt(r.ln, 0, o.width, ftgTop);
+      else if (r.t === "hf" && m.kind === "holdownFooting") {
+        // the piece centred on the wall, kept within its share of the line
+        const x1 = Math.min(Math.max(r.lo, r.x - (m.Lf - r.b) / 2), r.hi - m.Lf);
+        plan = lineAt(r.ln, r3(Math.max(r.lo, x1)), r3(Math.min(r.hi, x1 + m.Lf)), ftgTop);
+      } else if (r.t === "girder") plan = { x1: r.x1, y1: half, x2: r.x2, y2: half, z: r3(-0.75 * IN) };
+      else if (r.t === "post" || (r.t === "pad" && !r.end)) plan = { x1: r.x, y1: half, z: r3(girderBottom - POST_H) };
+      else if (r.t === "pad") plan = { x1: r.x, y1: half, z: ftgTop };
+      return plan ? { ...m, plan } : m;
+    }),
+  };
 }
 
 const SILL_SPACINGS = [48, 32, 24, 16, 12];
 const EDGE_NAILING = [6, 4, 3, 2];
 const NAIL_SPACINGS = [6, 4, 3, 2];
+/** posts by capacity: 4x dimension lumber No.2, then timbers No.1 (No.2 timbers have a lower F_c than 4x No.2) */
+const POSTS: Array<[string, "No.1" | "No.2"]> = [
+  ["4x4", "No.2"],
+  ["4x6", "No.2"],
+  ["6x6", "No.1"],
+  ["6x8", "No.1"],
+  ["8x8", "No.1"],
+];
+/** longest bearing the sizer gives a beam, in: three jack studs under a header, the 5-1/2 in. post face under a girder */
+const bearingMax = (m: MemberSpec) => (m.kind === "beam" && m.role === "header" ? 4.5 : 5.5);
+/** LVL girders by capacity: [plies, depth in] */
+const SCL: Array<[number, number]> = [
+  [2, 9.25],
+  [2, 11.875],
+  [3, 11.875],
+  [2, 14],
+  [3, 14],
+  [3, 16],
+  [4, 16],
+  [3, 18],
+  [4, 18],
+];
 
 /**
  * raises the members whose checks fail, one step per round, by the check that fails: a size up
  * its ladder (the lightest passing size where the check names one), closer sill anchors, closer
  * edge nailing, sheathing both faces, closer transfer nails, more chord splice nails, a wider footing
  */
-function sized(p: Project): Project {
-  for (let pass = 0; pass < 10; pass++) {
+function sized(p: Project, hfMax: Map<string, number>): Project {
+  for (let pass = 0; pass < 16; pass++) {
     const d = designProject(p);
     let changed = false;
     p = {
@@ -405,16 +799,78 @@ function sized(p: Project): Project {
         const fails = (re: RegExp) => failing.some((n) => re.test(n));
         const light = r.alternatives?.lightest;
         let next: MemberSpec = m;
-        if (m.kind === "joist" || m.kind === "rafter" || m.kind === "ceilingJoist" || m.kind === "wall") {
+        // a wall whose only failures are stud packs or king studs: more studs there, not bigger studs everywhere
+        const packOf = (nm: string) =>
+          m.kind === "wall" ? m.packs.findIndex((pk) => nm.startsWith(`${pk.label} —`)) : -1;
+        const kingOf = (nm: string) =>
+          m.kind === "wall" ? m.openings.findIndex((op) => nm.startsWith(`King studs, ${op.label} —`)) : -1;
+        const local =
+          m.kind === "wall" && failing.length > 0 && failing.every((nm) => packOf(nm) >= 0 || kingOf(nm) >= 0);
+        if (
+          m.kind === "wall" &&
+          local &&
+          failing.every((nm) => (packOf(nm) >= 0 ? m.packs[packOf(nm)].studs < 4 : m.openings[kingOf(nm)].kings < 3))
+        ) {
+          const packs = new Set(failing.map(packOf));
+          const kings = new Set(failing.map(kingOf));
+          next = {
+            ...m,
+            packs: m.packs.map((pk, i) => (packs.has(i) ? { ...pk, studs: pk.studs + 1 } : pk)),
+            openings: m.openings.map((op, i) => (kings.has(i) ? { ...op, kings: op.kings + 1 } : op)),
+          };
+        } else if (m.kind === "wall" && m.grade === "Stud") {
+          // No.2 studs before a deeper stud
+          next = { ...m, grade: "No.2" };
+        } else if (m.kind === "joist" || m.kind === "rafter" || m.kind === "ceilingJoist" || m.kind === "wall") {
           const size = (light && SAWN.includes(light) ? light : undefined) ?? up(SAWN, m.size);
           if (size) next = { ...m, size };
+        } else if (m.kind === "beam" && fails(/^Bearing at support/) && m.bearing.some((b) => b < bearingMax(m))) {
+          // a longer bearing (another jack stud; the post face) before a bigger member
+          next = { ...m, bearing: m.bearing.map((b) => Math.min(b + 1.5, bearingMax(m))) };
         } else if (m.kind === "beam" && m.material.kind === "sawn") {
           const size = up(HEADERS, m.material.size);
           if (size) next = { ...m, material: { ...m.material, size } };
+        } else if (m.kind === "beam" && m.material.kind === "scl") {
+          const { plies, d } = m.material;
+          const nxt = SCL[SCL.findIndex(([n, dd]) => n === plies && dd === d) + 1];
+          if (nxt) next = { ...m, material: { ...m.material, plies: nxt[0], d: nxt[1] } };
+        } else if (m.kind === "post" && m.material.kind === "sawn") {
+          const mat = m.material;
+          const nxt = POSTS[POSTS.findIndex(([size]) => size === mat.size) + 1];
+          if (nxt) next = { ...m, material: { ...mat, size: nxt[0], grade: nxt[1] } };
+        } else if (m.kind === "footing" && m.type === "pad") {
+          // the check that fails says what to change: bars, depth or plan size
+          const bars = m.rebar ?? { size: "#4", count: 3 };
+          if (fails(/reinforcement|A_s|Bar spacing|Flexure/) && (bars.count ?? 3) < 12)
+            next = { ...m, rebar: { ...bars, count: (bars.count ?? 3) + 1 } };
+          else if (fails(/shear|punching/i) && m.h < 24) next = { ...m, h: m.h + 2 };
+          else if (m.B < 8) next = { ...m, B: m.B + 0.5, L: (m.L ?? m.B) + 0.5 };
+        } else if (m.kind === "woodTruss") {
+          const k = fails(/^Top chord/) ? "tc" : fails(/^Bottom chord/) ? "bc" : fails(/web/i) ? "web" : undefined;
+          const size = k && up(SAWN, m[k].size);
+          if (k && size) next = { ...m, [k]: { ...m[k], size } };
         } else if (m.kind === "ijoist") {
           const depth = up(IJOIST_DEPTHS, m.depth);
           if (depth) next = { ...m, depth };
+        } else if (
+          m.kind === "holdownFooting" &&
+          fails(/uplift, (top bars|plain)/) &&
+          (m.h < 24 || (m.longitudinal && m.longitudinal.top < 4))
+        ) {
+          // flexure under the hold-down: depth first (weight and lever arm), then top bars, then width (weight)
+          next =
+            m.h < 24
+              ? { ...m, h: m.h + 6 }
+              : { ...m, longitudinal: { ...m.longitudinal!, top: m.longitudinal!.top + 1 } };
+        } else if (
+          m.kind === "holdownFooting" &&
+          fails(/^(Overturning|Soil bearing|Sliding|Hold-down uplift)/) &&
+          m.Lf < (hfMax.get(m.id) ?? 0) - 1e-6
+        ) {
+          // overturning, bearing, sliding: a longer piece of the continuous footing first (weight and lever arm)
+          next = { ...m, Lf: r3(Math.min(m.Lf + 4, hfMax.get(m.id)!)) };
         } else if (m.kind === "footing" && m.type === "strip" && m.B < 4) next = { ...m, B: m.B + 0.25 };
+        else if (m.kind === "holdownFooting" && m.B < 6) next = { ...m, B: m.B + 0.5 };
         else if (m.kind === "shearWall") {
           const sp = up(SILL_SPACINGS, m.sill.spacing);
           const en = up(EDGE_NAILING, m.sides[0].spacing);
@@ -425,6 +881,9 @@ function sized(p: Project): Project {
           const now = p.hardware.find((h) => h.id === m.holdownId)?.tension ?? 0;
           const hd = hds.find((h) => (h.tension ?? 0) > now);
           if (fails(/^Hold-down /) && hd) next = { ...m, holdownId: hd.id };
+          // a built-up end post one ply wider keeps the wall's stud size
+          else if (fails(/^End post/) && m.endPost.plies < 4)
+            next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };
           else if (fails(/^Sill anchor/) && sp) next = { ...m, sill: { ...m.sill, spacing: sp } };
           else if (fails(/shear|drift|deflection/i) && !fails(/^Sill anchor/))
             next = en
@@ -444,7 +903,26 @@ function sized(p: Project): Project {
         return next;
       }),
     };
+    // one sheathing and nailing per wall line (the tightest any segment needs), as scheduled
+    const tightest = new Map<string, ShearSides>();
+    for (const m of p.members)
+      if (m.kind === "shearWall") {
+        const t = tightest.get(m.lineId);
+        if (!t || m.sides.length > t.length || (m.sides.length === t.length && m.sides[0].spacing < t[0].spacing))
+          tightest.set(m.lineId, m.sides);
+      }
+    p = {
+      ...p,
+      members: p.members.map((m): MemberSpec => {
+        const t = m.kind === "shearWall" ? tightest.get(m.lineId) : undefined;
+        if (!t || m.kind !== "shearWall" || JSON.stringify(t) === JSON.stringify(m.sides)) return m;
+        changed = true;
+        return { ...m, sides: t };
+      }),
+    };
     if (!changed) break;
   }
   return p;
 }
+
+type ShearSides = Extract<MemberSpec, { kind: "shearWall" }>["sides"];

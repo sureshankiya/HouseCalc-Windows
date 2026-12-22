@@ -64,7 +64,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
   sections.push({
     title: "Codes and design criteria",
     notes: [
-      `Codes: ${c.building}; ${c.residential}; ${c.asce7}; ANSI/AWC ${c.nds} with ${c.ndsSupplement}; ${c.sdpws}${has("footing", "masonryWall", "holdownFooting", "tieIn", "basePlate", "retainingWall", "beamBearing") ? `; ${c.aci318}` : ""}${of("masonryWall").some((r) => r.input.material === "cmu") || of("retainingWall").some((r) => r.input.stem.material === "cmu") ? `; ${c.tms402}` : ""}${has("guardPost") ? `; ${c.aisc360} (bolts)` : ""}${has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing") ? `; ${c.aisc360}` : ""}.`,
+      `Codes: ${c.building}; ${c.residential}; ${c.asce7}; ANSI/AWC ${c.nds} with ${c.ndsSupplement}; ${c.sdpws}${has("footing", "masonryWall", "holdownFooting", "tieIn", "basePlate", "retainingWall", "beamBearing") ? `; ${c.aci318}` : ""}${of("masonryWall").some((r) => r.input.material === "cmu") || of("retainingWall").some((r) => r.input.stem.material === "cmu") ? `; ${c.tms402}` : ""}${has("guardPost") ? `; ${c.aisc360} (bolts)` : ""}${has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing", "steelConnection") ? `; ${c.aisc360}` : ""}.`,
       `Risk Category ${crit.riskCategory}. Roof live load ${fmt(crit.roofLive.L0, 0)} psf${crit.roofLive.reduce ? " (reduced per ASCE 7 §4.8 where permitted)" : ""}; ground snow load p_g = ${fmt(crit.snow.pg, 0)} psf.`,
       `Wind: V = ${fmt(crit.wind.V, 0)} mph (ultimate), Exposure ${crit.wind.exposure}, K_zt = ${fmt(crit.wind.Kzt, 2)}.`,
       `Seismic: S_DS = ${fmt(crit.seismic.SDS, 3)}, S_D1 = ${fmt(crit.seismic.SD1, 3)}, Site Class ${crit.seismic.siteClass}, Seismic Design Category ${crit.seismic.SDC}${d.lateral ? `; ${d.lateral.system.label}, R = ${fmt(d.lateral.system.R, 1)}, Ω0 = ${fmt(d.lateral.system.Omega0, 1)}, C_d = ${fmt(d.lateral.system.Cd, 1)}` : ""}.`,
@@ -226,18 +226,33 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
       ],
     });
 
-  if (has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing"))
+  if (has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing", "steelConnection"))
     sections.push({
       title: "Structural steel",
       notes: [
         "W and C shapes ASTM A992 (W) / A36 (C); HSS ASTM A500 Grade C (round and rectangular as scheduled); plates and bars ASTM A36; anchor rods ASTM F1554 Grade 36 with heavy hex nuts and hardened washers unless noted.",
         "Welding by AWS D1.1 certified welders with E70XX electrodes; welds as shown on the details.",
         "Base plates on non-shrink, non-metallic grout (5,000 psi minimum) where grouted; steel exposed to weather hot-dip galvanized or shop primed and painted.",
+        ...(has("steelConnection")
+          ? [
+              `Beam shear connections (${marks(["steelConnection"])}): bolts ASTM F3125 Grade A325 / A490 or ASTM A307 as detailed, snug-tightened bearing-type joints per the RCSC Specification, standard holes unless noted; plates and angles ASTM A36.`,
+            ]
+          : []),
         ...(has("steelTruss")
           ? [
               `Steel trusses (${marks(["steelTruss"])}): member centroids meet at the panel points; gusset plates, welds and bolted splices per the connection details; chord bracing (purlins, bottom-chord bracing) at the spacing on the truss sheets, installed before the roof load is applied.`,
             ]
           : []),
+      ],
+    });
+
+  if (has("woodConnection"))
+    sections.push({
+      title: "Bolted wood connections",
+      notes: [
+        `Bolted and lag-screwed connections (${marks(["woodConnection"])}): fastener size, number, spacing, end and edge distances as detailed; do not reduce.`,
+        "Bolts ASTM A307 with standard cut washers under the head and nut (plate washers where noted); bolt holes 1/32 in. to 1/16 in. larger than the bolt; snug-tighten and retighten before closing in.",
+        "Lag screws: lead holes per NDS 12.1.4, inserted by turning (do not drive), full thread penetration as detailed; steel side plates ASTM A36.",
       ],
     });
 
@@ -289,7 +304,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
       type: "Per ICC-ES report",
       members: marks(["tieIn"]),
     });
-  if (has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing"))
+  if (has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing", "steelConnection"))
     inspections.push({
       item: "Structural steel: welding, bolting, anchor rods",
       basis: "IBC 1705.2; AISC 360 Ch. N",

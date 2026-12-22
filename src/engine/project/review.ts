@@ -143,6 +143,18 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "B", label: "Footing width (ft)", numeric: true },
         { field: "h", label: "Footing depth (in)", numeric: true },
       ];
+    case "woodConnection":
+      return [
+        ...common,
+        { field: "s", label: "Fastener spacing in a row (in)", numeric: true },
+        { field: "n", label: "Fasteners per row", numeric: true },
+      ];
+    case "steelConnection":
+      return [
+        ...common,
+        { field: "bolt.n", label: "Number of bolts", numeric: true },
+        { field: "bolt.s", label: "Bolt spacing (in)", numeric: true },
+      ];
     case "tieIn":
       return [
         ...common,
@@ -275,6 +287,3 @@ export function applyReviewItem(p: Project, item: ReviewItem): Project {
   setPath(copy, def.field, value);
   return { ...p, members: p.members.map((x) => (x.id === m.id ? (copy as unknown as MemberSpec) : x)) };
 }
-
-/** Review items feeding a member, for the member sheet's input-source rows. */
-export const reviewItemsFor = (p: Project, memberId: string) => p.review.filter((r) => r.target?.memberId === memberId);
