@@ -29,7 +29,7 @@ import {
   type P2,
 } from "@/lib/modelEdit";
 
-export type Tool = "select" | "draw" | "move" | "copy";
+export type Tool = "select" | "draw" | "move" | "copy" | "array" | "mirror";
 export interface EditState {
   tool: Tool;
   /** a DrawKind, or "loc:<member id>" for one more location of an existing member */
@@ -42,8 +42,19 @@ export interface EditState {
   copy: "typical" | "new";
   /** move / copy: rise or drop, ft */
   dz: number;
+  /** array: number of copies */
+  count: number;
   sel?: LocRef;
 }
+
+const TOOL_NAME: Record<Tool, string> = {
+  select: "Select",
+  draw: "Draw",
+  move: "Move",
+  copy: "Copy",
+  array: "Array",
+  mirror: "Mirror",
+};
 
 const DRAW_GROUPS: [string, DrawKind[]][] = [
   ["Beams", ["beam", "header", "ridge", "steelBeam"]],
@@ -62,6 +73,7 @@ export function ModelEditor({
   prompt,
   onProject,
   onSelect,
+  onPoint,
   part = "tools",
 }: {
   /** tools: the tool row and the selection (above the 3D view); settings: grids, levels, model ↔ design */
@@ -75,12 +87,15 @@ export function ModelEditor({
   prompt: string;
   onProject: (fn: (p: Project) => Project) => void;
   onSelect: (id: string) => void;
+  /** a typed point: false when the text is not one */
+  onPoint: (text: string) => boolean;
 }) {
   const rows = levelRows(project, datums);
   const sp = spacingsOf(project.grids);
   const [gx, setGx] = useState(sp ? sp.xs.join(" ") : "12 12");
   const [gy, setGy] = useState(sp ? sp.ys.join(" ") : "16");
   const [origin, setOrigin] = useState(sp ? `${sp.origin[0]}, ${sp.origin[1]}` : "0, 0");
+  const [point, setPoint] = useState("");
   const [gridErr, setGridErr] = useState("");
   const [newLevel, setNewLevel] = useState({ name: "", height: "9" });
   // open on first use only: a section that opens or closes by itself would shift the 3D view under the pointer
@@ -116,23 +131,28 @@ export function ModelEditor({
 
   const tools = (
     <div className="space-y-2 rounded-md border border-border bg-card p-2">
-      {/* one line whatever the tool: a row that wraps would move the 3D view under the pointer */}
-      <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-0.5">
+      {/* fixed lines whatever the tool: a row that wraps would move the 3D view under the pointer */}
+      <div className="flex items-center gap-2 whitespace-nowrap">
         <span className="text-xs font-semibold">Edit model</span>
         <div className="inline-flex overflow-hidden rounded-md border border-border">
-          {(["select", "draw", "move", "copy"] as Tool[]).map((t) => (
+          {(["select", "draw", "move", "copy", "array", "mirror"] as Tool[]).map((t) => (
             <button
               key={t}
               type="button"
               className={seg(ed.tool === t)}
-              disabled={(t === "move" || t === "copy") && !ed.sel}
-              title={t === "move" || t === "copy" ? "Select a member location first" : undefined}
+              disabled={t !== "select" && t !== "draw" && !ed.sel}
+              title={t !== "select" && t !== "draw" && !ed.sel ? "Select a member location first" : undefined}
               onClick={() => setEd({ tool: t })}
             >
-              {{ select: "Select", draw: "Draw", move: "Move", copy: "Copy" }[t]}
+              {TOOL_NAME[t]}
             </button>
           ))}
         </div>
+        <div className="min-w-0 truncate text-xs text-amber-800" title={prompt} role="status">
+          {prompt}
+        </div>
+      </div>
+      <div className="flex h-8 items-center gap-2 overflow-x-auto whitespace-nowrap">
         {ed.tool === "draw" ? (
           <select className={sel_} value={ed.draw} onChange={(e) => setEd({ draw: e.target.value })} aria-label="Draw">
             {DRAW_GROUPS.map(([g, kinds]) => (
@@ -201,7 +221,20 @@ export function ModelEditor({
             </label>
           </>
         ) : null}
-        {ed.tool === "move" || ed.tool === "copy" ? (
+        {ed.tool === "array" ? (
+          <label className={chk}>
+            Copies
+            <input
+              className={inp}
+              type="number"
+              min={1}
+              max={100}
+              value={ed.count}
+              onChange={(e) => setEd({ count: Math.round(Number(e.target.value)) || 1 })}
+            />
+          </label>
+        ) : null}
+        {ed.tool === "move" || ed.tool === "copy" || ed.tool === "array" ? (
           <label className={chk} title="Moves / copies up or down as well">
             ΔZ (ft)
             <input
@@ -213,22 +246,40 @@ export function ModelEditor({
             />
           </label>
         ) : null}
-        {ed.tool === "copy" ? (
+        {ed.tool === "copy" || ed.tool === "array" || ed.tool === "mirror" ? (
           <select
             className={sel_}
             value={ed.copy}
             onChange={(e) => setEd({ copy: e.target.value as EditState["copy"] })}
           >
-            <option value="typical">Copy: same mark (typical)</option>
-            <option value="new">Copy: new mark (own design)</option>
+            <option value="typical">Copies: same mark (typical)</option>
+            <option value="new">Copies: new mark (own design)</option>
           </select>
         ) : null}
         <label className={chk}>
           <input type="checkbox" checked={ed.ortho} onChange={(e) => setEd({ ortho: e.target.checked })} /> Ortho
         </label>
-      </div>
-      <div className="truncate text-xs text-amber-800" title={prompt}>
-        {prompt || "\u00a0"}
+        {ed.tool !== "select" ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (onPoint(point)) setPoint("");
+            }}
+          >
+            <label
+              className={chk}
+              title={`Type a point and press Enter: 12, 16'-6" from the origin; @4, 0 from the last point`}
+            >
+              Point X, Y
+              <input
+                className={`${inp} w-28`}
+                value={point}
+                placeholder="12, 16 or @4, 0"
+                onChange={(e) => setPoint(e.target.value)}
+              />
+            </label>
+          </form>
+        ) : null}
       </div>
 
       {sel ? (

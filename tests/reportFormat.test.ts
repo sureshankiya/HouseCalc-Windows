@@ -21,12 +21,7 @@ describe("expression typesetting", () => {
   });
   it("leaves what a stacked fraction would change as written", () => {
     // two factors, a pair of values, a juxtaposed denominator, prose
-    for (const s of [
-      "φ_v = 1.00 / Ω_v = 1.50",
-      "0.43 / 0.49",
-      "x = a / b c",
-      "Utilisation = live load / total load",
-    ])
+    for (const s of ["φ_v = 1.00 / Ω_v = 1.50", "0.43 / 0.49", "x = a / b c", "Utilisation = live load / total load"])
       expect(fracs(s), s).toBe(0);
   });
   it("prints every character of the engine text", () => {

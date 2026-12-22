@@ -33,7 +33,7 @@ if (projectButton) {
   await page.getByRole("button", { name: projectButton, exact: true }).click();
   await page.waitForTimeout(500);
 }
-await page.getByRole("button", { name: /Full package/ }).click();
+await page.getByRole("button", { name: /Full package|Summary report/ }).click();
 await page.waitForTimeout(1500);
 const sheets = await page.locator("article.report-root").count();
 await page.emulateMedia({ media: "print" });

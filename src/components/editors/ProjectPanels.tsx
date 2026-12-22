@@ -139,7 +139,7 @@ export function OfficePanel({ p, set }: { p: Project; set: SetProject }) {
     setOffice(o);
   };
   return (
-    <Collapsible title={`Office defaults and jurisdiction presets (${names.length})`}>
+    <Collapsible open title={`Office defaults and jurisdiction presets (${names.length})`}>
       <Hint>
         Office defaults: your names for the title block, code cycle, design criteria, S0 note edits, details selection,
         plan sheet list and hardware list. A new project starts from them.
@@ -415,7 +415,7 @@ export function CriteriaPanel({ p, set }: { p: Project; set: SetProject }) {
   const c = p.criteria;
   const crit = (patch: Partial<Project["criteria"]>) => set((x) => ({ ...x, criteria: { ...x.criteria, ...patch } }));
   return (
-    <Collapsible title="Design criteria">
+    <Collapsible open title="Design criteria">
       <Grid>
         <Field label="Risk Category">
           <Select
@@ -717,7 +717,7 @@ export function AssembliesPanel({ p, set }: { p: Project; set: SetProject }) {
   const upd = (id: string, fn: (a: Project["assemblies"][number]) => Project["assemblies"][number]) =>
     set((x) => ({ ...x, assemblies: x.assemblies.map((a) => (a.id === id ? fn(a) : a)) }));
   return (
-    <Collapsible title={`Dead-load assemblies (${p.assemblies.length})`}>
+    <Collapsible open title={`Dead-load assemblies (${p.assemblies.length})`}>
       {p.assemblies.map((a) => {
         const sum = assemblySum(a);
         const low = a.designValue !== undefined && a.designValue < sum;
@@ -873,7 +873,7 @@ export function LevelsPanel({ p, set }: { p: Project; set: SetProject }) {
       structures: x.structures.map((y) => (y.id === sid ? { ...y, levels: y.levels.filter((z) => z.id !== lid) } : y)),
     }));
   return (
-    <Collapsible title="Structures and levels">
+    <Collapsible open title="Structures and levels">
       {p.structures.map((s) => (
         <div key={s.id} className="space-y-2 rounded-md border border-border p-2">
           <div className="flex items-center gap-2">
@@ -1004,50 +1004,75 @@ export function MembersPanel({
   const [kind, setKind] = useState<NewMemberKind>("joist");
   const levels = p.structures.flatMap((s) => s.levels.map((l) => ({ s, l })));
   const [lvl, setLvl] = useState(`${levels[0]?.s.id}|${levels[0]?.l.id}`);
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false); // only members that fail or have errors
+  const q = query.trim().toLowerCase();
+  const shown = p.members.filter((m) => {
+    const o = design.outcomes.get(m.id);
+    if (open && o?.result?.pass) return false;
+    return !q || `${m.mark} ${m.kind} ${o?.result?.title ?? ""} ${o?.result?.callout ?? ""}`.toLowerCase().includes(q);
+  });
   return (
-    <Section title={`Members (${p.members.length})`}>
+    <div className="space-y-2 p-2 text-xs">
+      <div className="flex items-center gap-2">
+        <input
+          type="search"
+          aria-label="Find a member"
+          placeholder={`Find in ${p.members.length} members`}
+          className="min-w-0 flex-1 rounded border border-border bg-card"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <label
+          className="flex items-center gap-1 whitespace-nowrap"
+          title="Members that fail a check or have an input error"
+        >
+          <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} /> Failing
+        </label>
+      </div>
       {levels.map(({ s, l }) => {
-        const list = p.members.filter((m) => m.structureId === s.id && m.levelId === l.id);
+        const list = shown.filter((m) => m.structureId === s.id && m.levelId === l.id);
         if (!list.length) return null;
         return (
-          <div key={`${s.id}-${l.id}`} className="space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <details key={`${s.id}-${l.id}`} open>
+            <summary className="cursor-pointer py-1 font-semibold">
               {p.structures.length > 1 ? `${s.name} — ` : ""}
-              {l.name}
-            </div>
-            <ul className="space-y-1">
+              {l.name} <span className="font-normal text-muted-foreground">({list.length})</span>
+            </summary>
+            <ul className="ml-1.5 border-l border-border pl-1.5">
               {list.map((m) => {
                 const o = design.outcomes.get(m.id);
                 const state = o?.error ? "ERR" : o?.result?.pass ? "PASS" : "FAIL";
                 return (
-                  <li key={m.id}>
-                    <div
-                      className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm ${m.id === activeId ? "border-primary bg-primary/5" : "border-border"}`}
+                  <li
+                    key={m.id}
+                    className={`group flex h-6 items-center gap-1.5 rounded px-1.5 ${m.id === activeId ? "bg-primary/12" : "hover:bg-muted"}`}
+                  >
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 truncate text-left"
+                      onClick={() => onSelect(m.id)}
+                      title={o?.error ?? o?.result?.callout}
                     >
-                      <button
-                        type="button"
-                        className="flex-1 truncate text-left"
-                        onClick={() => onSelect(m.id)}
-                        title={o?.error ?? o?.result?.callout}
-                      >
-                        <b>{m.mark}</b> <span className="text-muted-foreground">{o?.result?.callout ?? m.kind}</span>
-                      </button>
-                      <span className="text-[10px] text-muted-foreground">
-                        {o?.result ? fmt(o.result.governing.ratio, 2) : ""}
-                      </span>
-                      <Badge state={state} />
-                      <SmallButton title="Duplicate" onClick={() => onDuplicate(m)}>
+                      <b>{m.mark}</b> <span className="text-muted-foreground">{o?.result?.callout ?? m.kind}</span>
+                    </button>
+                    <span className="hidden gap-1 group-focus-within:flex group-hover:flex">
+                      <button type="button" title="Duplicate" onClick={() => onDuplicate(m)}>
                         ⧉
-                      </SmallButton>
-                      <SmallButton title="Remove" tone="danger" onClick={() => onRemove(m.id)}>
+                      </button>
+                      <button type="button" title="Remove" className="text-destructive" onClick={() => onRemove(m.id)}>
                         ✕
-                      </SmallButton>
-                    </div>
+                      </button>
+                    </span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {o?.result ? fmt(o.result.governing.ratio, 2) : ""}
+                    </span>
+                    <Badge state={state} />
                   </li>
                 );
               })}
             </ul>
-          </div>
+          </details>
         );
       })}
       {p.members.length === 0 ? <Hint>No members yet — add one below or load the example house.</Hint> : null}
@@ -1077,7 +1102,7 @@ export function MembersPanel({
       >
         + Add member
       </AddButton>
-    </Section>
+    </div>
   );
 }
 
@@ -1097,6 +1122,7 @@ export function HardwarePanel({ p, set }: { p: Project; set: SetProject }) {
   );
   return (
     <Collapsible
+      open
       title={`Hardware list (${p.hardware.length}; ${p.hardware.filter((h) => !h.checked).length} to verify)`}
     >
       <Hint>
@@ -1392,7 +1418,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
   const setLine = (i: number, patch: Partial<LateralSpec["lines"][number]>) =>
     upd({ lines: lat.lines.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
   return (
-    <Collapsible title={`Lateral — seismic, wind, wall lines (${lat.enabled ? "on" : "off"})`}>
+    <Collapsible open title={`Lateral — seismic, wind, wall lines (${lat.enabled ? "on" : "off"})`}>
       <Check
         checked={lat.enabled}
         onChange={(v) => upd({ enabled: v })}
@@ -1639,39 +1665,34 @@ export function ValidationPanel({
   items: ValidationItem[];
   onSelect: (memberId: string) => void;
 }) {
+  if (!items.length)
+    return <p className="p-3 text-xs">Every package check passes; no failing checks, errors or VERIFY items.</p>;
   return (
-    <Collapsible
-      open={items.length > 0}
-      title={
-        items.length ? (
-          <span className="text-destructive">Validation — {items.length} item(s) to resolve before final</span>
-        ) : (
-          "Validation — no open items"
-        )
-      }
-    >
-      {items.length ? (
-        <>
-          <Hint>Not printed in the final package. Select a member item to open it.</Hint>
-          <ul className="max-h-80 space-y-1 overflow-y-auto text-sm">
-            {items.map((v, i) => (
-              <li key={i} className="rounded-md border border-border px-2 py-1.5">
-                {v.memberId ? (
-                  <button type="button" className="text-left" onClick={() => onSelect(v.memberId!)}>
-                    <b>{v.where}</b> — {v.text}
-                  </button>
-                ) : (
-                  <>
-                    <b>{v.where}</b> — {v.text}
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <Hint>Every package check passes; no failing checks, errors or VERIFY items.</Hint>
-      )}
-    </Collapsible>
+    <table className="w-full border-collapse text-xs">
+      <thead className="sticky top-0 bg-muted text-left">
+        <tr>
+          <th className="border-b border-border px-2 py-1">Item</th>
+          <th className="border-b border-border px-2 py-1">
+            To resolve before final (not printed in the final package)
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((v, i) => (
+          <tr key={i} className="border-b border-border/60 align-top">
+            <td className="whitespace-nowrap px-2 py-1 font-semibold">
+              {v.memberId ? (
+                <button type="button" className="text-primary hover:underline" onClick={() => onSelect(v.memberId!)}>
+                  {v.where}
+                </button>
+              ) : (
+                v.where
+              )}
+            </td>
+            <td className="px-2 py-1">{v.text}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

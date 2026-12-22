@@ -163,7 +163,7 @@ export function DrawingsPanel({
   }
 
   return (
-    <Collapsible title={`Drawings & review table (${p.drawings.length} / ${p.review.length})`}>
+    <Collapsible open title={`Drawings & review table (${p.drawings.length} / ${p.review.length})`}>
       <input
         ref={fileRef}
         type="file"

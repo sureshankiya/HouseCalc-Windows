@@ -5,6 +5,9 @@ import type { Project } from "@/engine/project/schema";
 import { applyLinks, findLoadPath } from "@/lib/loadPath";
 import { buildModel3D } from "@/lib/model3d";
 import {
+  arrayLocation,
+  mirrorLocation,
+  parsePoint,
   copyLocation,
   deleteLocation,
   drawMember,
@@ -140,6 +143,29 @@ describe("model editor: drawing a structure that designs and carries its load pa
     expect(d1.members.find((m) => m.id === ids.bA)?.plan).toMatchObject({ y1: 8, also: undefined });
     expect(deleteLocation(d1, { id: ids.bA, k: 0 }).members.find((m) => m.id === ids.bA)?.plan).toBeUndefined();
     expect(deleteLocation(d1, { id: ids.bA, k: 0 }, "member").members.some((m) => m.id === ids.bA)).toBe(false);
+  });
+
+  it("arrays and mirrors a location, and reads typed points", () => {
+    const { p, ids } = build();
+    const ref = { id: ids.bA, k: 0 };
+    const arr = arrayLocation(p, ref, [0, 4, 0], 3, "typical").project.members.find((m) => m.id === ids.bA);
+    expect(arr?.plan?.also?.map((l) => l.y1)).toEqual([4, 8, 12]);
+    expect(arrayLocation(p, ref, [0, 4, 0], 3, "new").project.members).toHaveLength(p.members.length + 3);
+    expect(() => arrayLocation(p, ref, [0, 0, 0], 3, "new")).toThrow();
+    const before = p.members.find((m) => m.id === ids.bA)!.plan!;
+    const mir = mirrorLocation(p, ref, [0, 5], [10, 5], "typical").project.members.find((m) => m.id === ids.bA);
+    expect(mir?.plan).toMatchObject({ x1: before.x1, y1: before.y1 });
+    expect(mir?.plan?.also).toEqual([{ x1: before.x1, y1: 10 - before.y1, x2: before.x2, y2: 10 - before.y2! }]);
+    const n = mirrorLocation(p, ref, [20, 0], [20, 9], "new");
+    expect(n.project.members.find((m) => m.id === n.id)?.plan).toMatchObject({
+      x1: 40 - before.x1,
+      x2: 40 - before.x2!,
+    });
+    expect(() => mirrorLocation(p, { id: ids.joists, k: 0 }, [0, 0], [5, 5], "new")).toThrow(/parallel/);
+    expect(parsePoint(`12, 16'-6"`)).toEqual([12, 16.5]);
+    expect(parsePoint("@4, -2", [1, 5])).toEqual([5, 3]);
+    expect(parsePoint("@4, 0")).toBeUndefined();
+    expect(parsePoint("abc")).toBeUndefined();
   });
 
   it("a drawn length that no longer matches the design is listed, and set only on request", () => {

@@ -592,6 +592,69 @@ export function copyLocation(
   return { project: { ...p, members: [...p.members, copy] }, id: copy.id };
 }
 
+/** `count` copies at equal steps (dx, dy, dz): the first at one step from the original */
+export function arrayLocation(
+  p: Project,
+  ref: LocRef,
+  d: [number, number, number],
+  count: number,
+  mode: "typical" | "new",
+): { project: Project; id: string } {
+  if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error("Array: 1 to 100 copies");
+  if (Math.hypot(...d) < 0.25) throw new Error("Array: a step of at least 3 in.");
+  let r = { project: p, id: ref.id };
+  for (let i = 1; i <= count; i++) r = copyLocation(r.project, ref, [d[0] * i, d[1] * i, d[2] * i], mode);
+  return r;
+}
+
+/** mirrored copy of one location about the plan line a–b */
+export function mirrorLocation(
+  p: Project,
+  ref: LocRef,
+  a: P2,
+  b: P2,
+  mode: "typical" | "new",
+): { project: Project; id: string } {
+  const len = dist(a, b);
+  if (len < 0.25) throw new Error("Mirror line: two points at least 3 in. apart");
+  const u: P2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  if (shapeOfMember(p, ref.id) === "area" && Math.min(Math.abs(u[0]), Math.abs(u[1])) > 0.001)
+    throw new Error("Framing areas mirror about a line parallel to X or Y");
+  const m = p.members.find((x) => x.id === ref.id);
+  const c = m && getLoc(m, ref.k);
+  if (!m || !c) return { project: p, id: ref.id };
+  const flip = (x: number, y: number): P2 => {
+    const t = (x - a[0]) * u[0] + (y - a[1]) * u[1];
+    return [r3(2 * (a[0] + t * u[0]) - x), r3(2 * (a[1] + t * u[1]) - y)];
+  };
+  let q1 = flip(c.x1, c.y1);
+  let q2 = c.x2 !== undefined ? flip(c.x2, c.y2 ?? c.y1) : undefined;
+  // the retained side follows from the direction of the wall, which a reflection reverses
+  if (q2 && m.kind === "retainingWall") [q1, q2] = [q2, q1];
+  const r = copyLocation(p, ref, [0, 0, 0], mode);
+  const set = (x: Loc): Loc => ({ ...x, x1: q1[0], y1: q1[1], ...(q2 ? { x2: q2[0], y2: q2[1] } : {}) });
+  return {
+    id: r.id,
+    project: mapMember(r.project, r.id, (x) => {
+      const pl = x.plan!;
+      const also = pl.also ?? [];
+      return {
+        ...x,
+        plan:
+          mode === "new" ? { ...pl, ...set(pl) } : { ...pl, also: [...also.slice(0, -1), set(also[also.length - 1])] },
+      } as MemberSpec;
+    }),
+  };
+}
+
+/** a typed plan point: "12, 16'-6\"" from the origin, "@4, 0" from the last picked point; undefined if not one */
+export function parsePoint(s: string, from?: P2): P2 | undefined {
+  const rel = s.trim().startsWith("@");
+  const v = s.trim().replace(/^@/, "").split(",").map(parseLength);
+  if (v.length !== 2 || v.some((x) => !Number.isFinite(x)) || (rel && !from)) return undefined;
+  return rel ? [r3(from![0] + v[0]), r3(from![1] + v[1])] : [v[0], v[1]];
+}
+
 /**
  * Delete one location. The member's last location: "unplace" keeps the member (its design and
  * sheet) off the model; "member" deletes it and the load-path links that come from it.

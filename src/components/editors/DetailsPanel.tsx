@@ -23,7 +23,7 @@ export function DetailsPanel({ p, set, design }: { p: Project; set: SetProject; 
     });
   const on = items.filter((x) => x.on).length;
   return (
-    <Collapsible title={`Details sheets (${on} of ${items.length} selected)`}>
+    <Collapsible open title={`Details sheets (${on} of ${items.length} selected)`}>
       <Hint>
         Tick the details that go on the details sheets and pick the sheet for each. Calculated details carry the member
         marks and values from the report; general typicals are your standard details (3225 set, 2CONNECTION), on by

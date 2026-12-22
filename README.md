@@ -129,7 +129,7 @@ Claude Desktop: add to `claude_desktop_config.json` (use the absolute path of th
 { "mcpServers": { "housecalc": { "command": "bun", "args": ["/path/to/CAL/mcp/server.ts"] } } }
 ```
 
-Self-check: `bun run mcp:smoke`. `export_pdf` prints the full package to PDF (US Letter, the app's
+Self-check: `bun run mcp:smoke`. `export_pdf` prints the full or summary report (`format`) to PDF (US Letter, the app's
 print layout) in a headless browser — Edge on Windows, else Playwright's Chromium — from the static
 build, so run `bun run build:static` once first. The DOCX report still exports from the app.
 
@@ -177,11 +177,13 @@ The Windows installer is built by the **Windows build** GitHub Action on every p
     the nearest known label, and a bad value for a known field stops the apply. **Starter sheet** in the dialog loads
     a filled-in example; **Labels the sheet understands** lists them all.
   - A **drawing-data document** (a full-house calculation data extraction with criteria tables, beam / wall / footing schedules, a joist register and OCR text) is recognised and converted to an input sheet: project information, code cycle, criteria and one member per scheduled beam, bearing wall, footing, post and new joist / rafter. What the drawings do not give (spans, lengths, heights, trib widths, nailing, soil bearing) stays at the template value and is listed per member as REQUIRED INPUT — a check copy prints VERIFY until each is marked entered in the member editor (a final issue prints the values in use without the flag). Deflection limits, dead loads and the carport support dimension are read; headers are created for the scheduled openings from the drawings' typical header schedule (span = clear opening + bearing); the printed S_DS / S_D1 are checked against 2/3·F_a·S_s and 2/3·F_v·S_1. Conflicts and skipped items go to the project notes. Shear walls are listed in the notes for the Lateral setup.
-- The sidebar holds the project, criteria, dead-load assemblies, levels, members and drawings; the preview shows one sheet or the full package.
+- **Workbench**: a ribbon (Home, Model, Loads & criteria, Analysis & design, Report, Drawings), a navigator on the left (members by level with D/C and result, or one input panel at a time), the open view in the middle (3D model, calculation sheet, report, drawings), Properties of the selected member on the right, member results and validation in a dock at the bottom, and a status bar. Each dock opens and closes from the view tabs.
+- **3D model**: shaded physical, analytical and results views; view cube, parallel or perspective projection, zoom to selection, isolate / hide, plan and section cuts, contoured moment / shear / deflection diagrams with a scale, animated deflected shape, image export. **Edit model** draws, moves, copies, arrays and mirrors members with grid snaps or typed points (`12, 16'-6"`; `@4, 0` from the last point).
+- **Full or summary report** (Report tab): the full report prints every calculation sheet; the summary prints the criteria, member summary, one result card per member and the schedules. PDF, Word, HTML and Print follow the choice.
 - **Issue status** (Project panel): **Final calculations** (default) prints the package as issued calculations — no design-aid disclaimer, no VERIFY / "to be verified" / "valid only when reviewed" wording, flags in black, no VERIFY package check or field-verification list; contractor field-verify notes for existing construction stay. **Check copy** prints the working copy with every unverified item in red and marked VERIFY. The app's member editor and hardware list still show what is unverified in either mode.
-- **Export PDF** saves the full package as a PDF (US Letter, real text in Liberation Sans — metric-compatible with Arial — vector borders, diagrams as images, title block on every page, table headers repeated when a table runs onto the next page, "Page n of N" footer).
-- **Export Word** saves the full package as an editable .docx: one section per sheet, the title block as the page header, the footer with page numbers, the sheet body as a borderless description / expression table with the data tables nested.
-- **Export HTML** saves the package as one standalone HTML file (open in a browser and print to PDF).
+- **Export PDF** saves the report as a PDF (US Letter, real text in Liberation Sans — metric-compatible with Arial — vector borders, diagrams as images, title block on every page, table headers repeated when a table runs onto the next page, "Page n of N" footer).
+- **Export Word** saves the report as an editable .docx: one section per sheet, the title block as the page header, the footer with page numbers, the sheet body as a borderless description / expression table with the data tables nested.
+- **Export HTML** saves the report as one standalone HTML file (open in a browser and print to PDF).
 - **Print / Save PDF** opens the browser print dialog (US Letter); in the claude.ai Artifact view, where pages cannot print, it exports the PDF instead. Exporting and printing are blocked while any member has an error. In the Artifact view files are saved through the viewer's download confirmation.
 - In a check copy, values in red are overrides or data marked VERIFY.
 

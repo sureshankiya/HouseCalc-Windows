@@ -360,10 +360,10 @@ tool(
   "export_pdf",
   {
     description:
-      "Print the full calculation package of the project in memory to PDF (US Letter, the app's print layout) in a headless browser. Default path: next to the project file. Needs the static app build (bun run build:static).",
-    inputSchema: { path: z.string().optional() },
+      "Print the calculation report of the project in memory to PDF: format full (every calculation sheet) or summary (short report); default: the project's setting (US Letter, the app's print layout) in a headless browser. Default path: next to the project file. Needs the static app build (bun run build:static).",
+    inputSchema: { path: z.string().optional(), format: z.enum(["full", "summary"]).optional() },
   },
-  async ({ path }) => {
+  async ({ path, format }) => {
     const target = path ? resolve(path) : filePath?.replace(/(\.housecalc)?\.json$/i, "") + ".pdf";
     if (!path && !filePath) return fail("No file path — pass path (e.g. ./my-job.pdf) or save_project first.");
     const dist = join(import.meta.dirname, "..", "dist-static");
@@ -379,10 +379,12 @@ tool(
       // the app restores the autosaved project on start
       await page.addInitScript(
         (text) => localStorage.setItem("housecalc:autosave:v1", text),
-        serializeProject(project),
+        serializeProject(
+          format ? { ...project, info: { ...project.info, report: { ...project.info.report, format } } } : project,
+        ),
       );
       await page.goto("http://housecalc.local/", { waitUntil: "networkidle" });
-      await page.getByRole("button", { name: /Full package/ }).click();
+      await page.getByRole("button", { name: /Full package|Summary report/ }).click();
       await page.locator("article.report-root").first().waitFor();
       await page.waitForTimeout(1500);
       const sheets = await page.locator("article.report-root").count();

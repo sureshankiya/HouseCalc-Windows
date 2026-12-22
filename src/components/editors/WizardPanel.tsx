@@ -64,7 +64,7 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
     ...(bad.length ? ["Openings: enter start+width pairs separated by commas, e.g. 6.08+6.5, 23.48+6.5."] : []),
   ];
   return (
-    <Collapsible title="House wizard (create the typical members)">
+    <Collapsible open title="House wizard (create the typical members)">
       <Hint>
         Rectangular gable-roofed house on a slab or over a crawl space, ridge along the length, one interior bearing
         line at mid-width. Creates roof framing, walls with a typical opening and header, second-floor framing, shear

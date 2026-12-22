@@ -1,3 +1,44 @@
+import {
+  BookOpen,
+  BookText,
+  Box,
+  Briefcase,
+  Building2,
+  ClipboardList,
+  Copy,
+  DraftingCompass,
+  FileCode2,
+  FileDown,
+  FileInput,
+  FileOutput,
+  FilePlus2,
+  FileText,
+  FileType,
+  Files,
+  FolderOpen,
+  Home,
+  Layers,
+  LayoutGrid,
+  ListTree,
+  NotebookText,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  Printer,
+  Redo2,
+  Save,
+  ScanText,
+  ShieldCheck,
+  SlidersHorizontal,
+  Table2,
+  Trash2,
+  Undo2,
+  Weight,
+  Wind,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
@@ -24,6 +65,8 @@ import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
 import { reportFileName } from "@/lib/exportLayout";
+import { CheckCommand, Command, RibbonGroup, RibbonTabs, SmallCommand, Stack } from "@/components/shell/Ribbon";
+import { MemberHeader, ResultsTable, StatusBar } from "@/components/shell/Docks";
 import { getCycle } from "@/engine/core/codes";
 import {
   applyOfficeDefaults,
@@ -48,10 +91,63 @@ import {
 
 export const Route = createFileRoute("/")({ component: Index });
 
-const btn =
-  "rounded-md border border-border bg-card px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted";
-const primary =
-  "rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90";
+type Mode = "model" | "sheet" | "package" | "plans";
+type RibbonTab = "home" | "model" | "loads" | "analysis" | "report" | "drawings";
+type Panel =
+  | "members"
+  | "project"
+  | "criteria"
+  | "loads"
+  | "levels"
+  | "lateral"
+  | "hardware"
+  | "office"
+  | "wizard"
+  | "details"
+  | "import";
+
+const PANEL_NAME: Record<Panel, string> = {
+  members: "Members",
+  project: "Project information",
+  criteria: "Design criteria",
+  loads: "Dead-load assemblies",
+  levels: "Structures and levels",
+  lateral: "Lateral system",
+  hardware: "Hardware library",
+  office: "Office defaults",
+  wizard: "House wizard",
+  details: "Details sheets",
+  import: "Read drawings",
+};
+
+const EXAMPLES: { label: string; title: string; make: () => Project; model?: boolean; text: string }[] = [
+  { label: "Example", title: "Example house", make: exampleProject, text: "Example house loaded." },
+  {
+    label: "San Miguel",
+    title: "1109 San Miguel Avenue addition, rebuilt from the permit drawings",
+    make: sanMiguelProject,
+    text: "San Miguel addition (validation project) loaded.",
+  },
+  {
+    label: "Paden Dr",
+    title: "215 Paden Drive ADU over the existing garage, rebuilt from the permit drawings and placed in 3D",
+    make: padenDriveProject,
+    model: true,
+    text: "215 Paden Drive ADU loaded (3D model from S-1, S-2, S-3).",
+  },
+  {
+    label: "Truss check",
+    title: "130 East Lincoln 45 ft truss, designed in HouseCalc",
+    make: eastLincolnTrussProject,
+    text: "East Lincoln truss check loaded.",
+  },
+  {
+    label: "Deck + RW",
+    title: "Phase 5 options: deck framing, guard post and site retaining wall",
+    make: deckExampleProject,
+    text: "Deck and retaining wall check loaded.",
+  },
+];
 
 function Index() {
   const [project, setRawProject] = useState<Project>(() => exampleProject());
@@ -71,12 +167,25 @@ function Index() {
   };
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
-  const [mode, setMode] = useState<"sheet" | "package" | "model" | "plans">("sheet");
+  const [mode, setMode] = useState<Mode>("model");
   const [sheetKey, setSheetKey] = useState<string>("cover");
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | undefined>({
     tone: "info",
     text: "Example house loaded — use New or Open to start your own project.",
   });
+  const [ribbon, setRibbon] = useState<RibbonTab>("home");
+  const [panel, setPanel] = useState<Panel>("members");
+  /** docks shown: navigator, properties, results (narrow windows start with the view alone) */
+  const [docks, setDocks] = useState({ left: true, right: true, bottom: false });
+  const [bottomTab, setBottomTab] = useState<"results" | "validation">("results");
+  const toggle = (k: keyof typeof docks) => setDocks((d) => ({ ...d, [k]: !d[k] }));
+  useEffect(() => {
+    if (window.innerWidth < 1024) setDocks({ left: false, right: false, bottom: false });
+  }, []);
+  const openPanel = (k: Panel) => {
+    setPanel(k);
+    setDocks((d) => ({ ...d, left: true }));
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const [mdDialog, setMdDialog] = useState<"import" | "export">();
   const [exporting, setExporting] = useState<"pdf" | "docx">();
@@ -125,6 +234,7 @@ function Index() {
   const validation = useMemo(() => validationItems(deferred, design), [deferred, design]);
   const cycle = getCycle(project.cycleId);
   const active = project.members.find((m) => m.id === activeId);
+  const outcome = activeId ? design.outcomes.get(activeId) : undefined;
   const entry = entries.find((e) => e.key === sheetKey) ?? entries[0];
 
   const set = (fn: (p: Project) => Project) => {
@@ -176,10 +286,18 @@ function Index() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  /** select a member: shown in the open view (highlighted in 3D, else its calculation sheet) */
   const selectMember = (id: string) => {
     setActiveId(id);
     setSheetKey(`m-${id}`);
-    setMode("sheet");
+    setMode((m) => (m === "model" ? m : "sheet"));
+  };
+  /** a different project: back to its cover, first member open */
+  const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null) => {
+    setProject(p);
+    setActiveId(first ?? undefined);
+    setSheetKey("cover");
+    setMessage({ tone: "info", text });
   };
   const updateMember = (m: MemberSpec) =>
     set((p) => ({ ...p, members: p.members.map((x) => (x.id === m.id ? m : x)) }));
@@ -225,7 +343,7 @@ function Index() {
     validation.length && deferred.info.issue !== "check"
       ? {
           tone: "error" as const,
-          text: `${msg.text} Final issue with ${validation.length} validation item(s) still open — see the Validation panel.`,
+          text: `${msg.text} Final issue with ${validation.length} validation item(s) still open — see the Validation tab.`,
         }
       : msg;
 
@@ -353,210 +471,374 @@ function Index() {
     setTimeout(() => window.print(), 150);
   }
 
+  const setFormat = (f: "full" | "summary") => {
+    set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, format: f } } }));
+    setMode("package");
+  };
+  const views: [Mode, string][] = [
+    ["model", "3D model"],
+    ["sheet", "Calculation sheet"],
+    ["package", `${format === "summary" ? "Summary report" : "Full package"} (${reportEntries.length})`],
+    ["plans", "Drawings"],
+  ];
+  const panelCommand = (k: Panel, icon: LucideIcon, label: string) => (
+    <Command
+      icon={icon}
+      label={label}
+      title={PANEL_NAME[k]}
+      on={docks.left && panel === k}
+      onClick={() => openPanel(k)}
+    />
+  );
+  const removeActive = () => {
+    if (!active || !window.confirm(`Delete member ${active.mark}, its design and its links?`)) return;
+    set((p) => removeMember(p, active.id));
+    setActiveId(undefined);
+  };
+  const duplicate = (m: MemberSpec) => {
+    const c = duplicateMember(project, m);
+    set((p) => ({ ...p, members: [...p.members, c] }));
+    selectMember(c.id);
+  };
+  const quick = "rounded p-1 hover:bg-white/15 disabled:opacity-35 disabled:hover:bg-transparent";
+  const dockBtn = (on: boolean) =>
+    `rounded p-1 ${on ? "bg-primary/12 text-primary" : "text-muted-foreground hover:bg-muted"}`;
+
   return (
-    <div className="min-h-screen bg-background text-foreground print:min-h-0 print:bg-white">
-      <header className="no-print border-b border-border bg-card">
-        <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3 px-6 py-4">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">HouseCalc</h1>
-            <p className="text-xs text-muted-foreground">
-              Full-house structural calculation package — {cycle.label} · {cycle.nds} · {cycle.asce7}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground print:block print:h-auto print:overflow-visible print:bg-white">
+      <header className="no-print shrink-0">
+        <div className="flex h-9 items-center gap-3 bg-[#16243a] px-3 text-slate-100">
+          <Box className="h-4 w-4 text-sky-400" aria-hidden />
+          <h1 className="text-sm font-semibold tracking-tight">HouseCalc</h1>
+          <span className="flex items-center gap-0.5 border-l border-white/20 pl-2">
             <button
               type="button"
-              className={btn}
-              onClick={() => {
-                const office = loadOffice();
-                const p = applyOfficeDefaults(newProject(), office);
-                setProject(p);
-                setActiveId(undefined);
-                setSheetKey("cover");
-                setMessage({
-                  tone: "info",
-                  text: office.defaults ? "New project started from your office defaults." : "New project started.",
-                });
-              }}
+              className={quick}
+              onClick={saveProject}
+              title="Save project file"
+              aria-label="Save project file"
             >
-              New
+              <Save className="h-4 w-4" />
             </button>
             <button
               type="button"
-              className={btn}
-              onClick={() => {
-                const p = exampleProject();
-                setProject(p);
-                setActiveId(p.members[0]?.id);
-                setSheetKey("cover");
-                setMessage({ tone: "info", text: "Example house loaded." });
-              }}
+              className={quick}
+              disabled={!hist.current.past.length}
+              onClick={undo}
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo"
             >
-              Example
+              <Undo2 className="h-4 w-4" />
             </button>
             <button
               type="button"
-              className={btn}
-              title="1109 San Miguel Avenue addition, rebuilt from the permit drawings"
-              onClick={() => {
-                const p = sanMiguelProject();
-                setProject(p);
-                setActiveId(p.members[0]?.id);
-                setSheetKey("cover");
-                setMessage({ tone: "info", text: "San Miguel addition (validation project) loaded." });
-              }}
+              className={quick}
+              disabled={!hist.current.future.length}
+              onClick={redo}
+              title="Redo (Ctrl+Y)"
+              aria-label="Redo"
             >
-              San Miguel
+              <Redo2 className="h-4 w-4" />
             </button>
-            <button
-              type="button"
-              className={btn}
-              title="215 Paden Drive ADU over the existing garage, rebuilt from the permit drawings and placed in 3D"
-              onClick={() => {
-                const p = padenDriveProject();
-                setProject(p);
-                setActiveId(undefined);
-                setSheetKey("cover");
-                setMode("model");
-                setMessage({ tone: "info", text: "215 Paden Drive ADU loaded (3D model from S-1, S-2, S-3)." });
-              }}
-            >
-              Paden Dr
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="130 East Lincoln 45 ft truss, designed in HouseCalc"
-              onClick={() => {
-                const p = eastLincolnTrussProject();
-                setProject(p);
-                setActiveId(p.members[0]?.id);
-                setSheetKey("cover");
-                setMessage({ tone: "info", text: "East Lincoln truss check loaded." });
-              }}
-            >
-              Truss check
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="Phase 5 options: deck framing, guard post and site retaining wall"
-              onClick={() => {
-                const p = deckExampleProject();
-                setProject(p);
-                setActiveId(p.members[0]?.id);
-                setSheetKey("cover");
-                setMessage({ tone: "info", text: "Deck and retaining wall check loaded." });
-              }}
-            >
-              Deck + RW
-            </button>
-            <button type="button" className={btn} onClick={() => fileRef.current?.click()}>
-              Open…
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) openFile(f);
-                e.target.value = "";
-              }}
-            />
-            <button type="button" className={btn} onClick={saveProject}>
-              Save
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="Fill every field — project data and members — from a Markdown input sheet"
-              onClick={() => setMdDialog("import")}
-            >
-              Fill from .md…
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="The current project as a Markdown input sheet (also the template)"
-              onClick={() => setMdDialog("export")}
-            >
-              Export .md
-            </button>
-            <button
-              type="button"
-              className={btn}
-              disabled={!!exporting}
-              title="The full calculation package as a PDF (US Letter)"
-              onClick={() => void exportReport("pdf")}
-            >
-              {exporting === "pdf" ? "Exporting PDF…" : "Export PDF"}
-            </button>
-            <button
-              type="button"
-              className={btn}
-              disabled={!!exporting}
-              title="The full calculation package as an editable Word document (.docx)"
-              onClick={() => void exportReport("docx")}
-            >
-              {exporting === "docx" ? "Exporting Word…" : "Export Word"}
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="The full package as one HTML file — open it in a browser and print to PDF"
-              onClick={downloadReport}
-            >
-              Export HTML
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="Schedules and general notes as an AutoCAD DXF (text and table grid) to place on the drawings"
-              onClick={exportDxf}
-            >
-              Export DXF
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="The drawing set in one DXF: S0 general notes, details sheets and schedule sheets, numbered on from the plan sheets in the drawing index; the index and the detail references in the schedules are filled in"
-              onClick={() => void exportSet("set")}
-            >
-              Export permit set (DXF)
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="S0.0 general notes drawing sheet (ARCH D, 36 x 24): drawing index, codes, design criteria, notes, nailing, hardware and special inspections"
-              onClick={() => void exportSet("notes")}
-            >
-              Export S0 general notes sheet
-            </button>
-            <button
-              type="button"
-              className={btn}
-              title="Details sheets (ARCH D): the details ticked in the Details sheets panel, calculated and general typicals, grouped by sheet"
-              onClick={() => void exportSet("details")}
-            >
-              Export details sheets
-            </button>
-            <button type="button" onClick={handlePrint} className={primary}>
-              Print / Save PDF
-            </button>
-          </div>
+          </span>
+          <span className="min-w-0 flex-1 truncate text-center text-xs text-slate-300">
+            {[project.info.name, project.info.address].filter(Boolean).join(" — ") || "Untitled project"}
+          </span>
+          <span className="hidden text-[11px] text-slate-400 md:inline">Structural analysis &amp; design</span>
+        </div>
+        <RibbonTabs
+          tabs={[
+            ["home", "Home"],
+            ["model", "Model"],
+            ["loads", "Loads & criteria"],
+            ["analysis", "Analysis & design"],
+            ["report", "Report"],
+            ["drawings", "Drawings"],
+          ]}
+          tab={ribbon}
+          onTab={(k) => {
+            setRibbon(k);
+            if (k === "model") setMode("model");
+            if (k === "report") setMode("package");
+            if (k === "drawings") setMode("plans");
+          }}
+        />
+        <div className="flex h-[86px] items-stretch overflow-x-auto border-b border-border bg-card py-1.5">
+          {ribbon === "home" ? (
+            <>
+              <RibbonGroup name="Project">
+                <Command
+                  icon={FilePlus2}
+                  label="New"
+                  title="New project from your office defaults"
+                  onClick={() => {
+                    const office = loadOffice();
+                    load(
+                      applyOfficeDefaults(newProject(), office),
+                      office.defaults ? "New project started from your office defaults." : "New project started.",
+                    );
+                  }}
+                />
+                <Command icon={FolderOpen} label="Open…" onClick={() => fileRef.current?.click()} />
+                <Command icon={Save} label="Save" onClick={saveProject} />
+              </RibbonGroup>
+              <RibbonGroup name="Build">
+                {panelCommand("wizard", Home, "House wizard")}
+                {panelCommand("import", ScanText, "Read drawings")}
+              </RibbonGroup>
+              <RibbonGroup name="Input sheet">
+                <Command
+                  icon={FileInput}
+                  label="Fill from .md…"
+                  title="Fill every field — project data and members — from a Markdown input sheet"
+                  onClick={() => setMdDialog("import")}
+                />
+                <Command
+                  icon={FileOutput}
+                  label="Export .md"
+                  title="The current project as a Markdown input sheet (also the template)"
+                  onClick={() => setMdDialog("export")}
+                />
+              </RibbonGroup>
+              <RibbonGroup name="Sample projects">
+                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3)].map((col, i) => (
+                  <Stack key={i}>
+                    {col.map((x) => (
+                      <SmallCommand
+                        key={x.label}
+                        icon={Building2}
+                        label={x.label}
+                        title={x.title}
+                        onClick={() => {
+                          const p = x.make();
+                          load(p, x.text, x.model ? null : undefined);
+                          if (x.model) setMode("model");
+                        }}
+                      />
+                    ))}
+                  </Stack>
+                ))}
+              </RibbonGroup>
+              <RibbonGroup name="Settings">
+                {panelCommand("project", ClipboardList, "Project info")}
+                {panelCommand("office", Briefcase, "Office defaults")}
+              </RibbonGroup>
+            </>
+          ) : ribbon === "model" ? (
+            <>
+              <RibbonGroup name="Setup">
+                {panelCommand("levels", Layers, "Levels")}
+                {panelCommand("wizard", Home, "House wizard")}
+              </RibbonGroup>
+              <RibbonGroup name="Members">
+                {panelCommand("members", ListTree, "Members")}
+                <Stack>
+                  <SmallCommand
+                    icon={Copy}
+                    label="Duplicate"
+                    title="Duplicate the selected member (next mark)"
+                    disabled={!active}
+                    onClick={() => active && duplicate(active)}
+                  />
+                  <SmallCommand
+                    icon={Trash2}
+                    label="Delete"
+                    title="Delete the selected member"
+                    disabled={!active}
+                    onClick={removeActive}
+                  />
+                  <SmallCommand
+                    icon={SlidersHorizontal}
+                    label="Properties"
+                    title="Properties of the selected member"
+                    on={docks.right}
+                    onClick={() => toggle("right")}
+                  />
+                </Stack>
+              </RibbonGroup>
+              <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
+                Draw, move, copy, array and mirror members with Edit model in the 3D view; view, colour and section
+                tools are on its toolbar.
+              </div>
+            </>
+          ) : ribbon === "loads" ? (
+            <>
+              <RibbonGroup name="Basis">
+                {panelCommand("criteria", BookOpen, "Codes & criteria")}
+                {panelCommand("loads", Weight, "Dead loads")}
+              </RibbonGroup>
+              <RibbonGroup name="Lateral">{panelCommand("lateral", Wind, "Wind & seismic")}</RibbonGroup>
+              <RibbonGroup name="Libraries">{panelCommand("hardware", Wrench, "Hardware")}</RibbonGroup>
+            </>
+          ) : ribbon === "analysis" ? (
+            <>
+              <RibbonGroup name="Results">
+                <Command
+                  icon={Table2}
+                  label="Member results"
+                  title="Every member with D/C, moment and shear under its governing combination, and deflection"
+                  on={docks.bottom && bottomTab === "results"}
+                  onClick={() => {
+                    setBottomTab("results");
+                    setDocks((d) => ({ ...d, bottom: true }));
+                  }}
+                />
+                <Command
+                  icon={ShieldCheck}
+                  label={`Validation (${validation.length})`}
+                  title="Failing checks, errors and items to verify"
+                  on={docks.bottom && bottomTab === "validation"}
+                  onClick={() => {
+                    setBottomTab("validation");
+                    setDocks((d) => ({ ...d, bottom: true }));
+                  }}
+                />
+                <Command
+                  icon={Box}
+                  label="3D results"
+                  title="Results on the 3D model"
+                  onClick={() => setMode("model")}
+                />
+              </RibbonGroup>
+              <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
+                Members are re-analysed on every change. Moment, shear, deflection and utilisation contours, and the 3D
+                frame solver, are in the Results mode of the 3D view.
+              </div>
+            </>
+          ) : ribbon === "report" ? (
+            <>
+              <RibbonGroup name="Report type">
+                <Command
+                  icon={BookText}
+                  label="Full"
+                  title="Every calculation sheet, step by step"
+                  on={format === "full"}
+                  onClick={() => setFormat("full")}
+                />
+                <Command
+                  icon={FileText}
+                  label="Summary"
+                  title="Short report: criteria, member summary, one result card per member, schedules"
+                  on={format === "summary"}
+                  onClick={() => setFormat("summary")}
+                />
+              </RibbonGroup>
+              <RibbonGroup name="Add to the full report">
+                <Stack>
+                  <CheckCommand
+                    label="3D frame analysis"
+                    title={
+                      frameAvailable(project)
+                        ? "Add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
+                        : "Place at least two beams or posts on plan (3D model tab) to include the 3D frame analysis"
+                    }
+                    disabled={!frameAvailable(project)}
+                    checked={!!project.frameReport && frameAvailable(project)}
+                    onChange={(v) => set((p) => ({ ...p, frameReport: v }))}
+                  />
+                  <CheckCommand
+                    label="3D lateral analysis"
+                    title={
+                      project.lateral?.enabled
+                        ? "Add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
+                        : "Enable the lateral analysis (Loads & criteria tab) to include the building lateral analysis"
+                    }
+                    disabled={!project.lateral?.enabled}
+                    checked={!!project.buildingReport && !!project.lateral?.enabled}
+                    onChange={(v) => set((p) => ({ ...p, buildingReport: v }))}
+                  />
+                </Stack>
+              </RibbonGroup>
+              <RibbonGroup name="Output">
+                <Command
+                  icon={FileDown}
+                  label={exporting === "pdf" ? "Exporting…" : "Export PDF"}
+                  title="The report as a PDF (US Letter)"
+                  disabled={!!exporting}
+                  onClick={() => void exportReport("pdf")}
+                />
+                <Command
+                  icon={FileType}
+                  label={exporting === "docx" ? "Exporting…" : "Export Word"}
+                  title="The report as an editable Word document (.docx)"
+                  disabled={!!exporting}
+                  onClick={() => void exportReport("docx")}
+                />
+                <Command
+                  icon={FileCode2}
+                  label="Export HTML"
+                  title="The report as one HTML file — open it in a browser and print to PDF"
+                  onClick={downloadReport}
+                />
+                <Command icon={Printer} label="Print" title="Print / Save PDF" onClick={handlePrint} />
+              </RibbonGroup>
+              <RibbonGroup name="Issue">{panelCommand("project", ClipboardList, "Title block & issue")}</RibbonGroup>
+            </>
+          ) : (
+            <>
+              <RibbonGroup name="Permit set">
+                <Command
+                  icon={Files}
+                  label="Permit set (DXF)"
+                  title="The drawing set in one DXF: S0 general notes, details sheets and schedule sheets, numbered on from the plan sheets in the drawing index; the index and the detail references in the schedules are filled in"
+                  onClick={() => void exportSet("set")}
+                />
+              </RibbonGroup>
+              <RibbonGroup name="Single sheets (DXF)">
+                <Command
+                  icon={LayoutGrid}
+                  label="Framing plans"
+                  title="Framing plans drawn from the 3D model"
+                  onClick={() => void exportPlans()}
+                />
+                <Command
+                  icon={NotebookText}
+                  label="S0 general notes"
+                  title="S0.0 general notes drawing sheet (ARCH D, 36 x 24): drawing index, codes, design criteria, notes, nailing, hardware and special inspections"
+                  onClick={() => void exportSet("notes")}
+                />
+                <Command
+                  icon={Table2}
+                  label="Schedules"
+                  title="Schedules and general notes as an AutoCAD DXF (text and table grid) to place on the drawings"
+                  onClick={exportDxf}
+                />
+                <Command
+                  icon={DraftingCompass}
+                  label="Details sheets"
+                  title="Details sheets (ARCH D): the details ticked in the Details sheets panel, calculated and general typicals, grouped by sheet"
+                  onClick={() => void exportSet("details")}
+                />
+              </RibbonGroup>
+              <RibbonGroup name="Content">
+                {panelCommand("details", ListTree, "Select details")}
+                {panelCommand("import", ScanText, "Read drawings")}
+              </RibbonGroup>
+            </>
+          )}
         </div>
         {message ? (
           <div
-            className={`mx-auto max-w-[1500px] px-6 pb-3 text-xs ${message.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+            role="status"
+            className={`flex items-center gap-2 border-b px-3 py-1 text-xs ${message.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-border bg-sky-50 text-slate-700"}`}
           >
-            {message.text}{" "}
-            <button type="button" className="underline" onClick={() => setMessage(undefined)}>
-              Dismiss
+            <span className="flex-1">{message.text}</span>
+            <button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => setMessage(undefined)}>
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) openFile(f);
+            e.target.value = "";
+          }}
+        />
       </header>
       {mdDialog === "import" ? (
         <MarkdownImportDialog
@@ -578,156 +860,117 @@ function Index() {
       ) : null}
       {mdDialog === "export" ? <MarkdownExportDialog project={project} onClose={() => setMdDialog(undefined)} /> : null}
 
-      <div className="mx-auto grid max-w-[1500px] gap-6 px-6 py-8 lg:grid-cols-[380px_1fr] print:block print:max-w-none print:p-0">
-        <aside className="no-print space-y-5">
-          <ValidationPanel items={validation} onSelect={selectMember} />
-          <ProjectInfoPanel p={project} set={set} />
-          <OfficePanel p={project} set={set} />
-          <CriteriaPanel p={project} set={set} />
-          <AssembliesPanel p={project} set={set} />
-          <WizardPanel
-            p={project}
-            set={set}
-            onDone={(text) => {
-              setActiveId(undefined);
-              setSheetKey("cover");
-              setMessage({ tone: "info", text });
-            }}
-          />
-          <LevelsPanel p={project} set={set} />
-          <LateralPanel p={project} set={set} />
-          <HardwarePanel p={project} set={set} />
-          <DetailsPanel p={deferred} set={set} design={design} />
-          <MembersPanel
-            p={project}
-            design={design}
-            activeId={activeId}
-            onSelect={selectMember}
-            onAdd={(kind, sid, lid) => {
-              const m = newMemberSpec(project, kind, sid, lid);
-              set((p) => ({ ...p, members: [...p.members, m] }));
-              selectMember(m.id);
-            }}
-            onDuplicate={(m) => {
-              const c = duplicateMember(project, m);
-              set((p) => ({ ...p, members: [...p.members, c] }));
-              selectMember(c.id);
-            }}
-            onRemove={(id) => {
-              set((p) => removeMember(p, id));
-              if (activeId === id) setActiveId(undefined);
-            }}
-          />
-          {active ? (
-            <>
-              <div className="px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Editing {active.mark}
-                {design.outcomes.get(active.id)?.error ? (
-                  <span className="ml-2 text-destructive">— {design.outcomes.get(active.id)!.error}</span>
-                ) : null}
-              </div>
-              <MemberEditor p={project} m={active} onChange={updateMember} />
-            </>
-          ) : null}
-          <DrawingsPanel
-            p={project}
-            set={set}
-            onReadText={(doc, name, info) => {
-              setMdInitial({ text: doc, name: `${name} (drawing text: ${info.found.length} items read)` });
-              setMdDialog("import");
-            }}
-          />
-        </aside>
+      <div className="relative flex min-h-0 flex-1 print:block">
+        {docks.left ? (
+          <aside className="no-print flex w-[320px] shrink-0 flex-col border-r border-border bg-card max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:z-30 max-lg:shadow-xl">
+            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border bg-muted px-2">
+              <select
+                aria-label="Navigator panel"
+                className="min-w-0 flex-1 bg-transparent text-xs font-semibold outline-none"
+                value={panel}
+                onChange={(e) => setPanel(e.target.value as Panel)}
+              >
+                {(Object.keys(PANEL_NAME) as Panel[]).map((k) => (
+                  <option key={k} value={k}>
+                    {PANEL_NAME[k]}
+                  </option>
+                ))}
+              </select>
+              <button type="button" aria-label="Close navigator" onClick={() => toggle("left")}>
+                <X className="h-3.5 w-3.5 text-muted-foreground" />
+              </button>
+            </div>
+            <div className="dock-body min-h-0 flex-1 overflow-y-auto">
+              {panel === "members" ? (
+                <MembersPanel
+                  p={project}
+                  design={design}
+                  activeId={activeId}
+                  onSelect={selectMember}
+                  onAdd={(kind, sid, lid) => {
+                    const m = newMemberSpec(project, kind, sid, lid);
+                    set((p) => ({ ...p, members: [...p.members, m] }));
+                    selectMember(m.id);
+                  }}
+                  onDuplicate={duplicate}
+                  onRemove={(id) => {
+                    set((p) => removeMember(p, id));
+                    if (activeId === id) setActiveId(undefined);
+                  }}
+                />
+              ) : panel === "project" ? (
+                <ProjectInfoPanel p={project} set={set} />
+              ) : panel === "office" ? (
+                <OfficePanel p={project} set={set} />
+              ) : panel === "criteria" ? (
+                <CriteriaPanel p={project} set={set} />
+              ) : panel === "loads" ? (
+                <AssembliesPanel p={project} set={set} />
+              ) : panel === "wizard" ? (
+                <WizardPanel
+                  p={project}
+                  set={set}
+                  onDone={(text) => {
+                    setActiveId(undefined);
+                    setSheetKey("cover");
+                    setMessage({ tone: "info", text });
+                  }}
+                />
+              ) : panel === "levels" ? (
+                <LevelsPanel p={project} set={set} />
+              ) : panel === "lateral" ? (
+                <LateralPanel p={project} set={set} />
+              ) : panel === "hardware" ? (
+                <HardwarePanel p={project} set={set} />
+              ) : panel === "details" ? (
+                <DetailsPanel p={deferred} set={set} design={design} />
+              ) : (
+                <DrawingsPanel
+                  p={project}
+                  set={set}
+                  onReadText={(doc, name, info) => {
+                    setMdInitial({ text: doc, name: `${name} (drawing text: ${info.found.length} items read)` });
+                    setMdDialog("import");
+                  }}
+                />
+              )}
+            </div>
+          </aside>
+        ) : null}
 
-        <main className="min-w-0">
-          <div className="no-print mb-4 flex flex-wrap items-center gap-3">
-            <div className="inline-flex overflow-hidden rounded-md border border-border">
-              <button
-                type="button"
-                className="bg-card px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-40"
-                disabled={!hist.current.past.length}
-                onClick={undo}
-                title="Undo (Ctrl+Z)"
-              >
-                ↶ Undo
-              </button>
-              <button
-                type="button"
-                className="border-l border-border bg-card px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-40"
-                disabled={!hist.current.future.length}
-                onClick={redo}
-                title="Redo (Ctrl+Y)"
-              >
-                ↷ Redo
-              </button>
-            </div>
-            <div className="inline-flex overflow-hidden rounded-md border border-border">
-              <button
-                type="button"
-                className={`px-3 py-1.5 text-sm ${mode === "sheet" ? "bg-primary text-primary-foreground" : "bg-card"}`}
-                onClick={() => setMode("sheet")}
-              >
-                This sheet
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1.5 text-sm ${mode === "package" ? "bg-primary text-primary-foreground" : "bg-card"}`}
-                onClick={() => setMode("package")}
-              >
-                Full package ({entries.length})
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1.5 text-sm ${mode === "model" ? "bg-primary text-primary-foreground" : "bg-card"}`}
-                onClick={() => setMode("model")}
-              >
-                3D model
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1.5 text-sm ${mode === "plans" ? "bg-primary text-primary-foreground" : "bg-card"}`}
-                onClick={() => setMode("plans")}
-              >
-                Drawings
-              </button>
-            </div>
-            <label
-              className={`inline-flex items-center gap-1.5 text-sm ${frameAvailable(project) ? "" : "text-muted-foreground"}`}
-              title={
-                frameAvailable(project)
-                  ? "Add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
-                  : "Place at least two beams or posts on plan (3D model tab) to include the 3D frame analysis"
-              }
+        <div className="flex min-w-0 flex-1 flex-col print:block">
+          <div className="no-print flex h-8 shrink-0 items-stretch gap-1 border-b border-border bg-muted px-1">
+            <button
+              type="button"
+              className={`${dockBtn(docks.left)} self-center`}
+              title="Navigator"
+              aria-label="Navigator"
+              aria-pressed={docks.left}
+              onClick={() => toggle("left")}
             >
-              <input
-                type="checkbox"
-                disabled={!frameAvailable(project)}
-                checked={!!project.frameReport && frameAvailable(project)}
-                onChange={(e) => set((p) => ({ ...p, frameReport: e.target.checked }))}
-              />
-              3D frame analysis in report
-            </label>
-            <label
-              className={`inline-flex items-center gap-1.5 text-sm ${project.lateral?.enabled ? "" : "text-muted-foreground"}`}
-              title={
-                project.lateral?.enabled
-                  ? "Add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
-                  : "Enable the lateral analysis (Lateral tab) to include the building lateral analysis"
-              }
-            >
-              <input
-                type="checkbox"
-                disabled={!project.lateral?.enabled}
-                checked={!!project.buildingReport && !!project.lateral?.enabled}
-                onChange={(e) => set((p) => ({ ...p, buildingReport: e.target.checked }))}
-              />
-              3D lateral analysis in report
-            </label>
+              <PanelLeft className="h-4 w-4" />
+            </button>
+            {views.map(([k, name]) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={mode === k}
+                className={`whitespace-nowrap border-b-2 px-3 text-xs ${mode === k ? "border-primary bg-card font-semibold" : "border-transparent hover:bg-card/60"}`}
+                onClick={() => setMode(k)}
+              >
+                {name}
+              </button>
+            ))}
             {mode === "sheet" ? (
               <select
-                className="min-w-0 flex-1 rounded-md border border-border bg-card px-3 py-1.5 text-sm"
+                aria-label="Calculation sheet"
+                className="my-1 min-w-0 flex-1 rounded border border-border bg-card px-2 text-xs"
                 value={entry?.key}
-                onChange={(e) => setSheetKey(e.target.value)}
+                onChange={(e) => {
+                  setSheetKey(e.target.value);
+                  const id = entries.find((x) => x.key === e.target.value)?.memberId;
+                  if (id) setActiveId(id);
+                }}
               >
                 {entries.map((e) => (
                   <option key={e.key} value={e.key}>
@@ -736,33 +979,126 @@ function Index() {
                   </option>
                 ))}
               </select>
-            ) : null}
+            ) : (
+              <span className="flex-1" />
+            )}
+            <button
+              type="button"
+              className={`${dockBtn(docks.bottom)} self-center`}
+              title="Results and validation"
+              aria-label="Results and validation"
+              aria-pressed={docks.bottom}
+              onClick={() => toggle("bottom")}
+            >
+              <PanelBottom className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              className={`${dockBtn(docks.right)} self-center`}
+              title="Properties"
+              aria-label="Properties"
+              aria-pressed={docks.right}
+              onClick={() => toggle("right")}
+            >
+              <PanelRight className="h-4 w-4" />
+            </button>
           </div>
-          <div className="report-preview">
-            {mode === "model" ? (
-              <ModelView
-                project={deferred}
-                design={design}
-                activeId={activeId}
-                onSelect={setActiveId}
-                onProject={set}
-              />
-            ) : mode === "plans" ? (
-              <PlanSheets
-                project={deferred}
-                design={design}
-                info={info}
-                onProject={set}
-                onExport={() => void exportPlans()}
-              />
-            ) : mode === "package" ? (
-              <ReportPackage project={deferred} design={design} entries={reportEntries} />
-            ) : entry ? (
-              <SheetView project={deferred} design={design} entries={entries} entry={entry} />
-            ) : null}
-          </div>
-        </main>
+          <main
+            className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
+          >
+            <div className={`report-preview ${mode === "model" ? "h-full" : ""}`}>
+              {mode === "model" ? (
+                <ModelView
+                  project={deferred}
+                  design={design}
+                  activeId={activeId}
+                  onSelect={(id) => {
+                    setActiveId(id);
+                    setSheetKey(`m-${id}`);
+                  }}
+                  onProject={set}
+                />
+              ) : mode === "plans" ? (
+                <PlanSheets
+                  project={deferred}
+                  design={design}
+                  info={info}
+                  onProject={set}
+                  onExport={() => void exportPlans()}
+                />
+              ) : mode === "package" ? (
+                <ReportPackage project={deferred} design={design} entries={reportEntries} />
+              ) : entry ? (
+                <SheetView project={deferred} design={design} entries={entries} entry={entry} />
+              ) : null}
+            </div>
+          </main>
+          {docks.bottom ? (
+            <section className="no-print flex h-[230px] shrink-0 flex-col border-t border-border bg-card">
+              <div className="flex h-7 shrink-0 items-stretch gap-1 border-b border-border bg-muted px-1 text-xs">
+                {(
+                  [
+                    ["results", "Member results"],
+                    ["validation", `Validation (${validation.length})`],
+                  ] as const
+                ).map(([k, name]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={bottomTab === k}
+                    className={`border-b-2 px-3 ${bottomTab === k ? "border-primary bg-card font-semibold" : "border-transparent"}`}
+                    onClick={() => setBottomTab(k)}
+                  >
+                    {name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  aria-label="Close results"
+                  className="ml-auto px-1"
+                  onClick={() => toggle("bottom")}
+                >
+                  <X className="h-3.5 w-3.5 text-muted-foreground" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto">
+                {bottomTab === "results" ? (
+                  <ResultsTable design={design} activeId={activeId} onSelect={selectMember} />
+                ) : (
+                  <ValidationPanel items={validation} onSelect={selectMember} />
+                )}
+              </div>
+            </section>
+          ) : null}
+        </div>
+
+        {docks.right ? (
+          <aside
+            aria-label="Properties"
+            className="no-print flex w-[380px] shrink-0 flex-col border-l border-border bg-card max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:shadow-xl"
+          >
+            <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-muted px-3 text-xs font-semibold">
+              Properties
+              <button type="button" aria-label="Close properties" onClick={() => toggle("right")}>
+                <X className="h-3.5 w-3.5 text-muted-foreground" />
+              </button>
+            </div>
+            {active ? (
+              <>
+                {outcome ? <MemberHeader o={outcome} onSheet={() => setMode("sheet")} /> : null}
+                <div className="dock-body min-h-0 flex-1 overflow-y-auto">
+                  <MemberEditor p={project} m={active} onChange={updateMember} />
+                </div>
+              </>
+            ) : (
+              <p className="p-4 text-xs text-muted-foreground">
+                No member selected. Click a member in the 3D view, the Members navigator or the results table.
+              </p>
+            )}
+          </aside>
+        ) : null}
       </div>
+      <StatusBar design={design} cycle={cycle} busy={deferred !== project} />
     </div>
   );
 }

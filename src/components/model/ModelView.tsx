@@ -6,16 +6,20 @@
  *    applied loads by load type;
  *  - Results: utilisation colour map, bending moment, shear, deflected shape and reactions
  *    from the HouseCalc member analyses.
- * Orbit / pan / zoom, preset views, click a member to open it in the editor.
+ * Orbit / pan / zoom, view cube, parallel or perspective projection, hide / isolate, section cuts,
+ * contoured diagrams, animated deflected shape; click a member to open it in the properties.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Camera, Eye, EyeOff, Focus, Maximize, Pause, Pencil, Play, Scan, ScanEye, SquareDashed } from "lucide-react";
 import type * as T from "three";
+import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
+import { IconButton, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
 import { analyseFrame, type FrameResult } from "@/lib/frameModel";
 import { FramePanel } from "./FramePanel";
@@ -23,6 +27,7 @@ import { LoadPathPanel } from "./LoadPathPanel";
 import { ModelEditor, type EditState } from "./ModelEditor";
 import {
   addLocation,
+  arrayLocation,
   copyLocation,
   DRAW_LABEL,
   DRAW_SHAPE,
@@ -30,7 +35,9 @@ import {
   drawMember,
   levelRows,
   locations,
+  mirrorLocation,
   moveLocation,
+  parsePoint,
   shapeOfMember,
   snapPoint,
   type DrawKind,
@@ -48,7 +55,6 @@ import {
   type Vec,
 } from "@/lib/model3d";
 
-type View = "iso" | "plan" | "front" | "side";
 type Mode = "physical" | "analytical" | "results";
 type ResultKind = "util" | "M" | "V" | "defl" | "react";
 type Layer = "walls" | "framing" | "foundation";
@@ -139,6 +145,25 @@ function utilColor(r: number | undefined): number {
   const c = c0.map((v, k) => Math.round(v + (c1[k] - v) * t));
   return (c[0] << 16) | (c[1] << 8) | c[2];
 }
+/** contour colour of a result magnitude 0…1: one hue, light to dark */
+function rampColor(base: string, t: number): number {
+  const c = [1, 3, 5].map((i) => parseInt(base.slice(i, i + 2), 16));
+  const k = Math.max(0, Math.min(1, t));
+  const mix = c.map((v) =>
+    Math.round(k < 0.6 ? 255 + (v - 255) * (0.3 + (0.7 * k) / 0.6) : v * (1 - (0.45 * (k - 0.6)) / 0.4)),
+  );
+  return (mix[0] << 16) | (mix[1] << 8) | mix[2];
+}
+const DIRS: Record<View, [number, number, number]> = {
+  iso: [1, 0.8, 1],
+  plan: [0, 1, 0.0001],
+  bottom: [0, -1, 0.0001],
+  front: [0, 0, 1],
+  back: [0, 0, -1],
+  side: [1, 0, 0],
+  left: [-1, 0, 0],
+};
+const FOV = 35; // degrees, perspective view
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 const kips = (lb: number) => (Math.abs(lb) >= 1000 ? `${fmt(lb / 1000, 2)} k` : `${fmt(lb, 0)} lb`);
 
@@ -179,8 +204,15 @@ export function ModelView({
     return m;
   }, [project, design, frameRun]);
   const host = useRef<HTMLDivElement>(null);
-  const setViewRef = useRef<(v: View) => void>(undefined);
-  const camState = useRef<{ pos: T.Vector3; target: T.Vector3; zoom: number; half: number }>(undefined);
+  const setViewRef = useRef<(v?: View, selection?: boolean) => void>(undefined);
+  /** camera between scene builds: direction from the target, height of the view at the target (ft), model bounds */
+  const camState = useRef<{ dir: T.Vector3; target: T.Vector3; vh: number; box: string }>(undefined);
+  const frameEl = useRef<HTMLDivElement>(null);
+  const cube = useRef<HTMLDivElement>(null);
+  const triad = useRef<SVGSVGElement>(null);
+  const tip = useRef<HTMLDivElement>(null);
+  const deflRef = useRef<(f: number) => void>(undefined);
+  const snapRef = useRef<() => HTMLCanvasElement>(undefined);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
   const [mode, setMode] = useState<Mode>("physical");
@@ -195,7 +227,14 @@ export function ModelView({
   const [sheathing, setSheathing] = useState(true);
   const [grids, setGrids] = useState(true);
   const [tags, setTags] = useState<"mark" | "size">("mark");
-  const [showTables, setShowTables] = useState(false);
+  const [persp, setPersp] = useState(false);
+  const [shadows, setShadows] = useState(true);
+  /** members taken out of the view */
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  /** diagram scale and the animated deflected shape */
+  const [amp, setAmp] = useState(1);
+  const [play, setPlay] = useState(false);
+  const [drawer, setDrawer] = useState<"grids" | "frame" | "path" | "tables" | undefined>();
   /** section cuts: keep below the plan cut elevation / behind the vertical section at plan Y (ft) */
   const [cutZ, setCutZ] = useState<number | undefined>();
   const [cutY, setCutY] = useState<number | undefined>();
@@ -220,6 +259,7 @@ export function ModelView({
     ortho: true,
     copy: "typical",
     dz: 0,
+    count: 3,
   }));
   const setEd = (patch: Partial<EditState>) => {
     pending.current = [];
@@ -259,8 +299,12 @@ export function ModelView({
           : !ed.sel || !locations(project).some((l) => l.id === ed.sel!.id && l.k === ed.sel!.k)
             ? "Select a member first (Select tool)."
             : nPend
-              ? `Click the ${ed.tool === "move" ? "new" : "copy"} position of the base point.`
-              : "Click the base point.");
+              ? ed.tool === "mirror"
+                ? "Click the second point of the mirror line."
+                : `Click the ${{ move: "new", copy: "copy", array: "first copy" }[ed.tool as "move"]} position of the base point.`
+              : ed.tool === "mirror"
+                ? "Click the first point of the mirror line."
+                : "Click the base point.");
   /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
   const pick = (at: P2 | undefined, hit: LocRef | undefined) => {
     setEditMsg("");
@@ -326,19 +370,45 @@ export function ModelView({
     else {
       let id = sel.id;
       let k = sel.k;
-      onProject((p) => {
-        const r = copyLocation(p, sel, d, ed.copy);
-        id = r.id;
-        const m = r.project.members.find((x) => x.id === r.id);
-        k = ed.copy === "typical" ? (m?.plan?.also?.length ?? 0) : 0;
-        return r.project;
-      });
+      try {
+        onProject((p) => {
+          const r =
+            ed.tool === "mirror"
+              ? mirrorLocation(p, sel, pts[0], pts[1], ed.copy)
+              : ed.tool === "array"
+                ? arrayLocation(p, sel, d, ed.count, ed.copy)
+                : copyLocation(p, sel, d, ed.copy);
+          id = r.id;
+          const m = r.project.members.find((x) => x.id === r.id);
+          k = ed.copy === "typical" ? (m?.plan?.also?.length ?? 0) : 0;
+          return r.project;
+        });
+      } catch (e) {
+        setEditMsg(e instanceof Error ? e.message : String(e));
+        return;
+      }
       setEdState((x) => ({ ...x, sel: { id, k } }));
       if (id !== sel.id) onSelect(id);
     }
   };
   const editRef = useRef({ pick, editing, ed, need, project });
   editRef.current = { pick, editing, ed, need, project };
+  // a member picked in the navigator or a table is the one the edit tools act on
+  useEffect(() => {
+    const { ed: s, project: p } = editRef.current;
+    if (editing && activeId && s.sel?.id !== activeId && locations(p).some((l) => l.id === activeId))
+      setEdState((x) => ({ ...x, sel: { id: activeId, k: 0 } }));
+  }, [editing, activeId]);
+  /** a point typed in the editor: "12, 16" or "@4, 0" from the last picked point */
+  const typePoint = (text: string): boolean => {
+    const at = parsePoint(text, pending.current[pending.current.length - 1]);
+    if (!at) {
+      setEditMsg(`Point: X, Y in feet, e.g. 12, 16.5 or 12, 16'-6"; @4, 0 from the last picked point.`);
+      return false;
+    }
+    pick(at, undefined);
+    return true;
+  };
   // Esc: cancel the picked points (else clear the selection); Delete: remove the selected location
   useEffect(() => {
     if (!editing) return;
@@ -361,6 +431,22 @@ export function ModelView({
     return () => window.removeEventListener("keydown", onKey);
   }, [editing, onProject]);
 
+  // deflected shape swinging between the two extremes; still at full scale when stopped
+  useEffect(() => {
+    if (!play || mode !== "results" || result !== "defl") return;
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (t: number) => {
+      deflRef.current?.(Math.sin((t - t0) / 350));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      deflRef.current?.(1);
+    };
+  }, [play, mode, result]);
+
   useEffect(() => {
     const el = host.current;
     if (!model || !el) return;
@@ -370,6 +456,9 @@ export function ModelView({
       const THREE = await import("three");
       const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
       const { CSS2DRenderer, CSS2DObject } = await import("three/examples/jsm/renderers/CSS2DRenderer.js");
+      const { Line2 } = await import("three/examples/jsm/lines/Line2.js");
+      const { LineGeometry } = await import("three/examples/jsm/lines/LineGeometry.js");
+      const { LineMaterial } = await import("three/examples/jsm/lines/LineMaterial.js");
       if (disposed) return;
 
       // plan (X, Y, Z up) → three (x, y up, z toward the viewer of the front elevation)
@@ -377,18 +466,49 @@ export function ModelView({
       const V = (p: Vec) => v3(p[0], p[1], p[2]);
       const UP = new THREE.Vector3(0, 1, 0);
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(mode === "physical" && !bw ? 0xf5f6f8 : 0xffffff);
-      scene.add(new THREE.HemisphereLight(0xffffff, 0xb0b0b0, 1.1));
-      const sun = new THREE.DirectionalLight(0xffffff, 1.2);
-      sun.position.set(30, 60, 40);
-      scene.add(sun);
-      const fill = new THREE.DirectionalLight(0xffffff, 0.4);
+      const solid = mode === "physical" && !bw;
+      if (solid) {
+        // sky-to-paper gradient, part of the scene so a saved image has it
+        const c = document.createElement("canvas");
+        c.width = 2;
+        c.height = 256;
+        const g = c.getContext("2d")!;
+        const lin = g.createLinearGradient(0, 0, 0, 256);
+        lin.addColorStop(0, "#c3d0de");
+        lin.addColorStop(1, "#f7f9fb");
+        g.fillStyle = lin;
+        g.fillRect(0, 0, 2, 256);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        scene.background = tex;
+      } else scene.background = new THREE.Color(0xffffff);
+      scene.add(new THREE.HemisphereLight(0xffffff, 0xb0a898, solid ? 1.5 : 1.1));
+      const fill = new THREE.DirectionalLight(0xffffff, 0.5);
       fill.position.set(-40, 20, -30);
       scene.add(fill);
 
       const { min, max } = model.bounds;
       const R = Math.max(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2, 5);
       const sym = R * 0.02; // symbol size, ft
+      const center = v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+      const sun = new THREE.DirectionalLight(0xffffff, solid ? 2 : 1.2);
+      sun.position.copy(center).add(new THREE.Vector3(0.55, 1, 0.8).multiplyScalar(R * 2));
+      sun.target.position.copy(center);
+      scene.add(sun, sun.target);
+      const shaded = solid && shadows;
+      if (shaded) {
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        sun.shadow.normalBias = 0.05;
+        Object.assign(sun.shadow.camera, {
+          left: -R * 1.3,
+          right: R * 1.3,
+          top: R * 1.3,
+          bottom: -R * 1.3,
+          near: 0.1,
+          far: R * 6,
+        });
+      }
 
       const ink = new THREE.LineBasicMaterial({ color: 0x111111 });
       const edges = (g: T.BufferGeometry, parent: T.Object3D, mat: T.LineBasicMaterial = ink) =>
@@ -420,6 +540,7 @@ export function ModelView({
       const [lvMode, lvId] = level.split(":");
       const visible = (m: ModelMember) =>
         layers[layerOf(m)] &&
+        !hidden.has(m.id) &&
         (lvMode === "all" ||
           (lvMode === "only" ? m.levelId === lvId : (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
 
@@ -429,7 +550,8 @@ export function ModelView({
         const a = V(st.a);
         const b = V(st.b);
         const len = Math.max(a.distanceTo(b), 0.01);
-        const vertical = Math.abs(st.b[2] - st.a[2]) > Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
+        // plumb pieces only: steep truss webs and braces keep their slope
+        const vertical = Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]) < 0.01 * len;
         dummy.position.copy(a).add(b).multiplyScalar(0.5);
         dummy.rotation.set(0, vertical ? (st.yaw ?? 0) : 0, 0);
         if (vertical) dummy.scale.set(st.w, len, st.d);
@@ -492,6 +614,8 @@ export function ModelView({
           g.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
           g.setIndex(new THREE.BufferAttribute(idx, 1));
           const mesh = new THREE.Mesh(g, mat);
+          mesh.castShadow = shaded && !mat.transparent;
+          mesh.receiveShadow = shaded;
           mesh.userData.ids = ids; // box k = triangles 12k … 12k + 11
           pickable.push(mesh);
           scene.add(mesh);
@@ -527,7 +651,7 @@ export function ModelView({
       // the lateral model's simplified shell, when no member carries real geometry
       const shell = !model.members.length;
       // physical view: the lateral model framed (shear walls, the rest of the lines, roof framing, footing)
-      const framed = mode === "physical" ? model.framing.filter((f) => layers[layerOf(f)]) : [];
+      const framed = mode === "physical" ? model.framing.filter((f) => layers[layerOf(f)] && !hidden.has(f.id)) : [];
       const roofFramed = framed.some((f) => ROOF_FRAMING.has(f.kind));
       if (floors && shell)
         for (const lv of model.levels) {
@@ -565,7 +689,9 @@ export function ModelView({
         scene.add(grp);
         label(w.id, w.dir === "X" ? v3(-2, w.y0, w.z0) : v3(w.x0, w.y0 + w.length + 2, w.z0), "font-semibold");
       }
-      for (const w of model.shearWalls.filter((q) => !framed.some((f) => f.id === q.memberId))) {
+      for (const w of model.shearWalls.filter(
+        (q) => !hidden.has(q.memberId ?? "") && !framed.some((f) => f.id === q.memberId),
+      )) {
         const g = new THREE.ExtrudeGeometry(wallShape(w), { depth: SHEAR_T, bevelEnabled: false });
         g.translate(0, 0, -SHEAR_T / 2);
         const active = w.memberId === activeId;
@@ -672,7 +798,7 @@ export function ModelView({
               key,
               bw
                 ? new THREE.MeshBasicMaterial(common)
-                : new THREE.MeshStandardMaterial({ ...common, roughness: 0.85, metalness: 0 }),
+                : new THREE.MeshStandardMaterial({ ...common, roughness: 0.8, metalness: 0 }),
             );
           }
           return mats.get(key)!;
@@ -718,7 +844,15 @@ export function ModelView({
         // analytical model: centrelines, surfaces, nodes, supports, releases
         for (const m of members) {
           const active = m.id === activeId;
-          const color = active ? ACTIVE : mode === "results" ? utilColor(m.ratio) : bw ? 0x111111 : ANALYTICAL;
+          const color = active
+            ? ACTIVE
+            : mode === "results"
+              ? result === "util"
+                ? utilColor(m.ratio)
+                : 0x9aa5b1
+              : bw
+                ? 0x111111
+                : ANALYTICAL;
           for (const s of m.analytical.surfaces) {
             const g = new THREE.BufferGeometry().setFromPoints([0, 1, 2, 0, 2, 3].map((i) => V(s[i])));
             g.computeVertexNormals();
@@ -902,13 +1036,21 @@ export function ModelView({
         if (mode === "results" && result !== "util") {
           const els = members.filter((m) => m.analytical.element).map((m) => ({ m, e: m.analytical.element! }));
           const absMax = (xs: number[]) => xs.reduce((s, v) => Math.max(s, Math.abs(v)), 0);
-          const H = R * 0.16;
+          const H = R * 0.16 * amp;
+          /** a line of screen width w (px) coloured point by point */
+          const fatLine = (pts: T.Vector3[], w: number, colors: number[]): Line2 => {
+            const g = new LineGeometry();
+            g.setPositions(pts.flatMap((p) => p.toArray()));
+            g.setColors(colors.flatMap((c) => new THREE.Color(c).toArray()));
+            return new Line2(g, new LineMaterial({ linewidth: w, vertexColors: true }));
+          };
           if (result === "M" || result === "V") {
             const sMax = Math.max(
               1e-9,
               ...els.map(({ e }) => (result === "M" ? absMax([...e.Mmax, ...e.Mmin]) : absMax([...e.Vmax, ...e.Vmin]))),
             );
-            const col = new THREE.Color(result === "M" ? DC.moment : DC.shear).getHex();
+            const base0 = result === "M" ? DC.moment : DC.shear;
+            const col = new THREE.Color(base0).getHex();
             for (const { m, e } of els) {
               const xs = result === "M" ? e.x : e.shearX;
               for (const ys of result === "M" ? [e.Mmax, e.Mmin] : [e.Vmax, e.Vmin]) {
@@ -918,30 +1060,32 @@ export function ModelView({
                 const curve = xs.map((_, i) =>
                   base[i].clone().add(UP.clone().multiplyScalar((sign * ys[i] * H) / sMax)),
                 );
+                const tone = new THREE.Color();
+                const at = (y: number) => tone.set(rampColor(base0, Math.abs(y) / sMax)).toArray();
                 const pos: number[] = [];
-                for (let i = 0; i < xs.length - 1; i++)
+                const rgb: number[] = [];
+                for (let i = 0; i < xs.length - 1; i++) {
                   for (const p of [base[i], curve[i], curve[i + 1], base[i], curve[i + 1], base[i + 1]])
                     pos.push(p.x, p.y, p.z);
+                  const [c0, c1] = [at(ys[i]), at(ys[i + 1])];
+                  rgb.push(...c0, ...c0, ...c1, ...c0, ...c1, ...c1);
+                }
                 const g = new THREE.BufferGeometry();
                 g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+                g.setAttribute("color", new THREE.Float32BufferAttribute(rgb, 3));
                 scene.add(
                   new THREE.Mesh(
                     g,
                     new THREE.MeshBasicMaterial({
-                      color: col,
+                      vertexColors: true,
                       transparent: true,
-                      opacity: 0.25,
+                      opacity: 0.6,
                       side: THREE.DoubleSide,
                       depthWrite: false,
                     }),
                   ),
                 );
-                scene.add(
-                  new THREE.Line(
-                    new THREE.BufferGeometry().setFromPoints(curve),
-                    new THREE.LineBasicMaterial({ color: col }),
-                  ),
-                );
+                scene.add(fatLine(curve, 2, new Array<number>(curve.length).fill(col)));
               }
               const ys = result === "M" ? [...e.Mmax, ...e.Mmin] : [...e.Vmax, ...e.Vmin];
               const xsAll = result === "M" ? [...e.x, ...e.x] : [...e.shearX, ...e.shearX];
@@ -967,18 +1111,19 @@ export function ModelView({
           }
           if (result === "defl") {
             const dMax = Math.max(1e-9, ...els.map(({ e }) => absMax(e.defl)));
-            const col = new THREE.Color(DC.defl).getHex();
+            const moving: { line: Line2; base: T.Vector3[]; off: number[] }[] = [];
             for (const { m, e } of els) {
-              if (absMax(e.defl) < 1e-9) continue; // steel beams carry no deflected shape
-              const pts = e.x.map((x, i) =>
-                V(alongElement(e, x)).add(UP.clone().multiplyScalar((-e.defl[i] * H) / dMax)),
+              if (absMax(e.defl) < 1e-9) continue;
+              const base = e.x.map((x) => V(alongElement(e, x)));
+              const off = e.defl.map((v) => (-v * H) / dMax);
+              const pts = base.map((p, i) => p.clone().add(new THREE.Vector3(0, off[i], 0)));
+              const line = fatLine(
+                pts,
+                4,
+                e.defl.map((v) => rampColor(DC.defl, Math.abs(v) / dMax)),
               );
-              scene.add(
-                new THREE.Line(
-                  new THREE.BufferGeometry().setFromPoints(pts),
-                  new THREE.LineBasicMaterial({ color: col }),
-                ),
-              );
+              scene.add(line);
+              moving.push({ line, base, off });
               const i = e.defl.reduce((b, v, k) => (Math.abs(v) > Math.abs(e.defl[b]) ? k : b), 0);
               const span = e.supports.length > 1 ? e.supports[1] - e.supports[0] : e.total;
               const ratio = e.defl[i] > 0 ? ` (L/${fmt((span * 12) / e.defl[i], 0)})` : "";
@@ -989,6 +1134,12 @@ export function ModelView({
                 true,
               );
             }
+            deflRef.current = (f) => {
+              for (const { line, base, off } of moving)
+                line.geometry.setPositions(base.flatMap((p, i) => [p.x, p.y + off[i] * f, p.z]));
+              // the labels keep their place: only the model is drawn again
+              renderer.render(scene, camera);
+            };
           }
           if (result === "react") {
             const all = members.flatMap((m) => m.analytical.reactions);
@@ -1012,13 +1163,27 @@ export function ModelView({
       }
 
       // ground grid
-      const grid = new THREE.GridHelper(Math.ceil(R * 3), Math.ceil(R * 3), 0xe5e5e5, 0xf0f0f0);
+      const grid = new THREE.GridHelper(
+        Math.ceil(R * 3),
+        Math.ceil(R * 3),
+        ...(solid ? ([0xc2cad3, 0xd9dfe6] as const) : ([0xe5e5e5, 0xf0f0f0] as const)),
+      );
       grid.position.copy(v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, -0.02));
       scene.add(grid);
+
+      if (shaded) {
+        const g = new THREE.PlaneGeometry(R * 6, R * 6);
+        g.rotateX(-Math.PI / 2);
+        const ground = new THREE.Mesh(g, new THREE.ShadowMaterial({ opacity: 0.2, depthWrite: false }));
+        ground.position.copy(grid.position);
+        ground.receiveShadow = true;
+        scene.add(ground);
+      }
 
       // renderer, camera, controls
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.shadowMap.enabled = shaded;
       el.appendChild(renderer.domElement);
       const css = new CSS2DRenderer();
       css.domElement.style.position = "absolute";
@@ -1026,9 +1191,10 @@ export function ModelView({
       css.domElement.style.pointerEvents = "none";
       el.appendChild(css.domElement);
 
-      const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -R * 20, R * 20);
+      const ortho = persp ? undefined : new THREE.OrthographicCamera(-1, 1, 1, -1, -R * 20, R * 20);
+      const lens = persp ? new THREE.PerspectiveCamera(FOV, 1, R * 0.01, R * 60) : undefined;
+      const camera = (ortho ?? lens)!;
       const controls = new OrbitControls(camera, renderer.domElement);
-      const center = v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
       labelObjs.sort((a, b) => a.pri - b.pri);
       const declutter = () => {
         const kept: DOMRect[] = [];
@@ -1051,6 +1217,22 @@ export function ModelView({
         renderer.render(scene, camera);
         css.render(scene, camera);
         declutter();
+        const q = camera.matrixWorldInverse.elements;
+        // CSS has y down: rows and columns of y change sign
+        if (cube.current)
+          cube.current.style.transform = `matrix3d(${q[0]},${-q[1]},${q[2]},0,${-q[4]},${q[5]},${-q[6]},0,${q[8]},${-q[9]},${q[10]},0,0,0,0,1)`;
+        // plan X, plan Y (three −z), Z up
+        [
+          [q[0], q[1]],
+          [-q[8], -q[9]],
+          [q[4], q[5]],
+        ].forEach(([x, y], i) => {
+          const g = triad.current?.children[i];
+          g?.children[0].setAttribute("x2", String(x * 22));
+          g?.children[0].setAttribute("y2", String(-y * 22));
+          g?.children[1].setAttribute("x", String(x * 29));
+          g?.children[1].setAttribute("y", String(-y * 29));
+        });
       };
       // section cuts (renderer clipping planes), changed without rebuilding the scene
       const planeZ = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
@@ -1065,57 +1247,97 @@ export function ModelView({
         render();
       };
       applyCutRef.current = applyCut;
+      /** height of the view at the target, ft */
+      const viewHeight = () =>
+        ortho
+          ? (ortho.top - ortho.bottom) / ortho.zoom
+          : 2 * camera.position.distanceTo(controls.target) * Math.tan((FOV * Math.PI) / 360);
       const resize = () => {
-        const w = el.clientWidth;
-        const h = el.clientHeight;
-        // while editing the view keeps its scale as members are added (no jump on every click)
-        const half = editing && camState.current ? camState.current.half : R * 1.25;
+        const w = Math.max(el.clientWidth, 1);
+        const h = Math.max(el.clientHeight, 1);
         const a = w / h;
-        camera.left = -half * Math.max(a, 1);
-        camera.right = half * Math.max(a, 1);
-        camera.top = half / Math.min(a, 1);
-        camera.bottom = -half / Math.min(a, 1);
+        if (ortho) Object.assign(ortho, { left: -R * a, right: R * a, top: R, bottom: -R });
+        else lens!.aspect = a;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
         css.setSize(w, h);
         render();
       };
-      const setView = (v: View) => {
-        const off = { iso: [1, 0.8, 1], plan: [0, 1, 0.0001], front: [0, 0, 1], side: [1, 0, 0] }[v];
-        camera.position.copy(center).add(new THREE.Vector3(...off).normalize().multiplyScalar(R * 4));
-        camera.zoom = 1;
+      const look = (dir: T.Vector3, target: T.Vector3, vh: number) => {
+        controls.target.copy(target);
+        const d = ortho ? R * 4 : vh / 2 / Math.tan((FOV * Math.PI) / 360);
+        camera.position.copy(target).addScaledVector(dir, d);
+        if (ortho) ortho.zoom = (2 * R) / vh;
         camera.updateProjectionMatrix();
-        controls.target.copy(center);
         controls.update();
       };
-      setViewRef.current = setView;
+      /** the box of the model, or of the selected member, fitted to the window in the given direction */
+      const fit = (dir: T.Vector3, selection = false) => {
+        const box = new THREE.Box3();
+        if (selection)
+          for (const m of [...model.members, ...model.framing].filter((x) => x.id === activeId))
+            for (const p of [...m.physical.flatMap((q) => [q.a, q.b]), ...m.analytical.lines.flat()])
+              box.expandByPoint(V(p));
+        if (box.isEmpty()) box.setFromPoints([V(min), V(max)]);
+        else box.expandByScalar(1.5);
+        const right = new THREE.Vector3().crossVectors(UP, dir).normalize();
+        const up = new THREE.Vector3().crossVectors(dir, right);
+        const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+        const reach = (u: T.Vector3) => Math.abs(u.x) * half.x + Math.abs(u.y) * half.y + Math.abs(u.z) * half.z;
+        const a = el.clientWidth / Math.max(el.clientHeight, 1);
+        const vh =
+          2.3 * Math.max(reach(up), reach(right) / a) + (lens ? 2 * reach(dir) * Math.tan((FOV * Math.PI) / 360) : 0);
+        look(dir, box.getCenter(new THREE.Vector3()), Math.max(vh, 2));
+      };
+      const boxKey = [...min, ...max].map((v) => v.toFixed(2)).join();
+      const direction = () => camera.position.clone().sub(controls.target).normalize();
+      const store = () => {
+        camState.current = { dir: direction(), target: controls.target.clone(), vh: viewHeight(), box: boxKey };
+      };
+      setViewRef.current = (v, selection) =>
+        fit(v ? new THREE.Vector3(...DIRS[v]).normalize() : direction(), selection);
+      resize();
       const saved = camState.current;
-      if (saved) {
-        camera.position.copy(saved.pos);
-        camera.zoom = saved.zoom;
-        camera.updateProjectionMatrix();
-        controls.target.copy(saved.target);
-        controls.update();
-      } else setView("iso");
-      // the frustum scale: fitted to the model, held while editing
-      camState.current = {
-        pos: camera.position.clone(),
-        target: controls.target.clone(),
-        zoom: camera.zoom,
-        half: editing && camState.current ? camState.current.half : R * 1.25,
-      };
+      // while editing the view keeps its scale as members are added (no jump on every click)
+      if (saved && (editing || saved.box === boxKey)) look(saved.dir, saved.target, saved.vh);
+      else fit(saved?.dir ?? new THREE.Vector3(...DIRS.iso).normalize());
+      store();
       controls.addEventListener("change", () => {
-        camState.current = {
-          pos: camera.position.clone(),
-          target: controls.target.clone(),
-          zoom: camera.zoom,
-          half: editing && camState.current ? camState.current.half : R * 1.25,
-        };
+        store();
         render();
       });
+      snapRef.current = () => {
+        render();
+        const src = renderer.domElement;
+        const c = document.createElement("canvas");
+        c.width = src.width;
+        c.height = src.height;
+        const g = c.getContext("2d")!;
+        g.drawImage(src, 0, 0);
+        // the labels are HTML over the canvas: drawn again as text boxes
+        const k = src.width / Math.max(src.clientWidth, 1);
+        const o = src.getBoundingClientRect();
+        g.scale(k, k);
+        g.font = "10px Inter, Arial, sans-serif";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        for (const { el: d } of labelObjs) {
+          const b = d.getBoundingClientRect();
+          if (!b.width || !d.textContent || d.style.visibility === "hidden") continue;
+          g.fillStyle = "rgba(255,255,255,0.9)";
+          g.strokeStyle = "#9ca3af";
+          g.beginPath();
+          // grid bubbles are square boxes: drawn round
+          g.roundRect(b.left - o.left, b.top - o.top, b.width, b.height, b.width === b.height ? b.width / 2 : 2);
+          g.fill();
+          g.stroke();
+          g.fillStyle = "#000";
+          g.fillText(d.textContent, b.left - o.left + b.width / 2, b.top - o.top + b.height / 2);
+        }
+        return c;
+      };
       const ro = new ResizeObserver(resize);
       ro.observe(el);
-      resize();
       applyCut();
 
       // click (not drag) on a member → edit it; while editing: the tools
@@ -1165,7 +1387,7 @@ export function ModelView({
         const v = new THREE.Vector3();
         if (!ray.ray.intersectPlane(workPlane, v)) return undefined;
         // 12 px in plan feet at the current zoom
-        const tol = ((camera.right - camera.left) / camera.zoom / Math.max(renderer.domElement.clientWidth, 1)) * 12;
+        const tol = (viewHeight() / Math.max(renderer.domElement.clientHeight, 1)) * 12;
         const pend = pending.current;
         const s = editRef.current;
         return snapPoint(s.project, [v.x, -v.z], tol, {
@@ -1181,9 +1403,59 @@ export function ModelView({
         "on grid": "× on grid",
         increment: "+",
       };
+      // member under the pointer: outlined, with its size and result
+      const byKey = new Map([...members].map((m) => [`${m.id}#${m.k}`, m]));
+      const glow = new THREE.LineSegments(
+        new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ color: ACTIVE, depthTest: false, transparent: true }),
+      );
+      glow.renderOrder = 9;
+      glow.frustumCulled = false;
+      scene.add(glow);
+      let over = "";
+      let hoverFrame = 0;
+      const hover = (e: PointerEvent | undefined) => {
+        const h = e && hitOf(e);
+        const m = h && (byKey.get(`${h.id}#${h.k}`) ?? members.find((x) => x.id === h.id));
+        const key = m ? `${m.id}#${m.k}` : "";
+        const box = tip.current;
+        if (box) {
+          box.style.display = m ? "" : "none";
+          if (m && e) {
+            const o = el.getBoundingClientRect();
+            box.style.left = `${Math.min(e.clientX - o.left + 14, o.width - 240)}px`;
+            box.style.top = `${e.clientY - o.top + 14}px`;
+            box.textContent = `${m.label} — ${m.callout ?? m.tag}${m.ratio !== undefined ? `  D/C ${fmt(m.ratio, 2)}` : ""}${m.state ? `  ${m.state}` : ""}`;
+          }
+        }
+        renderer.domElement.style.cursor = m ? "pointer" : "";
+        if (key === over) return;
+        over = key;
+        const pts: number[] = [];
+        if (m && mode === "physical") {
+          const v = new THREE.Vector3();
+          for (const st of m.physical) {
+            if (st.mat === "sheathing" || st.mat === "gypsum" || st.mat === "rebar") continue;
+            const mx = matrixOf(st);
+            for (let i = 0; i < unitEdges.length; i += 3)
+              pts.push(...v.fromArray(unitEdges, i).applyMatrix4(mx).toArray());
+          }
+        } else if (m) for (const p of m.analytical.lines.flat()) pts.push(...V(p).toArray());
+        glow.geometry.dispose();
+        glow.geometry = new THREE.BufferGeometry();
+        glow.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+        glow.visible = pts.length > 0;
+        render();
+      };
+      const onLeave = () => {
+        cancelAnimationFrame(hoverFrame);
+        hover(undefined);
+      };
       const onMove = (e: PointerEvent) => {
         const s = editRef.current;
         if (!s.editing || s.ed.tool === "select") {
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() => hover(e.buttons ? undefined : e));
           if (markObj.visible || band.visible) {
             markObj.visible = dot.visible = band.visible = false;
             render();
@@ -1228,6 +1500,7 @@ export function ModelView({
       renderer.domElement.addEventListener("pointerdown", onDown);
       renderer.domElement.addEventListener("pointerup", onUp);
       renderer.domElement.addEventListener("pointermove", onMove);
+      renderer.domElement.addEventListener("pointerleave", onLeave);
 
       cleanup = () => {
         ro.disconnect();
@@ -1235,6 +1508,13 @@ export function ModelView({
         renderer.domElement.removeEventListener("pointerdown", onDown);
         renderer.domElement.removeEventListener("pointerup", onUp);
         renderer.domElement.removeEventListener("pointermove", onMove);
+        renderer.domElement.removeEventListener("pointerleave", onLeave);
+        cancelAnimationFrame(hoverFrame);
+        if (tip.current) tip.current.style.display = "none";
+        deflRef.current = undefined;
+        snapRef.current = undefined;
+        if (scene.background instanceof THREE.Texture) scene.background.dispose();
+        sun.shadow.dispose();
         scene.traverse((o) => {
           const m = o as T.Mesh;
           m.geometry?.dispose();
@@ -1270,6 +1550,10 @@ export function ModelView({
     presentTypes,
     level,
     editing,
+    persp,
+    shadows,
+    hidden,
+    amp,
     workZ,
     ed.sel,
   ]);
@@ -1286,11 +1570,12 @@ export function ModelView({
         prompt={editPrompt}
         onProject={onProject}
         onSelect={onSelect}
+        onPoint={typePoint}
       />
     ) : null;
   if (!model)
     return (
-      <div className="space-y-2">
+      <div className="h-full space-y-2 overflow-auto p-4">
         <div className="rounded-md border border-border bg-card p-6 text-sm text-muted-foreground">
           No building geometry yet. Set up the structural grid below and draw the members in the 3D view, give members a
           plan location (Plan location in the member editor), set up the lateral model (plan dimensions, stories, wall
@@ -1300,14 +1585,60 @@ export function ModelView({
       </div>
     );
 
-  const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
-  const chk = "flex items-center gap-1 text-xs";
-  const sel = "rounded-md border border-border bg-card px-2 py-1 text-xs";
+  const chk = "flex items-center gap-1.5 text-xs";
+  const sel = "min-w-0 rounded border border-border bg-card px-1.5 py-1 text-xs";
   const seg = (on: boolean) =>
     `px-3 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
+  const flag = (label: string, checked: boolean, on: (v: boolean) => void) => (
+    <label key={label} className={chk}>
+      <input type="checkbox" checked={checked} onChange={(e) => on(e.target.checked)} /> {label}
+    </label>
+  );
+  const allIds = [...new Set([...model.members, ...model.framing].map((m) => m.id))];
+  const savePng = () =>
+    snapRef.current?.().toBlob((b) => {
+      if (!b) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b);
+      a.download = `${(project.info.name || "model").replace(/[^\w-]+/g, "-").toLowerCase()}-3d.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+  /** a section cut: on / off, then its position */
+  const cutTool = (name: string, axis: 1 | 2, v: number | undefined, on: (v?: number) => void, prefix: string) => {
+    const [lo, hi] = [model.bounds.min[axis], model.bounds.max[axis]];
+    return (
+      <div className="space-y-1">
+        {flag(name, v !== undefined, (c) => on(c ? Math.round((lo + hi) * 2) / 4 : undefined))}
+        {v !== undefined ? (
+          <label className={chk}>
+            <input
+              type="range"
+              className="flex-1"
+              min={Math.floor(lo * 4) / 4}
+              max={Math.ceil(hi * 4) / 4}
+              step={0.25}
+              value={v}
+              onChange={(e) => on(Number(e.target.value))}
+              aria-label={`${name} position`}
+            />
+            {prefix} {fmtFtIn(v)}
+          </label>
+        ) : null}
+      </div>
+    );
+  };
   const active = model.members.find((m) => m.id === activeId);
   const activeOutcome = activeId ? design.outcomes.get(activeId) : undefined;
   const elements = model.members.filter((m) => m.analytical.element);
+  /** largest value of the diagram shown (its contour scale) */
+  const peak = Math.max(
+    0,
+    ...elements.flatMap((m) => {
+      const e = m.analytical.element!;
+      return (result === "M" ? [...e.Mmax, ...e.Mmin] : result === "V" ? [...e.Vmax, ...e.Vmin] : e.defl).map(Math.abs);
+    }),
+  );
   const basis = elements[0]?.analytical.element?.basis;
   const notDrawn = project.members.filter(
     (m) =>
@@ -1317,13 +1648,14 @@ export function ModelView({
   );
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex overflow-hidden rounded-md border border-border">
+    <div ref={frameEl} className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card px-2 py-1">
+        <div className="inline-flex overflow-hidden rounded border border-border">
           {(["physical", "analytical", "results"] as Mode[]).map((k) => (
             <button
               key={k}
               type="button"
+              aria-pressed={mode === k}
               className={seg(mode === k)}
               onClick={() => {
                 setMode(k);
@@ -1337,118 +1669,135 @@ export function ModelView({
         {onProject ? (
           <button
             type="button"
-            className={`rounded-md border px-2.5 py-1 text-xs ${editing ? "border-amber-600 bg-amber-50 font-semibold" : "border-border bg-card hover:bg-muted"}`}
-            title="Draw, move, copy and delete members on the structural grid (physical view)"
+            className={`flex items-center gap-1 rounded border px-2 py-1 text-xs ${editing ? "border-amber-600 bg-amber-50 font-semibold" : "border-border hover:bg-muted"}`}
+            title="Draw, move, copy, array, mirror and delete members on the structural grid (physical view)"
             onClick={() => {
               if (!editing) setMode("physical");
               setEditing(!editing);
+              setDrawer(!editing && !project.grids?.length && !model.members.length ? "grids" : undefined);
               pending.current = [];
               setNPend(0);
               setEditMsg("");
             }}
           >
-            {editing ? "✎ Editing — done" : "✎ Edit model"}
+            <Pencil className="h-3.5 w-3.5" aria-hidden />
+            {editing ? "Editing — done" : "Edit model"}
           </button>
         ) : null}
-        {(["iso", "plan", "front", "side"] as View[]).map((v) => (
-          <button key={v} type="button" className={btn} onClick={() => setViewRef.current?.(v)}>
-            {{ iso: "3D", plan: "Plan", front: "Front (Y−)", side: "Side (X+)" }[v]}
-          </button>
-        ))}
-        <span className="mx-1 h-4 w-px bg-border" />
-        {mode === "analytical" ? (
-          <label className={chk}>
-            Loads
-            <select className={sel} value={loadCase} onChange={(e) => setLoadCase(e.target.value as typeof loadCase)}>
-              <option value="all">All load types</option>
-              {presentTypes.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-              <option value="none">None</option>
-            </select>
-          </label>
-        ) : null}
-        {mode === "results" ? (
-          <select className={sel} value={result} onChange={(e) => setResult(e.target.value as ResultKind)}>
-            <option value="util">Utilization (D/C)</option>
-            <option value="M">Bending moment</option>
-            <option value="V">Shear</option>
-            <option value="defl">Deflected shape</option>
-            <option value="react">Support reactions</option>
+        {mode === "physical" ? (
+          <select
+            className={sel}
+            value={colorBy}
+            onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
+            aria-label="Colour by"
+          >
+            <option value="material">Colour: material</option>
+            <option value="type">Colour: member type</option>
+            <option value="check">Colour: check result</option>
           </select>
-        ) : null}
-        {mode !== "physical" ? (
-          <label className={chk}>
-            <input type="checkbox" checked={nodeNos} onChange={(e) => setNodeNos(e.target.checked)} /> Node numbers
-          </label>
+        ) : mode === "analytical" ? (
+          <select
+            className={sel}
+            value={loadCase}
+            onChange={(e) => setLoadCase(e.target.value as typeof loadCase)}
+            aria-label="Loads shown"
+          >
+            <option value="all">All load types</option>
+            {presentTypes.map((t) => (
+              <option key={t} value={t}>
+                Loads: {t}
+              </option>
+            ))}
+            <option value="none">No loads</option>
+          </select>
         ) : (
           <>
             <select
               className={sel}
-              value={colorBy}
-              onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
-              aria-label="Colour by"
+              value={result}
+              onChange={(e) => setResult(e.target.value as ResultKind)}
+              aria-label="Result shown"
             >
-              <option value="material">Colour: material</option>
-              <option value="type">Colour: member type</option>
-              <option value="check">Colour: check result</option>
+              <option value="util">Utilization (D/C)</option>
+              <option value="M">Bending moment</option>
+              <option value="V">Shear</option>
+              <option value="defl">Deflected shape</option>
+              <option value="react">Support reactions</option>
             </select>
-            <label className={chk}>
-              <input type="checkbox" checked={sheathing} onChange={(e) => setSheathing(e.target.checked)} /> Sheathing
-            </label>
+            {result !== "util" ? (
+              <label className={chk} title="Diagram scale">
+                <input
+                  type="range"
+                  className="w-20"
+                  min={0.25}
+                  max={3}
+                  step={0.25}
+                  value={amp}
+                  onChange={(e) => setAmp(Number(e.target.value))}
+                  aria-label="Diagram scale"
+                />
+              </label>
+            ) : null}
+            {result === "defl" ? (
+              <IconButton
+                icon={play ? Pause : Play}
+                title={play ? "Stop the animation" : "Animate the deflected shape"}
+                on={play}
+                onClick={() => setPlay(!play)}
+              />
+            ) : null}
           </>
         )}
-        {model.roof && (!model.members.length || editing) ? (
-          <>
-            <label className={chk}>
-              <input type="checkbox" checked={roof} onChange={(e) => setRoof(e.target.checked)} /> Roof
-            </label>
-            <label className={chk}>
-              <input type="checkbox" checked={floors} onChange={(e) => setFloors(e.target.checked)} /> Diaphragms
-            </label>
-          </>
-        ) : null}
-        <label className={chk}>
-          <input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels
-        </label>
-        {model.members.length || editing ? (
-          <>
-            <span className="mx-1 h-4 w-px bg-border" />
-            {model.memberLevels.length > 1 ? (
-              <select className={sel} value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
-                <option value="all">All levels</option>
-                {model.memberLevels.map((l) => (
-                  <option key={`o${l.id}`} value={`only:${l.id}`}>
-                    {l.name} only
-                  </option>
-                ))}
-                {model.memberLevels.slice(0, -1).map((l) => (
-                  <option key={`u${l.id}`} value={`upto:${l.id}`}>
-                    Up to {l.name}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            {(["walls", "framing", "foundation"] as Layer[]).map((k) => (
-              <label key={k} className={chk}>
-                <input
-                  type="checkbox"
-                  checked={layers[k]}
-                  onChange={(e) => setLayers((x) => ({ ...x, [k]: e.target.checked }))}
-                />{" "}
-                {{ walls: "Walls", framing: "Framing", foundation: "Foundation" }[k]}
-              </label>
-            ))}
-          </>
-        ) : null}
-      </div>
-      {model.members.length || editing ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <label className={chk}>
-            <input type="checkbox" checked={grids} onChange={(e) => setGrids(e.target.checked)} /> Grids &amp; levels
-          </label>
+        <span className="mx-1 h-5 w-px bg-border" />
+        {(["iso", "plan"] as View[]).map((v) => (
+          <button
+            key={v}
+            type="button"
+            className="rounded px-1.5 py-1 text-xs hover:bg-muted"
+            onClick={() => setViewRef.current?.(v)}
+          >
+            {{ iso: "3D", plan: "Plan" }[v as "iso"]}
+          </button>
+        ))}
+        <IconButton icon={Scan} title="Zoom to fit" onClick={() => setViewRef.current?.()} />
+        <IconButton
+          icon={Focus}
+          title="Zoom to the selected member"
+          disabled={!activeId}
+          onClick={() => setViewRef.current?.(undefined, true)}
+        />
+        <IconButton icon={SquareDashed} title="Perspective projection" on={persp} onClick={() => setPersp(!persp)} />
+        <span className="mx-1 h-5 w-px bg-border" />
+        <IconButton
+          icon={ScanEye}
+          title="Isolate the selected member"
+          disabled={!activeId || !allIds.includes(activeId)}
+          onClick={() => setHidden(new Set(allIds.filter((id) => id !== activeId)))}
+        />
+        <IconButton
+          icon={EyeOff}
+          title="Hide the selected member"
+          disabled={!activeId || !allIds.includes(activeId)}
+          onClick={() => activeId && setHidden(new Set([...hidden, activeId]))}
+        />
+        <IconButton icon={Eye} title="Show all members" disabled={!hidden.size} onClick={() => setHidden(new Set())} />
+        <span className="mx-1 h-5 w-px bg-border" />
+        <Popover label="Display ▾">
+          {model.memberLevels.length > 1 ? (
+            <select className={sel} value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
+              <option value="all">All levels</option>
+              {model.memberLevels.map((l) => (
+                <option key={`o${l.id}`} value={`only:${l.id}`}>
+                  {l.name} only
+                </option>
+              ))}
+              {model.memberLevels.slice(0, -1).map((l) => (
+                <option key={`u${l.id}`} value={`upto:${l.id}`}>
+                  Up to {l.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select
             className={sel}
             value={tags}
@@ -1458,73 +1807,59 @@ export function ModelView({
             <option value="mark">Tags: mark</option>
             <option value="size">Tags: mark + size</option>
           </select>
-          <label className={chk}>
-            <input type="checkbox" checked={bw} onChange={(e) => setBw(e.target.checked)} /> Black &amp; white
-          </label>
-          <span className="mx-1 h-4 w-px bg-border" />
-          <label className={chk}>
-            <input
-              type="checkbox"
-              checked={cutZ !== undefined}
-              onChange={(e) =>
-                setCutZ(e.target.checked ? Math.round((model.bounds.min[2] + model.bounds.max[2]) * 2) / 4 : undefined)
-              }
-            />{" "}
-            Plan cut
-          </label>
-          {cutZ !== undefined ? (
-            <label className={chk}>
-              <input
-                type="range"
-                min={Math.floor(model.bounds.min[2] * 4) / 4}
-                max={Math.ceil(model.bounds.max[2] * 4) / 4}
-                step={0.25}
-                value={cutZ}
-                onChange={(e) => setCutZ(Number(e.target.value))}
-                aria-label="Plan cut elevation"
-              />
-              EL {fmtFtIn(cutZ)}
-            </label>
-          ) : null}
-          <label className={chk}>
-            <input
-              type="checkbox"
-              checked={cutY !== undefined}
-              onChange={(e) =>
-                setCutY(e.target.checked ? Math.round((model.bounds.min[1] + model.bounds.max[1]) * 2) / 4 : undefined)
-              }
-            />{" "}
-            Section cut
-          </label>
-          {cutY !== undefined ? (
-            <label className={chk}>
-              <input
-                type="range"
-                min={Math.floor(model.bounds.min[1] * 4) / 4}
-                max={Math.ceil(model.bounds.max[1] * 4) / 4}
-                step={0.25}
-                value={cutY}
-                onChange={(e) => setCutY(Number(e.target.value))}
-                aria-label="Section cut Y"
-              />
-              Y = {fmtFtIn(cutY)}
-            </label>
-          ) : null}
-          <span className="mx-1 h-4 w-px bg-border" />
-          <label className={chk}>
-            <input type="checkbox" checked={showTables} onChange={(e) => setShowTables(e.target.checked)} /> Tables
-          </label>
-        </div>
-      ) : null}
+          <div className="grid grid-cols-2 gap-1.5">
+            {flag("Labels", labels, setLabels)}
+            {flag("Grids & levels", grids, setGrids)}
+            {(["walls", "framing", "foundation"] as Layer[]).map((k) =>
+              flag({ walls: "Walls", framing: "Framing", foundation: "Foundation" }[k], layers[k], (v) =>
+                setLayers((x) => ({ ...x, [k]: v })),
+              ),
+            )}
+            {mode === "physical" ? (
+              <>
+                {flag("Sheathing", sheathing, setSheathing)}
+                {flag("Shadows", shadows, setShadows)}
+              </>
+            ) : (
+              flag("Node numbers", nodeNos, setNodeNos)
+            )}
+            {flag("Black & white", bw, setBw)}
+            {model.roof && (!model.members.length || editing) ? (
+              <>
+                {flag("Roof", roof, setRoof)}
+                {flag("Diaphragms", floors, setFloors)}
+              </>
+            ) : null}
+          </div>
+        </Popover>
+        <Popover label={cutZ !== undefined || cutY !== undefined ? "Section ●" : "Section ▾"}>
+          {cutTool("Plan cut", 2, cutZ, setCutZ, "EL")}
+          {cutTool("Section cut", 1, cutY, setCutY, "Y =")}
+        </Popover>
+        <span className="ml-auto flex">
+          <IconButton icon={Camera} title="Save the view as an image (PNG)" onClick={savePng} />
+          <IconButton
+            icon={Maximize}
+            title="Full screen"
+            onClick={() =>
+              void (document.fullscreenElement ? document.exitFullscreen() : frameEl.current?.requestFullscreen())
+            }
+          />
+        </span>
+      </div>
 
       {editing ? editor("tools") : null}
-      <div className="relative">
+      <div className="relative min-h-0 flex-1">
+        <div ref={host} className="absolute inset-0 isolate overflow-hidden bg-white" />
+        <ViewCube cube={cube} onView={(v) => setViewRef.current?.(v)} />
+        <Triad svg={triad} />
         <div
-          ref={host}
-          className="relative h-[72vh] min-h-[520px] overflow-hidden rounded-md border border-border bg-white"
+          ref={tip}
+          style={{ display: "none" }}
+          className="pointer-events-none absolute z-10 max-w-[230px] rounded border border-slate-400 bg-white/95 px-1.5 py-0.5 text-[11px] text-black shadow"
         />
         {active ? (
-          <div className="pointer-events-none absolute left-2 top-2 max-w-[320px] rounded-md border border-border bg-white/95 p-2 text-xs shadow-sm">
+          <div className="pointer-events-none absolute left-2 top-2 max-w-[300px] rounded border border-border bg-white/95 p-2 text-xs shadow-sm">
             <div className="font-semibold">
               {active.label} — {active.callout ?? active.kind}
             </div>
@@ -1551,121 +1886,141 @@ export function ModelView({
           </div>
         ) : null}
         {mode === "results" && result === "util" ? (
-          <div className="pointer-events-none absolute bottom-2 right-2 rounded-md border border-border bg-white/95 p-2 text-[10px]">
-            <div className="mb-1 font-semibold">Utilization (D/C)</div>
-            <div
-              className="h-2 w-40"
-              style={{
-                background: `linear-gradient(to right, ${[0, 0.25, 0.5, 0.7, 0.9, 0.99].map((r) => hex(utilColor(r))).join(", ")}, ${hex(utilColor(1))})`,
-              }}
-            />
-            <div className="flex w-40 justify-between">
-              <span>0</span>
-              <span>0.5</span>
-              <span>0.9</span>
-              <span>≥1.0</span>
-            </div>
-          </div>
+          <Legend
+            title="Utilization (D/C)"
+            colors={[...[0, 0.25, 0.5, 0.7, 0.9, 0.99].map((x) => hex(utilColor(x))), hex(utilColor(1))]}
+            ticks={["0", "0.5", "0.9", "≥1.0"]}
+          />
+        ) : mode === "results" && (result === "M" || result === "V" || result === "defl") && peak > 0 ? (
+          <Legend
+            title={{ M: "Bending moment (kip-ft)", V: "Shear (kip)", defl: "Deflection (in)" }[result]}
+            colors={[0, 0.2, 0.4, 0.6, 0.8, 1].map((t) =>
+              hex(rampColor({ M: DC.moment, V: DC.shear, defl: DC.defl }[result], t)),
+            )}
+            ticks={[0, 0.5, 1].map((t) => fmt((t * peak) / (result === "defl" ? 1 : 1000), result === "defl" ? 3 : 2))}
+          />
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-        {mode === "physical" ? (
-          <>
-            {bw
-              ? null
-              : colorBy === "type"
-                ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => (
-                    <span key={k} className="flex items-center gap-1">
-                      <span
-                        className="inline-block h-3 w-3 border border-neutral-400"
-                        style={{ background: hex(TYPE_COLOR[k]) }}
-                      />
-                      {GROUP_NAME[k]}
-                    </span>
-                  ))
-                : colorBy === "check"
-                  ? (["PASS", "FAIL", "ERR"] as const).map((k) => (
+      <div className="flex shrink-0 items-center gap-4 border-t border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-1 items-center gap-4 overflow-x-auto whitespace-nowrap">
+          {mode === "physical" ? (
+            <>
+              {bw
+                ? null
+                : colorBy === "type"
+                  ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => (
                       <span key={k} className="flex items-center gap-1">
-                        <span className="inline-block h-3 w-3" style={{ background: hex(STATE_COLOR[k]) }} />
-                        {k}
+                        <span
+                          className="inline-block h-3 w-3 border border-neutral-400"
+                          style={{ background: hex(TYPE_COLOR[k]) }}
+                        />
+                        {GROUP_NAME[k]}
                       </span>
                     ))
-                  : (Object.keys(MAT) as Mat[])
-                      .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
-                      .map((k) => (
+                  : colorBy === "check"
+                    ? (["PASS", "FAIL", "ERR"] as const).map((k) => (
                         <span key={k} className="flex items-center gap-1">
-                          <span
-                            className="inline-block h-3 w-3 border border-neutral-400"
-                            style={{ background: hex(MAT[k].color) }}
-                          />
-                          {MAT_NAME[k]}
+                          <span className="inline-block h-3 w-3" style={{ background: hex(STATE_COLOR[k]) }} />
+                          {k}
                         </span>
-                      ))}
-          </>
-        ) : mode === "analytical" ? (
-          <>
-            <span>
-              {model.nodes.length} nodes · {model.members.reduce((s, m) => s + m.analytical.lines.length, 0)} analytical
-              elements · {model.members.reduce((s, m) => s + m.analytical.supports.length, 0)} supports
-            </span>
-            <span>▲ pin · ▲● roller · ■ fixed (footing on soil) · ▬ line support · ○ moment release</span>
-            {presentTypes.map((t) => (
-              <span key={t} className="flex items-center gap-1">
-                <span className="inline-block h-3 w-3" style={{ background: LOAD_COLOR[t] }} />
-                {t}
+                      ))
+                    : (Object.keys(MAT) as Mat[])
+                        .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
+                        .map((k) => (
+                          <span key={k} className="flex items-center gap-1">
+                            <span
+                              className="inline-block h-3 w-3 border border-neutral-400"
+                              style={{ background: hex(MAT[k].color) }}
+                            />
+                            {MAT_NAME[k]}
+                          </span>
+                        ))}
+            </>
+          ) : mode === "analytical" ? (
+            <>
+              <span>
+                {model.nodes.length} nodes · {model.members.reduce((s, m) => s + m.analytical.lines.length, 0)}{" "}
+                analytical elements · {model.members.reduce((s, m) => s + m.analytical.supports.length, 0)} supports
               </span>
-            ))}
-          </>
-        ) : (
+              <span>▲ pin · ▲● roller · ■ fixed (footing on soil) · ▬ line support · ○ moment release</span>
+              {presentTypes.map((t) => (
+                <span key={t} className="flex items-center gap-1">
+                  <span className="inline-block h-3 w-3" style={{ background: LOAD_COLOR[t] }} />
+                  {t}
+                </span>
+              ))}
+            </>
+          ) : (
+            <span>
+              {frameRun.frame
+                ? "Diagrams: beams from the 3D frame analysis (ASD envelope, absolute deflection); framing areas show their own typical-member design."
+                : basis
+                  ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
+                  : ""}
+            </span>
+          )}
+          {hidden.size ? <b>{hidden.size} hidden</b> : null}
           <span>
-            {frameRun.frame
-              ? "Diagrams: beams from the 3D frame analysis (ASD envelope, absolute deflection); framing areas show their own typical-member design."
-              : basis
-                ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
-                : ""}
+            {model.members.length} placed
+            {notDrawn.length ? `, ${notDrawn.length} not drawn (no plan location)` : ""}
+            {model.unplaced.length ? `, wall line missing: ${model.unplaced.join(", ")}` : ""}
           </span>
-        )}
-        <span>
-          Drag: rotate · Right-drag: pan · Wheel: zoom ·{" "}
-          {editing ? "Plan view for drawing; snaps: ⊕ grid, □ end, △ mid, × on grid." : "Click a member to edit it."}
-        </span>
+          <span>
+            Drag: rotate · Right-drag: pan · Wheel: zoom
+            {editing ? " · Snaps: ⊕ grid, □ end, △ mid, × on grid" : ""}
+          </span>
+        </div>
+        <div className="flex shrink-0 gap-0.5">
+          {(
+            [
+              ...(onProject ? [["grids", "Grids & levels"] as const] : []),
+              ["frame", "Frame analysis"],
+              ["path", "Load path"],
+              ["tables", "Tables"],
+            ] as const
+          ).map(([k, name]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={drawer === k}
+              className={`rounded px-2 py-0.5 ${drawer === k ? "bg-primary/12 font-semibold text-primary" : "text-foreground hover:bg-muted"}`}
+              onClick={() => setDrawer(drawer === k ? undefined : k)}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
       </div>
-      {editing ? editor("settings") : null}
-      <p className="text-xs text-muted-foreground">
-        Plan {fmtFtIn(model.Lx)} × {fmtFtIn(model.Ly)}
-        {model.roof
-          ? `, ${model.levels.length - 1} ${model.levels.length === 2 ? "story" : "stories"}, ridge along ${model.roof.ridge}`
-          : ""}
-        . {model.members.length} member{model.members.length === 1 ? "" : "s"} placed on plan
-        {notDrawn.length ? `; not drawn (no plan location): ${notDrawn.map((m) => m.mark).join(", ")}` : ""}.
-        {model.unplaced.length ? ` Not placed (wall line missing): ${model.unplaced.join(", ")}.` : ""} Each member is
-        analysed on its own in HouseCalc, loads passing down by links (found from the geometry below in the Analytical
-        view); run the 3D frame analysis below to solve the whole structure at once and compare.
-      </p>
-      {mode !== "physical" ? (
-        <FramePanel
-          title={project.info.name}
-          frame={frameRun.frame}
-          error={frameRun.error}
-          on={frameOn}
-          onToggle={setFrameOn}
-          inReport={!!project.frameReport}
-          onReport={onProject && ((v) => onProject((p) => ({ ...p, frameReport: v })))}
-          activeId={activeId}
-          onSelect={onSelect}
-        />
+      {drawer ? (
+        <div className="h-[40%] shrink-0 overflow-auto border-t border-border bg-card p-2">
+          {drawer === "grids" ? (
+            editor("settings")
+          ) : drawer === "frame" ? (
+            <FramePanel
+              title={project.info.name}
+              frame={frameRun.frame}
+              error={frameRun.error}
+              on={frameOn}
+              onToggle={setFrameOn}
+              inReport={!!project.frameReport}
+              onReport={onProject && ((v) => onProject((p) => ({ ...p, frameReport: v })))}
+              activeId={activeId}
+              onSelect={onSelect}
+            />
+          ) : drawer === "path" ? (
+            <LoadPathPanel
+              project={project}
+              design={design}
+              activeId={activeId}
+              onSelect={onSelect}
+              onProject={onProject}
+            />
+          ) : (
+            <ModelTables model={model} activeId={activeId} onSelect={onSelect} />
+          )}
+        </div>
       ) : null}
-      {mode === "analytical" ? (
-        <LoadPathPanel
-          project={project}
-          design={design}
-          activeId={activeId}
-          onSelect={onSelect}
-          onProject={onProject}
-        />
-      ) : null}
-      {showTables ? <ModelTables model={model} activeId={activeId} onSelect={onSelect} /> : null}
     </div>
   );
 }
