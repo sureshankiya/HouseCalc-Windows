@@ -141,6 +141,48 @@ function candidates(m: MemberSpec): Cand[] {
 
 export const canSize = (m: MemberSpec) => candidates(m).length > 0;
 
+const WOOD: Extract<MemberSpec, { kind: "beam" }>["material"][] = [
+  { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 },
+  { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
+  { kind: "scl", product: "PSL 2.2E", plies: 1, plyWidth: 3.5, d: 11.875 },
+  { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 },
+];
+const groupOf = (m: MemberSpec) =>
+  m.kind === "beam" || m.kind === "post"
+    ? m.material.kind === "sawn"
+      ? `Sawn ${m.material.species} ${m.material.grade}`
+      : m.material.kind === "glulam"
+        ? `Glulam ${m.material.combo}`
+        : m.material.product
+    : m.kind === "steelBeam" || m.kind === "steelColumn"
+      ? m.shape.startsWith("HSS")
+        ? "HSS"
+        : "W shapes"
+      : "Sizes";
+
+/**
+ * The standard sections a member can be given, in every material of its kind; within its own material
+ * the species, grade or combination stays. A footing keeps its bar count.
+ */
+export function sectionOptions(m: MemberSpec): { group: string; label: string; member: MemberSpec }[] {
+  const as: MemberSpec[] =
+    m.kind === "beam" || m.kind === "post"
+      ? [
+          m,
+          ...WOOD.filter((w) => w.kind !== m.material.kind || w.kind === "scl").map((material) => ({ ...m, material })),
+        ]
+      : m.kind === "steelBeam" || m.kind === "steelColumn"
+        ? [W_SHAPES[0].name, HSS_NAMES[0]].map((shape) => ({ ...m, shape }))
+        : [m];
+  const bars = m.kind === "footing" ? m.rebar?.count : undefined;
+  const seen = new Set<string>();
+  return as
+    .flatMap(candidates)
+    .filter((c) => bars === undefined || (c.member as { rebar?: { count?: number } }).rebar?.count === bars)
+    .filter((c) => !seen.has(c.label) && seen.add(c.label))
+    .map(({ label, member }) => ({ group: groupOf(member), label, member }));
+}
+
 /** members whose design needs the whole project (their demand is shared along a wall line) */
 const LATERAL = new Set<MemberSpec["kind"]>(["shearWall", "shearPanel", "diaphragm"]);
 

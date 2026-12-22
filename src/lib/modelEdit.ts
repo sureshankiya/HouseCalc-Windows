@@ -11,7 +11,7 @@
 
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newId, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
-import { instances, PLAN_TOL } from "./loadPath";
+import { instances, MAX_GAP, PLAN_TOL, type Inst } from "./loadPath";
 import { dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
 
@@ -187,8 +187,9 @@ export interface Snap {
   name?: string;
 }
 
+export type Located = LocRef & { m: MemberSpec; a: P2; b: P2; z: number };
 /** every placed location of every member, plan coordinates */
-export function locations(p: Project): (LocRef & { m: MemberSpec; a: P2; b: P2; z: number })[] {
+export function locations(p: Project): Located[] {
   return p.members.flatMap((m) => {
     const pl = m.plan;
     if (!pl) return [];
@@ -393,7 +394,7 @@ function planZ(m: MemberSpec, o: DrawOptions): number {
 }
 
 /** distance from a point to a segment, plan */
-function toSeg(q: P2, a: P2, b: P2): number {
+export function toSeg(q: P2, a: P2, b: P2): number {
   const d: P2 = [b[0] - a[0], b[1] - a[1]];
   const L2 = d[0] * d[0] + d[1] * d[1];
   const t = L2 > 0 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / L2)) : 0;
@@ -407,9 +408,15 @@ const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "ra
  * above it (a beam or wall over the point, a framing area over it, a post standing on it), ft; undefined
  * when nothing is drawn above. `skip`: the member being measured.
  */
-export function clearHeight(p: Project, at: P2, z: number, skip?: string): number | undefined {
+export function clearHeight(
+  p: Project,
+  at: P2,
+  z: number,
+  skip?: string,
+  all: Inst[] = instances(p),
+): number | undefined {
   let lo = Infinity;
-  for (const i of instances(p)) {
+  for (const i of all) {
     if (i.m.id === skip || i.bottom < z + 1) continue;
     const pl = i.m.plan!;
     const over = AREA.has(i.m.kind)
@@ -722,12 +729,59 @@ export function removeMember(p: Project, id: string): Project {
 export interface LengthCheck {
   id: string;
   mark: string;
-  /** the design field: "span", "length", "run", "b" */
+  /** the design field: "span", "length", "run", "b", "height"; "spans": supports the beam is not designed for */
   field: string;
   drawn: number;
   design: number;
+  /** a beam's spans between the supports drawn under it, set together with the drawn length */
+  layout?: BeamLayout;
   /** a single span / length the model can set; multi-span members are listed only */
   settable: boolean;
+}
+
+export interface BeamLayout {
+  spans: number[];
+  left: number;
+  right: number;
+}
+
+/**
+ * Spans of a drawn beam between the posts, columns, walls and lower beams under its line (a bearing
+ * within 6 in. of an end is the end); undefined with fewer than two supports.
+ */
+export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
+  const me = all.find((i) => i.m.id === m.id && i.k === 0);
+  if (!me) return undefined;
+  const L = dist(me.a, me.b);
+  const u: P2 = [(me.b[0] - me.a[0]) / L, (me.b[1] - me.a[1]) / L];
+  const along = (q: P2) => (q[0] - me.a[0]) * u[0] + (q[1] - me.a[1]) * u[1];
+  const off = (q: P2) => (q[0] - me.a[0]) * u[1] - (q[1] - me.a[1]) * u[0];
+  const ts: number[] = [];
+  for (const i of all) {
+    if (i.m.id === m.id || i.top < me.bottom - MAX_GAP) continue;
+    if (i.m.kind === "post" || i.m.kind === "steelColumn") {
+      // a post drawn to the story height still carries the beam it reaches
+      if (i.bottom < me.bottom - 1 && Math.abs(off(i.a)) <= PLAN_TOL) ts.push(along(i.a));
+      continue;
+    }
+    const below = STANDING_KINDS.has(i.m.kind)
+      ? i.bottom < me.bottom - 1
+      : (i.m.kind === "beam" || i.m.kind === "steelBeam") && i.top <= me.bottom + 0.1;
+    if (!below) continue;
+    const [o1, o2] = [off(i.a), off(i.b)];
+    // it crosses the line, or ends on it, at an angle
+    if (Math.abs(o1 - o2) < 0.2 * dist(i.a, i.b) || Math.min(o1, o2) > PLAN_TOL || Math.max(o1, o2) < -PLAN_TOL)
+      continue;
+    const t = Math.max(0, Math.min(1, o1 / (o1 - o2)));
+    ts.push(along(i.a) + t * (along(i.b) - along(i.a)));
+  }
+  const at: number[] = [];
+  for (const t of ts.filter((x) => x > -PLAN_TOL && x < L + PLAN_TOL).sort((a, b) => a - b)) {
+    const x = t < 0.5 ? 0 : t > L - 0.5 ? L : t;
+    if (!at.length || x - at[at.length - 1] > 0.5) at.push(x);
+  }
+  if (at.length < 2) return undefined;
+  return { spans: at.slice(1).map((x, i) => r3(x - at[i])), left: r3(at[0]), right: r3(L - at[at.length - 1]) };
 }
 
 /**
@@ -737,11 +791,12 @@ export interface LengthCheck {
  */
 export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
   const out: LengthCheck[] = [];
+  const all = instances(p);
   for (const m of p.members) {
     const pl = m.plan;
     if (pl && STANDING_KINDS.has(m.kind) && m.kind !== "masonryWall") {
       const mid: P2 = [(pl.x1 + (pl.x2 ?? pl.x1)) / 2, (pl.y1 + (pl.y2 ?? pl.y1)) / 2];
-      const clear = clearHeight(p, mid, pl.z, m.id);
+      const clear = clearHeight(p, mid, pl.z, m.id, all);
       const h = m.kind === "wall" ? m.plateHeight : m.kind === "shearWall" ? m.h : "height" in m ? m.height : undefined;
       if (clear !== undefined && h !== undefined && Math.abs(clear - h) > tol)
         out.push({ id: m.id, mark: m.mark, field: "height", drawn: clear, design: r3(h), settable: true });
@@ -760,11 +815,30 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
       x.spans.reduce((s, v) => s + v, 0) + (x.leftCantilever ?? 0) + (x.rightCantilever ?? 0);
     switch (m.kind) {
       case "beam":
-      case "steelBeam":
+      case "steelBeam": {
+        const layout = pl.s0 === undefined ? beamLayout(m, all) : undefined;
+        const now = [m.leftCantilever ?? 0, ...m.spans, m.rightCantilever ?? 0];
+        const drawn = layout && [layout.left, ...layout.spans, layout.right];
+        if (drawn && (drawn.length !== now.length || drawn.some((v, i) => Math.abs(v - now[i]) > tol))) {
+          const one = drawn.length === 3 && !layout.left && !layout.right && now.length === 3 && !now[0] && !now[2];
+          out.push({
+            id: m.id,
+            mark: m.mark,
+            field: one ? "span" : "spans",
+            drawn: r3(L),
+            design: r3(total(m)),
+            layout,
+            // shortcut: 3 continuous spans at most, as the beam design; divide a longer line at a support
+            settable: layout.spans.length <= 3,
+          });
+          break;
+        }
+        if (drawn) break;
         // a beam drawn longer than its span on purpose carries s0; only a shorter line is wrong then
         if (pl.s0 === undefined || L < total(m) - tol)
           add("span", L, total(m), m.spans.length === 1 && !m.leftCantilever && !m.rightCantilever);
         break;
+      }
       case "joist":
       case "ijoist":
       case "ceilingJoist":
@@ -794,6 +868,22 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
 /** set a member's design length from its drawn location (one settable LengthCheck) */
 export function setLengthFromModel(p: Project, c: LengthCheck): Project {
   if (!c.settable) return p;
+  if (c.layout) {
+    const { spans, left, right } = c.layout;
+    return mapMember(p, c.id, (m) => {
+      if (m.kind !== "beam" && m.kind !== "steelBeam") return m;
+      const b = m.bearing as unknown[];
+      const bearing =
+        b.length === spans.length + 1 ? b : [b[0], ...spans.slice(1).map(() => b[1] ?? b[0]), b[b.length - 1]];
+      return {
+        ...m,
+        spans,
+        leftCantilever: left || undefined,
+        rightCantilever: right || undefined,
+        bearing,
+      } as MemberSpec;
+    });
+  }
   if (c.field === "height")
     return mapMember(p, c.id, (m) => {
       const pl = m.plan!;

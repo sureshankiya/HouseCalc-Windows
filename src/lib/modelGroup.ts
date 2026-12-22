@@ -51,7 +51,7 @@ const LOADS = ["dead", "live", "area", "walls", "extra", "snow", "roofLive", "wi
 const pickKeys = (m: MemberSpec, keys: readonly string[]) =>
   Object.fromEntries(keys.filter((k) => k in m).map((k) => [k, structuredClone((m as Record<string, unknown>)[k])]));
 /** beam material and footing depth mean different things: a section goes to members of one kind only */
-const sectionOf = (m: MemberSpec) =>
+export const sectionOf = (m: MemberSpec) =>
   m.kind === "footing" ? pickKeys(m, ["type", "B", "L", "h", "rebar", "longitudinal"]) : pickKeys(m, SECTION);
 
 /** placed locations chosen by a rule, relative to the member already selected */

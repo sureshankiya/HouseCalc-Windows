@@ -61,6 +61,7 @@ import { DetailsPanel } from "@/components/editors/DetailsPanel";
 import { WizardPanel } from "@/components/editors/WizardPanel";
 import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
 import { PlanSheets } from "@/components/drawings/PlanSheets";
+import { followSizes } from "@/lib/modelFollow";
 import { ModelView } from "@/components/model/ModelView";
 import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
@@ -243,7 +244,7 @@ function Index() {
 
   const set = (fn: (p: Project) => Project) => {
     const h = hist.current;
-    const next = fn(h.cur);
+    const next = followSizes(h.cur, fn(h.cur));
     if (next === h.cur) return;
     const now = Date.now();
     if (now - h.t > 600) h.past = [...h.past.slice(-99), h.cur];
