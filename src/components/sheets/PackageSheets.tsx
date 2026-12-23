@@ -1,9 +1,9 @@
 /** Package-level sheets: cover, contents & summary, criteria, loads, schedules, notes, assumption log. */
 
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
+import { Fragment, useContext } from "react";
 import type React from "react";
 import { CD_TABLE_NOTE, asdCombinations, loadDurationFactor } from "@/engine/core/combos";
-import { softwareText } from "@/engine/version";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import { provenanceLabel } from "@/engine/core/provenance";
 import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/dead";
@@ -22,6 +22,7 @@ import {
   DataTable,
   Flag,
   NotesList,
+  PagedContext,
   SectionHead,
   Sheet,
   SheetTitle,
@@ -121,20 +122,15 @@ export function spansText(r: AnyResult): string {
   return `${lc ? `${fmtFtIn(lc)} OH + ` : ""}${base}${rc ? ` + ${fmtFtIn(rc)} OH` : ""}`;
 }
 
-export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: ProjectDesign; entries: SheetEntry[] }) {
+export function CoverSheet({ m, entries }: { m: SheetMeta; entries: SheetEntry[] }) {
   const p = m.project;
   const c = m.cycle;
   const ft = footers(m);
   const final = useFinal();
-  const counts = new Map<string, number>();
-  for (const o of design.outcomes.values()) {
-    const t = o.result?.title ?? o.spec.kind;
-    counts.set(t, (counts.get(t) ?? 0) + 1);
-  }
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first id="sheet-cover">
       <tr>
-        <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-1 pt-[0.7in] pb-1 text-center text-[22pt] font-bold uppercase">
           Structural calculations
           {entries.some((e) => e.kind === "member-summary") ? (
             <div className="text-[10pt] font-normal normal-case tracking-normal">
@@ -144,13 +140,15 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
         </td>
       </tr>
       <tr>
-        <td colSpan={2} className="px-3 pb-4 text-center text-[12pt] font-bold">
+        <td colSpan={2} className="px-1 pb-[0.5in] text-center text-[14pt] font-bold">
+          <div className="mx-auto mb-3 mt-1 w-[4.6in] border-t-2 border-black" />
           {p.info.name}
-          {p.info.address ? <div className="text-[10.5pt] font-normal">{p.info.address}</div> : null}
+          {p.info.address ? <div className="mt-1 text-[11pt] font-normal">{p.info.address}</div> : null}
+          {p.info.firm ? <div className="mt-4 text-[11pt]">{p.info.firm}</div> : null}
         </td>
       </tr>
       <DataTable
-        head={["Item", "Information"]}
+        head={[]}
         rows={[
           ...(final && p.info.report?.hideClient !== false ? [] : [["Client", p.info.client || "—"]]),
           ["Jurisdiction", p.info.jurisdiction || "—"],
@@ -161,15 +159,32 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
           p.criteria.liveBasis === "IRC"
             ? ["Building / residential code", `${c.building}; ${c.residential}`]
             : ["Building code", c.building],
-          ["Referenced standards", referencedStandards(p, c)],
-          ["Software", softwareText(c.id, final)],
-          ["Scope of this package", [...counts.entries()].map(([k, n]) => `${k} × ${n}`).join("; ") || "—"],
-          ["Sheets in this package", String(entries.length)],
-        ]}
+          [
+            "Referenced standards",
+            // a standard's number and year stay on one line
+            referencedStandards(p, c)
+              .split("; ")
+              .map((s, i, a) => (
+                <Fragment key={s}>
+                  <span className="whitespace-nowrap">
+                    {s}
+                    {i < a.length - 1 ? ";" : ""}
+                  </span>{" "}
+                </Fragment>
+              )),
+          ],
+        ]
+          .filter(([, v]) => !final || v !== "—")
+          .map(([k, v]) => [
+            <b key="k" className="whitespace-nowrap">
+              {k}
+            </b>,
+            v,
+          ])}
       />
       <SectionHead title="Engineer of Record" />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 pb-3">
+        <td colSpan={2} className="px-1 pb-3">
           <div className="grid grid-cols-[1fr_1.8in] gap-4">
             <div className="text-[9.5pt] leading-snug">
               {final ? (
@@ -203,6 +218,28 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
   );
 }
 
+/** the sheets of the package in two columns, with the first page of each where the pages are known (PDF) */
+function Contents({ entries }: { entries: SheetEntry[] }) {
+  const paged = useContext(PagedContext);
+  const cells = (e?: SheetEntry): React.ReactNode[] => [
+    e?.label ?? "",
+    e?.section ?? "",
+    ...(paged ? [e ? <span key="p" data-page-of={e.key} /> : ""] : []),
+  ];
+  const n = Math.ceil(entries.length / 2);
+  const head = ["Sheet", "Contents", ...(paged ? ["Page"] : [])];
+  const align = (["right", "left", "right"] as const).slice(0, head.length);
+  return (
+    <DataTable
+      caption="Table of contents"
+      head={[...head, ...head]}
+      align={[...align, ...align]}
+      small
+      rows={entries.slice(0, n).map((e, i) => [...cells(e), ...cells(entries[n + i])])}
+    />
+  );
+}
+
 export function SummarySheet({
   m,
   design,
@@ -217,17 +254,14 @@ export function SummarySheet({
   const ft = footers(m);
   const final = useFinal();
   const rows: React.ReactNode[][] = [];
-  let i = 0;
   const listed = entries.flatMap((e) =>
     (e.memberIds ?? (e.memberId ? [e.memberId] : [])).map((id) => ({ id, label: e.label })),
   );
   const model = buildModel3D(m.project, design);
   for (const e of listed) {
     const o = design.outcomes.get(e.id);
-    i += 1;
     if (!o?.result) {
       rows.push([
-        String(i),
         o?.spec.mark ?? "?",
         <Flag key="e">ERROR</Flag>,
         o?.error ?? "",
@@ -240,7 +274,6 @@ export function SummarySheet({
     }
     const r = o.result;
     rows.push([
-      String(i),
       r.mark,
       r.title,
       r.callout,
@@ -253,34 +286,37 @@ export function SummarySheet({
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-summary">
       <SheetTitle title="Contents and summary of member checks" subtitle={<>{m.cycle.label}</>} />
-      <DataTable
-        caption="Table of contents"
-        head={["Sheet", "Contents"]}
-        align={["right", "left"]}
-        small
-        rows={entries.map((e) => [e.label, e.group && e.memberId ? `${e.group}: ${e.title}` : e.title])}
-      />
+      <Contents entries={entries} />
       {model?.members.length ? (
-        <Figure n={1} title="Structural model coloured by governing D/C (isometric)" note={<RatioLegend />}>
+        <Figure n={1} title="Structural model colored by governing D/C (isometric)" note={<RatioLegend />}>
           <PhysicalFigure model={model} dc />
         </Figure>
       ) : null}
       <DataTable
         caption="Framing schedule — summary of member checks"
-        head={["#", "Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}
-        align={["right", "left", "left", "left", "left", "right", "right", "left"]}
+        head={["Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}
+        align={["left", "left", "left", "left", "right", "right", "left"]}
         small
         rows={rows}
       />
       <SectionHead title="Package checks" />
       {/* final issue prints the passing checks only; open items are in the app's Validation panel */}
-      {(final ? checks.filter((c) => c.ok) : checks).map((c, k) => (
-        <TR
-          key={k}
-          desc={c.ok ? <Status pass>OK</Status> : <Flag>ATTENTION</Flag>}
-          expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>}
-        />
-      ))}
+      <TextRow>
+        <Status pass>OK</Status> —{" "}
+        {checks
+          .filter((c) => c.ok)
+          .map((c) => c.text)
+          .join("; ")}
+      </TextRow>
+      {final
+        ? null
+        : checks
+            .filter((c) => !c.ok)
+            .map((c, k) => (
+              <TextRow key={k}>
+                <Flag>ATTENTION — {c.text}</Flag>
+              </TextRow>
+            ))}
     </Sheet>
   );
 }
@@ -431,6 +467,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           )
         }
         tables={["ibc-1607.1", "ibc-1604.3", "asce7-C3.1"]}
+        full
       />
       <SectionHead title="General" />
       <TR desc="Risk Category (IBC Table 1604.5)" expr={<B>{cr.riskCategory}</B>} />
@@ -685,11 +722,11 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
                     "Entered"
                   ),
                 ]),
-                [<b key="s">Itemised sum</b>, <b key="v">{f2(sum)}</b>, ""],
+                [<b key="s">Itemized sum</b>, <b key="v">{f2(sum)}</b>, ""],
                 [
                   <b key="d">Design value</b>,
                   <b key="w">{design}</b>,
-                  a.designValue !== undefined ? "Rounded up for design" : "Itemised sum",
+                  a.designValue !== undefined ? "Rounded up for design" : "Itemized sum",
                 ],
               ]}
             />
@@ -1562,7 +1599,13 @@ export function GeneralNotesSheet({ m, design }: { m: SheetMeta; design: Project
         <DataTable
           head={["Mark", "Note"]}
           small
-          rows={specific.map((x) => [x.mark, x.note.includes("VERIFY") ? <Flag key="f">{x.note}</Flag> : rich(x.note)])}
+          rows={[...new Set(specific.map((x) => x.note))].map((note) => [
+            specific
+              .filter((x) => x.note === note)
+              .map((x) => x.mark)
+              .join(", "),
+            note.includes("VERIFY") ? <Flag key="f">{note}</Flag> : rich(note),
+          ])}
         />
       ) : (
         <TextRow italic>No specific notes.</TextRow>

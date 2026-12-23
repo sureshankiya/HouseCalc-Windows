@@ -52,7 +52,7 @@ import {
   TransferSheet,
   UpliftSheet,
 } from "../sheets/Phase3Sheets";
-import { Flag, IssueContext, NotesContext, RefsContext, Sheet, SheetTitle, TextRow } from "./primitives";
+import { Flag, IssueContext, NotesContext, PagedContext, RefsContext, Sheet, SheetTitle, TextRow } from "./primitives";
 import { packageChecks, refResolver, type SheetEntry } from "./package";
 import { footers, titleFields } from "../sheets/common";
 
@@ -161,7 +161,7 @@ function SheetSwitch({
 }) {
   switch (entry.kind) {
     case "cover":
-      return <CoverSheet m={meta} design={design} entries={entries} />;
+      return <CoverSheet m={meta} entries={entries} />;
     case "summary":
       return <SummarySheet m={meta} design={design} entries={entries} checks={packageChecks(project, design)} />;
     case "criteria":
@@ -301,16 +301,18 @@ export function ReportPackage({
 }) {
   return (
     <RefsContext.Provider value={refResolver(project, entries, pages)}>
-      {entries.map((e) => (
-        <SheetBody
-          key={e.key}
-          project={project}
-          design={design}
-          entries={entries}
-          entry={e}
-          meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
-        />
-      ))}
+      <PagedContext.Provider value={pages !== undefined}>
+        {entries.map((e) => (
+          <SheetBody
+            key={e.key}
+            project={project}
+            design={design}
+            entries={entries}
+            entry={e}
+            meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
+          />
+        ))}
+      </PagedContext.Provider>
     </RefsContext.Provider>
   );
 }

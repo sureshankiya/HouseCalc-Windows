@@ -125,7 +125,7 @@ export function LoadPathPanel({
               ? "Supports with nothing below them, and members whose design span differs from the plan."
               : tab === "takedown"
                 ? "Unfactored load arriving through links, by load type (posts, columns, pads: lb; strip footings: plf)."
-                : "Every joint of the load path: demand per connection (unfactored, governing ASD down and net uplift) and the hardware — designed (CN-#), suggested from the hardware list (catalogue allowables entered), or to select. Capacities are never assumed."}
+                : "Every joint of the load path: demand per connection (unfactored, governing ASD down and net uplift) and the hardware — designed (CN-#), suggested from the hardware list (catalog allowables entered), or to select. Capacities are never assumed."}
         </span>
       </div>
       <div className="max-h-80 overflow-auto">

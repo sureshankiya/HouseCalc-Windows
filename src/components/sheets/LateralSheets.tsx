@@ -481,7 +481,7 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
           ) : null}
           {L.rigid?.length ? (
             <>
-              <SectionHead title="Rigid diaphragm — centre of rigidity and torsion (§12.8.4)" />
+              <SectionHead title="Rigid diaphragm — center of rigidity and torsion (§12.8.4)" />
               <TR
                 desc="Line stiffness"
                 expr={
@@ -662,15 +662,16 @@ export function LoadPathSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
             expr={
               <>
                 Loads from{" "}
-                {o.spec.links.map((l) => p.members.find((x) => x.id === l.sourceId)?.mark ?? "?").join(", ") ||
-                  "loads on this sheet"}{" "}
+                {[...new Set(o.spec.links.map((l) => p.members.find((x) => x.id === l.sourceId)?.mark ?? "?"))].join(
+                  ", ",
+                ) || "loads on this sheet"}{" "}
                 to soil
               </>
             }
           />
         ))
       ) : (
-        <TextRow italic>No footings modelled.</TextRow>
+        <TextRow italic>No footings modeled.</TextRow>
       )}
     </Sheet>
   );

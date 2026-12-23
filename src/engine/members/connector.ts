@@ -88,7 +88,7 @@ export function designConnector(ctx: DesignContext, c: ConnectorInput): Connecto
   const up = worst("uplift");
   if (down)
     checks.push({
-      name: `Downward load — ${item.model} (catalogue ${down.CD === 1.6 ? "160" : down.CD >= 1.25 ? "125" : down.CD >= 1.15 ? "115" : "100"} column)`,
+      name: `Downward load — ${item.model} (catalog ${down.CD === 1.6 ? "160" : down.CD >= 1.25 ? "125" : down.CD >= 1.15 ? "115" : "100"} column)`,
       demand: down.R,
       capacity: down.capacity,
       ratio: down.ratio,
@@ -99,7 +99,7 @@ export function designConnector(ctx: DesignContext, c: ConnectorInput): Connecto
     });
   if (up)
     checks.push({
-      name: `Uplift — ${item.model} (catalogue 160 column)`,
+      name: `Uplift — ${item.model} (catalog 160 column)`,
       demand: up.R,
       capacity: up.capacity,
       ratio: up.ratio,

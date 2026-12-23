@@ -124,7 +124,7 @@ export function reviewItemsFrom(
         value: x.value.trim(),
         target: ok ? { memberId: m!.id, field: x.field } : undefined,
         confirmed: false,
-        note: `AI-extracted (${x.confidence} confidence${x.evidence ? `; "${x.evidence.slice(0, 120)}"` : ""})${m && !ok && x.field ? `; field "${x.field}" not recognised` : ""}`,
+        note: `AI-extracted (${x.confidence} confidence${x.evidence ? `; "${x.evidence.slice(0, 120)}"` : ""})${m && !ok && x.field ? `; field "${x.field}" not recognized` : ""}`,
       };
     });
 }

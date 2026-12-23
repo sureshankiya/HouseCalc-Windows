@@ -3644,7 +3644,7 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
       <Section title="Foundation">
         <Grid cols={4}>
           {["x−", "x+", "y−", "y+"].map((lab, k) => (
-            <Field key={k} label={`Edge ${lab} from centre (in)`}>
+            <Field key={k} label={`Edge ${lab} from center (in)`}>
               <NumberInput
                 value={m.foundation.edges[k]}
                 min={2}
@@ -4656,7 +4656,7 @@ function MasonryWallEditor({ p, m, upd }: { p: Project; m: MasonryWallSpec; upd:
             <Select
               value={m.vertical.layout}
               options={[
-                { value: "center", label: "Centred" },
+                { value: "center", label: "Centered" },
                 { value: "offset", label: "Offset (depth d)" },
                 { value: "each-face", label: "Each face" },
               ]}
@@ -5918,13 +5918,13 @@ function GuardPostEditor({ p, m, upd }: { p: Project; m: GuardPostSpec; upd: Upd
             />
           </Field>
         </Grid>
-        <Field label="Source (catalogue / ESR)">
+        <Field label="Source (catalog / ESR)">
           <TextInput value={m.device.source} onChange={(v) => upd({ device: { ...m.device, source: v } })} />
         </Field>
         <Check
           checked={m.device.verified}
           onChange={(v) => upd({ device: { ...m.device, verified: v } })}
-          label="Value checked against the current catalogue"
+          label="Value checked against the current catalog"
         />
       </Section>
     </>
@@ -7193,7 +7193,7 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
           ) : null}
           {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
           {m.kind === "beam" || m.kind === "steelBeam"
-            ? n("s0", "Design span starts at (ft along; blank = centred)")
+            ? n("s0", "Design span starts at (ft along; blank = centered)")
             : null}
           {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
             <Field label="Roof form">

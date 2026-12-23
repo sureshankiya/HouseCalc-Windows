@@ -368,7 +368,7 @@ export function ModelView({
           move: step("Click the base point.", "Click the new position of the base point."),
           copy: step("Click the base point.", "Click the first copy position of the base point."),
           rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
-          opening: "Click a bearing wall where the centre of the opening is to be.",
+          opening: "Click a bearing wall where the center of the opening is to be.",
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
           mirror: step("Click the first point of the mirror line.", "Click the second point of the mirror line."),
         }[ed.tool];
@@ -2310,11 +2310,11 @@ export function ModelView({
               className={sel}
               value={colorBy}
               onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
-              aria-label="Colour by"
+              aria-label="Color by"
             >
-              <option value="material">Colour: material</option>
-              <option value="type">Colour: member type</option>
-              <option value="check">Colour: check result</option>
+              <option value="material">Color: material</option>
+              <option value="type">Color: member type</option>
+              <option value="check">Color: check result</option>
             </select>
           ) : null}
           {model.memberLevels.length > 1 ? (

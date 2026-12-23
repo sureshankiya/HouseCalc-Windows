@@ -627,14 +627,14 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
     <Frame
       m={m}
       r={r}
-      title="Connector design — catalogue allowable loads"
+      title="Connector design — catalog allowable loads"
       subtitle={
         <>
           Checked for every ASD combination with its load-duration column — member {index} of {total}: {r.mark}
         </>
       }
     >
-      <DesignBasis m={m} material={<>Manufacturer catalogue / ICC-ES evaluation report</>} tables={["hardware"]} />
+      <DesignBasis m={m} material={<>Manufacturer catalog / ICC-ES evaluation report</>} tables={["hardware"]} />
       <SectionHead title="Connector" />
       <TR desc="Mark / location" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
       <TR
@@ -659,7 +659,7 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
             {h.uplift !== undefined ? `; uplift ${h.uplift} lb (160)` : ""}
             {h.F1 !== undefined ? `; F1 ${h.F1} lb` : ""}
             {h.tension !== undefined ? `; tension ${h.tension} lb (160)` : ""}
-            {h.checked ? "" : <Flag> — VERIFY against the current catalogue</Flag>}
+            {h.checked ? "" : <Flag> — VERIFY against the current catalog</Flag>}
           </>
         }
       />
@@ -677,7 +677,7 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
       <SpecificNotes flags={r.flags} />
       <LimitationNotes
         notes={[
-          "Catalogue values apply only with all specified fasteners installed and the framing sizes listed by the manufacturer.",
+          "Catalog values apply only with all specified fasteners installed and the framing sizes listed by the manufacturer.",
         ]}
       />
     </Frame>
@@ -707,7 +707,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
     >
       <DesignBasis
         m={m}
-        material={<>Manufacturer catalogue / ICC-ES evaluation report; APA (portal frames)</>}
+        material={<>Manufacturer catalog / ICC-ES evaluation report; APA (portal frames)</>}
         tables={["hardware"]}
       />
       <SectionHead title="Panel" />
@@ -721,7 +721,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
             V<sub>s</sub> = {f0(pn.Vs)} lb; V<sub>w</sub> = {f0(pn.Vw)} lb
             {pn.drift ? `; drift ${f3(pn.drift)} in. at V_s` : ""}
             {pn.anchorT ? `; anchor tension ${f0(pn.anchorT)} lb` : ""}
-            {h.checked ? "" : <Flag> — VERIFY against the current catalogue / report</Flag>}
+            {h.checked ? "" : <Flag> — VERIFY against the current catalog / report</Flag>}
           </>
         }
       />
@@ -801,7 +801,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
       title={`Foundation analysis & design (${m.cycle.aci318})`}
       subtitle={
         <>
-          {strip ? "Continuous footing, analysed per foot of wall" : "Pad footing"} — member {index} of {total}:{" "}
+          {strip ? "Continuous footing, analyzed per foot of wall" : "Pad footing"} — member {index} of {total}:{" "}
           {r.mark}
         </>
       }
@@ -911,7 +911,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           />
           <TR
             desc="Calculation below"
-            expr={<>Governing location (largest D/C); the other locations are summarised above</>}
+            expr={<>Governing location (largest D/C); the other locations are summarized above</>}
           />
         </>
       ) : null}

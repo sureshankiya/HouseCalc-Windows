@@ -2,7 +2,7 @@
 
 import type React from "react";
 import { getCycle, type CodeCycle } from "@/engine/core/codes";
-import { PRERELEASE, VERSION_LOCKED, softwareText } from "@/engine/version";
+import { DATA_VERSION, ENGINE_VERSION, PRERELEASE, VERSION_LOCKED, softwareText } from "@/engine/version";
 import { fmt } from "@/engine/core/fmt";
 import { TABLES } from "@/engine/data/library";
 import type { Project } from "@/engine/project";
@@ -43,6 +43,8 @@ export function titleFields(m: SheetMeta): TitleFields {
     date: i.date,
     checkedBy: i.checkedBy,
     approvedBy: i.approvedBy,
+    firm: i.firm,
+    logo: i.logo,
     hideJobRef: i.report?.hideJobRef !== false,
   };
 }
@@ -122,63 +124,78 @@ export function footers(m: SheetMeta) {
 export const DESIGN_AID =
   "HouseCalc is a design aid. These calculations are valid only when reviewed, completed where noted and stamped by the Engineer of Record.";
 
-/** Design basis block with the code-cycle stamp, printed on every sheet. */
+/**
+ * Design basis of a sheet: the standards and tables this calculation uses and the calculation version. The
+ * criteria sheet (full) spells the code cycle out once for the package.
+ */
 export function DesignBasis({
   m,
   material,
   tables,
   combos,
+  full,
 }: {
   m: SheetMeta;
   material?: React.ReactNode;
   tables?: string[];
   combos?: React.ReactNode;
+  full?: boolean;
 }) {
   const c = m.cycle;
   const final = useFinal();
+  const loads = combos ?? <>{c.asce7} Ch. 2 (ASD §2.4), Ch. 4, Ch. 7</>;
+  const listed = (tables ?? []).flatMap((id) => (TABLES[id] ? [TABLES[id]] : []));
   return (
     <>
       <SectionHead title="Design basis" />
-      <TR desc="Code cycle" expr={<B>{c.label}</B>} />
-      <TR
-        desc="Governing codes"
-        expr={
-          <>
-            <span className="block">{c.building} (engineered design)</span>
-            <span className="block">{c.residential}</span>
-          </>
-        }
-      />
-      <TR desc="Loads and combinations" expr={combos ?? <>{c.asce7} Ch. 2 (ASD §2.4), Ch. 4, Ch. 7</>} />
-      {material ? <TR desc="Material standard" expr={material} /> : null}
-      {tables?.length ? (
+      {full ? (
+        <>
+          <TR desc="Code cycle" expr={<B>{c.label}</B>} />
+          <TR
+            desc="Governing codes"
+            expr={
+              <>
+                <span className="block">{c.building} (engineered design)</span>
+                <span className="block">{c.residential}</span>
+              </>
+            }
+          />
+          <TR desc="Loads and combinations" expr={loads} />
+        </>
+      ) : (
         <TR
-          desc="Reference design values"
+          desc="Code and loads"
           expr={
             <>
-              {tables.map((id) => {
-                const t = TABLES[id];
-                if (!t) return null;
-                return (
-                  <span key={id} className="block">
-                    {t.source.replace("{BC}", c.building)}
-                    {t.edition === "{BC}" ? "" : ` (${t.edition})`}{" "}
-                    {t.status === "verified" ? (
-                      "— checked"
-                    ) : (
-                      <Flag>{t.status === "corroborated" ? "— corroborated; VERIFY" : "— VERIFY"}</Flag>
-                    )}
-                  </span>
-                );
-              })}
+              {c.building}; {loads}
             </>
           }
         />
+      )}
+      {material ? <TR desc="Material standard" expr={material} /> : null}
+      {listed.length ? (
+        <TR
+          desc="Reference design values"
+          expr={listed.map((t, i) => (
+            <span key={i}>
+              {i ? "; " : ""}
+              {t.source.replace("{BC}", c.building)}
+              {t.edition === "{BC}" ? "" : ` (${t.edition})`}
+              {t.status === "verified" ? (
+                " — checked"
+              ) : (
+                <Flag>{t.status === "corroborated" ? " — corroborated; VERIFY" : " — VERIFY"}</Flag>
+              )}
+            </span>
+          ))}
+        />
       ) : null}
       <TR
-        desc="Engine / data library"
+        desc={full ? "Engine / data library" : "Calculation version"}
         expr={
-          VERSION_LOCKED && !PRERELEASE ? (
+          !full && final ? (
+            `HouseCalc ${ENGINE_VERSION}, data library ${DATA_VERSION}`
+          ) : VERSION_LOCKED && !PRERELEASE ? (
             softwareText(c.id)
           ) : final ? (
             softwareText(c.id, true)

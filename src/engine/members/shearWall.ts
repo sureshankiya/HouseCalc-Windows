@@ -607,7 +607,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const checks: Check[] = [];
   if (ftao?.strap)
     checks.push({
-      name: `FTAO strap ${ftao.strap.item.model} at opening corners (catalogue allowable)`,
+      name: `FTAO strap ${ftao.strap.item.model} at opening corners (catalog allowable)`,
       demand: ftao.strap.F,
       capacity: ftao.strap.item.tension!,
       ratio: ftao.strap.ratio,
@@ -767,7 +767,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       throw new Error(`${item.model}: allowable tension not entered in the hardware list`);
     holdown = { item, T: Tmax, ratio: Tmax / item.tension };
     checks.push({
-      name: `Hold-down ${item.model} (catalogue allowable, C_D = 1.6)`,
+      name: `Hold-down ${item.model} (catalog allowable, C_D = 1.6)`,
       demand: Tmax,
       capacity: item.tension,
       ratio: Tmax / item.tension,

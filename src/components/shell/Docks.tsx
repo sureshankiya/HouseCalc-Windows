@@ -187,7 +187,7 @@ export function StatusBar({ design, cycle, busy }: { design: ProjectDesign; cycl
   return (
     <footer className="no-print flex h-6 shrink-0 items-center overflow-hidden whitespace-nowrap bg-[#16243a] text-[11px] text-slate-200">
       <span className={cell} aria-live="polite">
-        {busy ? "Analysing…" : "Ready"}
+        {busy ? "Analyzing…" : "Ready"}
       </span>
       <span className={cell}>
         {all.length} members — {n.PASS} pass, {n.FAIL} fail, {n.ERR} error

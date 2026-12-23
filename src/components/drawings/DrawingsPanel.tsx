@@ -53,7 +53,7 @@ function ReadSummary({ r, onOpen }: { r: ReadResult; onOpen: () => void }) {
         </div>
       ) : r.found.length === 0 ? (
         <div>
-          Text was found but no schedules, member marks or criteria were recognised in it. Open the sheet to see what
+          Text was found but no schedules, member marks or criteria were recognized in it. Open the sheet to see what
           was read, then add the values by hand.
         </div>
       ) : null}

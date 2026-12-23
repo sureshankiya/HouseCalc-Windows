@@ -35,6 +35,9 @@ const TYPE_NAME: Record<LoadType, string> = {
 };
 
 export function LoadLines({ lines, title = "Applied loading" }: { lines: LoadLine[]; title?: string }) {
+  // the load types of one source follow each other: its name prints once, and they stay on one page
+  const sameAsNext = (i: number) =>
+    !!lines[i + 1] && lines[i]?.label === lines[i + 1].label && lines[i].verify === lines[i + 1].verify;
   return (
     <>
       <SectionHead title={title} />
@@ -42,11 +45,14 @@ export function LoadLines({ lines, title = "Applied loading" }: { lines: LoadLin
       {lines.map((l, i) => (
         <TR
           key={i}
+          keepNext={sameAsNext(i)}
           desc={
-            <>
-              {rich(l.label)}
-              {l.verify ? <Flag> (override — VERIFY)</Flag> : null}
-            </>
+            sameAsNext(i - 1) ? null : (
+              <>
+                {rich(l.label)}
+                {l.verify ? <Flag> (override — VERIFY)</Flag> : null}
+              </>
+            )
           }
           expr={
             <>
@@ -180,7 +186,7 @@ export function MemberResult({ r, extra }: { r: MemberResultBase; extra?: React.
       <ResultBlock pass={r.pass} lines={lines} />
       {note ? (
         <tr className="avoid-break">
-          <td colSpan={2} className="px-3 pb-2">
+          <td colSpan={2} className="px-1 pb-2">
             <div
               className="whitespace-pre-line px-2 py-1 text-[9.5pt] leading-snug"
               style={{ border: `1px solid ${notes.color}`, color: notes.color }}

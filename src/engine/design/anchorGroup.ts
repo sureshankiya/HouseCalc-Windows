@@ -376,7 +376,7 @@ export function designAnchorGroup(i: AnchorGroupInput, dem: AnchorDemand): Ancho
       ? `l_dh = f_y ψ_e ψ_r ψ_o ψ_c / (55 λ √f'c) d_b^1.5 ≥ 8d_b, 6 in = ${(rf.fy / 1000).toFixed(0)} × ${hk.psi.e.toFixed(2)} × ${hk.psi.r.toFixed(2)} × ${hk.psi.o.toFixed(2)} × ${hk.psi.c.toFixed(2)} / (55 × ${lam} × √${i.fc}) × ${b.d}^1.5 = ${f2(dev.ld)} in (25.4.3.1)`
       : `l_d = f_y ψ_t ψ_e ψ_g / (${b.d <= 0.75 ? 25 : 20} λ √f'c) d_b ≥ 12 in = ${f2(dev.ld)} in (Table 25.4.2.3)`;
     const lines = [
-      `(${t.n}) ${t.bar} verticals, f_y = ${(rf.fy / 1000).toFixed(0)} ksi, ${f2(t.clrSide)} in clear to ${t.tie} ties; bar centre ${f2(off)} in from the face`,
+      `(${t.n}) ${t.bar} verticals, f_y = ${(rf.fy / 1000).toFixed(0)} ksi, ${f2(t.clrSide)} in clear to ${t.tie} ties; bar center ${f2(off)} in from the face`,
       `Nearest tension anchor to the governing bar d = ${f2(worst.d)} in ${worst.counted ? "≤" : ">"} 0.5 h_ef = ${f2(0.5 * hef)} in (R17.5.2.1); ${counted.length} of ${spots.length} bars within 0.5 h_ef`,
       `Breakout surface at the bar: z = h_ef − (d − r_head)/1.5 = ${f2(hef)} − (${f2(worst.d)} − ${f2(rHead)})/1.5 = ${f2(worst.z)} in; available = z − c_top = ${f2(worst.avail)} in`,
       `${devLine} ${dev.ld <= worst.avail + 1e-9 ? "≤" : ">"} ${f2(worst.avail)} in — ${ok.length} bars developed`,

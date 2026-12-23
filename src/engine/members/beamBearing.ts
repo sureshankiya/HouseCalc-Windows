@@ -434,7 +434,7 @@ export function designBeamBearing(ctx: DesignContext, i: BeamBearingInput): Beam
   const assumptions: AssumptionEntry[] = [
     fromDefault(
       "Bearing",
-      "Plate centred on the wall thickness; uniform bearing pressure under the plate",
+      "Plate centered on the wall thickness; uniform bearing pressure under the plate",
       "AISC Manual Part 14",
     ),
     fromDefault("Plate", `${pg.label}, PL ${tp} × ${B} × ${N} in`, "engineer"),
@@ -499,7 +499,7 @@ export function designBeamBearing(ctx: DesignContext, i: BeamBearingInput): Beam
       ["Governing check", `${governing.name} — D/C ${fmt(governing.ratio, 3)}`],
     ],
     limits: [
-      "Plate centred on the wall; beam end bears the full plate length N.",
+      "Plate centered on the wall; beam end bears the full plate length N.",
       cmu
         ? "CMU fully grouted for the bearing area; bond beam under the plate."
         : "Concrete wall top level; grout or set plate on full bearing.",

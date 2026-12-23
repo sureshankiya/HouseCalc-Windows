@@ -133,10 +133,10 @@ export function hardwareFromDrawings(found: DrawingHardware[]): HardwareItem[] {
       kind: f.kind,
       manufacturer: "Simpson Strong-Tie",
       description: `${f.model} ${f.what}`,
-      fasteners: "per catalogue",
+      fasteners: "per catalog",
       report: "",
       checked: false,
-      source: `Called out on the drawings (${sheetList(f.sheets)}) — enter the allowable loads, fasteners and ICC-ES report from the manufacturer's catalogue`,
+      source: `Called out on the drawings (${sheetList(f.sheets)}) — enter the allowable loads, fasteners and ICC-ES report from the manufacturer's catalog`,
     };
   });
 }

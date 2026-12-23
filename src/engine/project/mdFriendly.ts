@@ -110,7 +110,7 @@ export function inUnit(raw: string, want: Unit): { v: number; from?: string } | 
   if (!q) return undefined;
   if (!q.u) return { v: q.v };
   const u = UNIT[q.u];
-  if (!u) return { error: `unit "${q.u}" not recognised (expected ${want})` };
+  if (!u) return { error: `unit "${q.u}" not recognized (expected ${want})` };
   if (u.to === want || u.to === "none" || want === "none") return { v: q.v * u.f, from: q.u };
   if (u.to === "in" && want === "ft") return { v: q.v / 12, from: q.u };
   if (u.to === "ft" && want === "in") return { v: q.v * 12, from: q.u };
@@ -692,7 +692,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "grade (Sel Str, No.1 & Btr, No.1, No.2, No.3, Stud)",
     to: (raw) => {
       const g = gradeOf(raw) ?? (/^stud$/i.test(raw.trim()) ? "Stud" : undefined);
-      return g ? one("grade", g) : { ok: false, error: `grade "${raw}" not recognised` };
+      return g ? one("grade", g) : { ok: false, error: `grade "${raw}" not recognized` };
     },
   },
   {
@@ -701,7 +701,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material ((3) 1-3/4 x 11-7/8 LVL; 4x12 DF-L No.1; 5-1/8 x 12 24F-V4 glulam; (2) 2x12)",
     to: (raw) => {
       const m = woodMaterial(raw);
-      return m ? one("material", m) : { ok: false, error: `"${raw}" — wood size not recognised` };
+      return m ? one("material", m) : { ok: false, error: `"${raw}" — wood size not recognized` };
     },
   },
   {
@@ -710,7 +710,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material.species (sawn)",
     to: (raw) => {
       const s = speciesOf(raw);
-      return s ? one("material.species", s) : { ok: false, error: `species "${raw}" not recognised` };
+      return s ? one("material.species", s) : { ok: false, error: `species "${raw}" not recognized` };
     },
   },
   {
@@ -719,7 +719,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material.grade (sawn)",
     to: (raw) => {
       const g = gradeOf(raw);
-      return g ? one("material.grade", g) : { ok: false, error: `grade "${raw}" not recognised` };
+      return g ? one("material.grade", g) : { ok: false, error: `grade "${raw}" not recognized` };
     },
   },
   {
@@ -742,7 +742,7 @@ export const MEMBER_FIELDS: MemberField[] = [
         );
       return m
         ? one("shape", m[1].toUpperCase().replace(/^HSS/, "HSS").replace(/X/g, "x"))
-        : { ok: false, error: `steel shape "${raw}" not recognised` };
+        : { ok: false, error: `steel shape "${raw}" not recognized` };
     },
   },
   {

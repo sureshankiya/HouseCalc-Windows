@@ -756,7 +756,7 @@ function Index() {
               </RibbonGroup>
               <RibbonGroup name="Design">{panelCommand("sizing", Ruler, "Size failing")}</RibbonGroup>
               <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
-                Members are re-analysed on every change. Moment, shear, deflection and utilisation contours, and the 3D
+                Members are re-analyzed on every change. Moment, shear, deflection and utilization contours, and the 3D
                 frame solver, are in the Results mode of the 3D view.
               </div>
             </>

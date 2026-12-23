@@ -217,6 +217,49 @@ export function OfficePanel({ p, set }: { p: Project; set: SetProject }) {
   );
 }
 
+/** the firm's logo: any image file, stored in the project as a PNG of printing size */
+function LogoField({ logo, onChange }: { logo?: string; onChange: (v?: string) => void }) {
+  const [error, setError] = useState("");
+  const pick = async (f?: File) => {
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const k = Math.min(1, 600 / img.naturalWidth, 300 / img.naturalHeight);
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+      setError("");
+      onChange(c.toDataURL("image/png"));
+    } catch {
+      setError("This file is not an image the browser can read (use PNG, JPG or SVG).");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+  return (
+    <Field label="Logo" hint={error || undefined}>
+      <div className="flex items-center gap-2">
+        {logo ? <img src={logo} alt="Firm logo" className="h-8 max-w-24 bg-white object-contain" /> : null}
+        <input
+          type="file"
+          accept="image/*"
+          aria-label="Logo file"
+          className="min-w-0 flex-1 text-xs"
+          onChange={(e) => {
+            void pick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        {logo ? <SmallButton onClick={() => onChange(undefined)}>Remove</SmallButton> : null}
+      </div>
+    </Field>
+  );
+}
+
 export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
   const info = (k: keyof Project["info"], v: string) => set((x) => ({ ...x, info: { ...x.info, [k]: v } }));
   return (
@@ -248,8 +291,8 @@ export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
         />
       </Field>
       <Field
-        label="Member note colour"
-        hint="Colour of the boxed notes printed at member results (CSS colour, e.g. #000 or #c00000)."
+        label="Member note color"
+        hint="Color of the boxed notes printed at member results (CSS color, e.g. #000 or #c00000)."
       >
         <TextInput
           value={p.info.report?.noteColor ?? ""}
@@ -288,6 +331,13 @@ export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
           <TextInput value={p.info.checkedBy} onChange={(v) => info("checkedBy", v)} />
         </Field>
       </Grid>
+      <Field
+        label="Firm"
+        hint="Printed with the logo in the corner of every report title block and on the cover (blank = no such cell)"
+      >
+        <TextInput value={p.info.firm ?? ""} onChange={(v) => info("firm", v)} />
+      </Field>
+      <LogoField logo={p.info.logo} onChange={(v) => set((x) => ({ ...x, info: { ...x.info, logo: v } }))} />
       <Field label="Date">
         <TextInput type="date" value={p.info.date} onChange={(v) => info("date", v)} />
       </Field>
@@ -800,13 +850,13 @@ export function AssembliesPanel({ p, set }: { p: Project; set: SetProject }) {
                   </select>
                 </Field>
                 <Grid>
-                  <Field label="Itemised sum (psf)">
+                  <Field label="Itemized sum (psf)">
                     <div className="px-1 py-2 text-sm font-semibold">{fmt(sum, 2)}</div>
                   </Field>
                   <Field
                     label="Design value (psf)"
-                    error={low ? "Below the itemised sum" : undefined}
-                    hint="Blank = itemised sum"
+                    error={low ? "Below the itemized sum" : undefined}
+                    hint="Blank = itemized sum"
                   >
                     <NumberInput
                       value={a.designValue}
@@ -1126,8 +1176,8 @@ export function HardwarePanel({ p, set }: { p: Project; set: SetProject }) {
       title={`Hardware list (${p.hardware.length}; ${p.hardware.filter((h) => !h.checked).length} to verify)`}
     >
       <Hint>
-        Allowable loads (DF-L / SP) from the manufacturer catalogue. Enter or correct values and tick Checked once
-        confirmed against the current catalogue / ICC-ES report; unchecked items print as VERIFY.
+        Allowable loads (DF-L / SP) from the manufacturer catalog. Enter or correct values and tick Checked once
+        confirmed against the current catalog / ICC-ES report; unchecked items print as VERIFY.
       </Hint>
       {p.hardware.map((h) => (
         <div
@@ -1300,7 +1350,7 @@ function PanelFields({ h, upd }: { h: HardwareItem; upd: (patch: Partial<Hardwar
         </Field>
       </Grid>
       <Hint>
-        Enter the tabulated allowable (ASD) values for this height from the current catalogue / ESR / APA report.
+        Enter the tabulated allowable (ASD) values for this height from the current catalog / ESR / APA report.
       </Hint>
     </>
   );
@@ -1591,7 +1641,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             onChange={(v) => upd({ distribution: v })}
           />
         </Field>
-        <Field label="Centre of mass x (ft)" hint="blank = plan centre">
+        <Field label="Center of mass x (ft)" hint="blank = plan center">
           <NumberInput
             value={lat.com?.x}
             allowEmpty
@@ -1599,7 +1649,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             onChange={(v) => upd({ com: v === undefined ? undefined : { x: v, y: lat.com?.y ?? lat.Ly / 2 } })}
           />
         </Field>
-        <Field label="Centre of mass y (ft)">
+        <Field label="Center of mass y (ft)">
           <NumberInput
             value={lat.com?.y}
             allowEmpty

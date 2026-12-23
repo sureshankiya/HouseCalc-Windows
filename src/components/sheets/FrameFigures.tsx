@@ -165,7 +165,7 @@ export function Figure({
 }) {
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-3 pt-1">
+      <td colSpan={2} className="px-1 pb-3 pt-1">
         <div className="border border-black p-1">{children}</div>
         <div className="pt-1 text-center text-[9pt] font-bold">
           Figure {n} — {title}

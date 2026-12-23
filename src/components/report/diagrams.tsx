@@ -11,9 +11,9 @@ import { fmt } from "@/engine/core/fmt";
 import { Dim, Hatches, INK, LW, PinSupport, T, TS } from "./drafting";
 import { DC, LOAD_COLOR, loadColor } from "./diagramColors";
 
-const W = 470;
-const X0 = 50;
-const X1 = W - 70;
+const W = 570;
+const X0 = 80;
+const X1 = W - 90;
 /** filled arrowheads in each diagram colour (marker id = "ah-" + colour without #) */
 const MARKER_COLORS = [...new Set([...Object.values(LOAD_COLOR), DC.shear, DC.moment, DC.defl])];
 const mk = (c: string) => `url(#ah-${c.slice(1)})`;
@@ -94,7 +94,7 @@ export function LoadingDiagram({
     .sort((a, b) => a - b);
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
+      <td colSpan={2} className="px-1 pb-2">
         <Frame title={title} height={height}>
           {dist.map((l, i) => {
             // blocks stack upward from the member, the first load nearest the member
@@ -205,7 +205,7 @@ function ordinate(xs: number[], ys: number[], x: number) {
   return dx < 1e-9 ? ys[i] : ys[i - 1] + ((ys[i] - ys[i - 1]) * (x - xs[i - 1])) / dx;
 }
 
-const PLOT_H = 74;
+const PLOT_H = 58;
 
 /** one analysis diagram: ordinates hatched and tinted in the quantity colour, extremes marked with value and position */
 function Plot({
@@ -254,7 +254,7 @@ function Plot({
   );
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-1">
+      <td colSpan={2} className="px-1 pb-1">
         <Frame title={title} height={PLOT_H + 34}>
           <rect x={X0} y={16} width={X1 - X0} height={PLOT_H} fill="#f8fafc" />
           {grid.map((v) => (
@@ -406,7 +406,7 @@ export function ResultDiagrams({
         unit="in"
       />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 pb-2 text-[8.5pt] italic">
+        <td colSpan={2} className="px-1 pb-2 text-[8.5pt] italic">
           Sagging moment and downward deflection plotted below the axis.
           {d.patterned ? " Dashed line: minimum envelope under pattern live load (ASCE 7 §4.3.3)." : ""}
         </td>

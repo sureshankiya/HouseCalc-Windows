@@ -475,7 +475,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     fromDefault(
       "Section",
       `${u.shape === "Z" ? "Z" : "C"} ${fmt(u.D, 3)} × ${fmt(u.B, 3)} in, lip ${fmt(u.d, 3)} in at ${fmt(u.theta, 0)}°, t = ${fmt(u.t, 4)} in, R = ${fmt(u.R, 4)} in, F_y = ${fmt(FyK, 0)} ksi; A = ${fmt(p.A, 3)} in², I_x = ${fmt(Ix, 2)} in⁴, S_x = ${fmt(p.Sx, 3)} in³, S_e = ${fmt(comp.Sxe, 3)} in³${tb?.Ix ? " (I_x table)" : ""}`,
-      tb ? tb.source : "rounded-corner centre-line properties",
+      tb ? tb.source : "rounded-corner center-line properties",
       !tb?.verified,
     ),
     fromDefault(

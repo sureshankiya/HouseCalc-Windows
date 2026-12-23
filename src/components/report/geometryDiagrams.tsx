@@ -58,7 +58,8 @@ function woodShapes(m: ResolvedWood, x0: number, y0: number, sc: number) {
 }
 
 /** cross-section of a wood member, dimensioned */
-export function WoodSection({ m, title = "Section" }: { m: ResolvedWood; title?: string }) {
+/** the cut section, to stand beside its property rows */
+export function WoodSection({ m }: { m: ResolvedWood }) {
   const sc = Math.min(100 / m.d, 140 / m.b, 13);
   const cx = FIG_CX;
   const x0 = cx - (m.b * sc) / 2;
@@ -66,7 +67,7 @@ export function WoodSection({ m, title = "Section" }: { m: ResolvedWood; title?:
   const n = Math.max(1, m.plies);
   const bot = y0 + m.d * sc;
   return (
-    <Figure title={title} height={bot + 34}>
+    <Figure title="Section" height={bot + 34} aside={Math.max(58, (m.b * sc) / 2 + 34)}>
       {woodShapes(m, x0, y0, sc)}
       <Dim a={x0} b={x0 + m.b * sc} at={bot + 10} from={bot} label={inch(m.b)} />
       {n > 1 ? <Dim a={x0} b={x0 + m.bPly * sc} at={y0 - 6} from={y0} label={inch(m.bPly)} side={-1} /> : null}
@@ -143,7 +144,7 @@ function steelShapes(s: SteelShape, cx: number, cy: number, sc: number) {
 }
 
 /** steel section, dimensioned */
-export function SteelSection({ s, grade, title = "Section" }: { s: SteelShape; grade?: string; title?: string }) {
+export function SteelSection({ s, grade }: { s: SteelShape; grade?: string }) {
   const sc = Math.min(100 / s.d, 130 / s.bf, 11);
   const cx = FIG_CX;
   const y0 = 14;
@@ -152,7 +153,7 @@ export function SteelSection({ s, grade, title = "Section" }: { s: SteelShape; g
   const bot = y0 + s.d * sc;
   const hss = s.family === "HSS" || s.family === "HSSR";
   return (
-    <Figure title={title} height={bot + 34}>
+    <Figure title="Section" height={bot + 34} aside={Math.max(62, (s.bf * sc) / 2 + 48)}>
       {steelShapes(s, cx, cy, sc)}
       <Dim a={x0} b={x0 + s.bf * sc} at={bot + 10} from={bot} label={inch(s.bf)} />
       {s.family !== "HSSR" ? <Dim a={y0} b={bot} at={x0 - 12} from={x0} label={inch(s.d)} vertical side={-1} /> : null}
@@ -781,7 +782,7 @@ export function RafterGeometry({
         stroke={INK}
         strokeWidth={LW.object}
       />
-      <text x={xRidge + 8} y={yRidge + 4} style={TS}>
+      <text x={xRidge + 8} y={yRidge - 4} style={TS}>
         {ridge}
       </text>
       <line

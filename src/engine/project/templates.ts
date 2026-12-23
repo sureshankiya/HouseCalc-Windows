@@ -730,7 +730,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         device: {
           model: "Tension device — enter the model",
           capacity: 1500,
-          source: "manufacturer catalogue — enter the allowable tension",
+          source: "manufacturer catalog — enter the allowable tension",
           verified: false,
         },
       } satisfies GuardPostSpec;

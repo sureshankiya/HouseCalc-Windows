@@ -37,7 +37,7 @@ import type { LinkedLoad, MemberSpec, Project } from "./schema";
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const W = 27; // ADU E-W, ft
 const D = r3(22 + 4 / 12); // ADU N-S, ft
-const e = r3(2.75 / 12); // 6x6 / 2x6 centreline from the outside face, ft
+const e = r3(2.75 / 12); // 6x6 / 2x6 centerline from the outside face, ft
 const POST_H = 8; // existing story, top of pedestal to underside of girder, ft
 const GIRDER_TOP = r3(POST_H + 5.5 / 12);
 const FLOOR_TOP = r3(GIRDER_TOP + 9.25 / 12);

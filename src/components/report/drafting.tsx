@@ -66,22 +66,50 @@ export function Hatches() {
 }
 
 /** a figure row in the sheet table; the caption sits above the drawing, inside the SVG */
-export function Figure({ title, height, children }: { title?: string; height: number; children: React.ReactNode }) {
+/** clear width either side of a figure's drawing area: it prints smaller than the full text width */
+const FIG_SIDE = 50;
+
+export function Figure({
+  title,
+  height,
+  aside,
+  children,
+}: {
+  title?: string;
+  height: number;
+  /** half width of the part drawn about the centre: a small figure to stand beside a table (no row of its own) */
+  aside?: number;
+  children: React.ReactNode;
+}) {
   const top = title ? 14 : 4;
+  if (aside !== undefined)
+    return (
+      <svg
+        className="block"
+        width={2.6 * aside}
+        height={1.3 * (height + 4)}
+        viewBox={`${FIG_W / 2 - aside} -4 ${2 * aside} ${height + 4}`}
+        role="img"
+        aria-label={title ?? "Figure"}
+      >
+        <Hatches />
+        {children}
+      </svg>
+    );
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
+      <td colSpan={2} className="px-1 pb-2">
         <div className="avoid-break mb-1 block">
           <svg
             width="100%"
-            viewBox={`0 ${-top} ${FIG_W} ${height + top}`}
+            viewBox={`${-FIG_SIDE} ${-top} ${FIG_W + 2 * FIG_SIDE} ${height + top}`}
             preserveAspectRatio="xMidYMid meet"
             role="img"
             aria-label={title ?? "Figure"}
           >
             <Hatches />
             {title ? (
-              <text x={0} y={-4} style={{ ...T, fontSize: 9, fontWeight: 700 }}>
+              <text x={-FIG_SIDE} y={-4} style={{ ...T, fontSize: 9, fontWeight: 700 }}>
                 {title}
               </text>
             ) : null}

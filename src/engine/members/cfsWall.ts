@@ -171,7 +171,7 @@ export function ssmaSection(designation: string, lip: number): CfsSection {
   const B = flangeCode === 162 ? 1.625 : flangeCode === 137 ? 1.375 : flangeCode === 125 ? 1.25 : flangeCode / 100;
   const mils = Number(m[3]);
   const t = SSMA_DESIGN_THICKNESS[mils] ?? mils / 1000 / 0.95;
-  const rc = 1.5 * t + t / 2; // centre-line corner radius
+  const rc = 1.5 * t + t / 2; // center-line corner radius
   const h = D - t;
   const b = B - t;
   const c = lip - t / 2;

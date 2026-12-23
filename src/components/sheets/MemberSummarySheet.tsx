@@ -144,13 +144,13 @@ export function MemberSummarySheet({
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first}>
       <SheetTitle
         title={`Member results — ${level}`}
-        subtitle={<>Governing combination diagrams and highest-utilisation checks; {m.cycle.label}</>}
+        subtitle={<>Governing combination diagrams and highest-utilization checks; {m.cycle.label}</>}
       />
       {ids.map((id) => {
         const o = design.outcomes.get(id);
         return (
           <tr key={id} className="avoid-break keep-whole">
-            <td colSpan={2} className="px-3 pt-2 pb-2">
+            <td colSpan={2} className="px-1 pt-2 pb-2">
               {o?.result ? (
                 <Card r={o.result} />
               ) : (

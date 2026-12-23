@@ -831,7 +831,7 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       ),
     );
   if (!cmu && w.vertical.layout === "center")
-    flags.push("Concrete wall reinforced at the centre line: confirm cover from both faces (ACI 318 20.5.1.3)");
+    flags.push("Concrete wall reinforced at the center line: confirm cover from both faces (ACI 318 20.5.1.3)");
 
   // ---------------- reactions (per foot at the base)
   const base = addLoads(top, loadVector({ D: self.w * Htot }));

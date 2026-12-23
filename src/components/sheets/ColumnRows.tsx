@@ -143,7 +143,7 @@ export function AxialRows({
         }
       />
       <TR
-        desc="Utilisation"
+        desc="Utilization"
         expr={
           <>
             f<sub>c</sub> / F<sub>c</sub>'{eq(f3(row.axial))}

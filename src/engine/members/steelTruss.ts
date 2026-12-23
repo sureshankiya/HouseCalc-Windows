@@ -1039,7 +1039,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       ),
     );
   flags.push(
-    `Heel joints, branch welds (K5), gusset plates and bolts designed separately (AISC Ch. J${joints ? "" : " / K"}) — connection eccentricity is not modelled`,
+    `Heel joints, branch welds (K5), gusset plates and bolts designed separately (AISC Ch. J${joints ? "" : " / K"}) — connection eccentricity is not modeled`,
     "Permanent bracing of the chords and webs at the spacing on this sheet, shown on the framing plan",
   );
 

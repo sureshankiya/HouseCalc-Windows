@@ -437,7 +437,7 @@ export function designRafter(ctx: DesignContext, r: RafterInput): RafterResult {
   const assumptions = [...loadAssumptions(b.dead), ...design.assumptions];
   assumptions.push({
     item: "Rafter analysis",
-    value: `Analysed along the slope (θ = ${fmt(b.geom.thetaDeg, 2)}°), loads resolved perpendicular to the rafter; deflection limits on sloped length`,
+    value: `Analyzed along the slope (θ = ${fmt(b.geom.thetaDeg, 2)}°), loads resolved perpendicular to the rafter; deflection limits on sloped length`,
     provenance: { kind: "default", source: "method" },
   });
   if (r.seatCut > 0)

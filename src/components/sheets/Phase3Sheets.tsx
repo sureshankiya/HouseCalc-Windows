@@ -16,7 +16,7 @@ import type { LedgerResult } from "@/engine/members/ledger";
 import type { BasePlateMemberResult, SteelBeamResult, SteelColumnResult } from "@/engine/members/steel";
 import type { TransferResult } from "@/engine/members/transfer";
 import type { UpliftResult } from "@/engine/members/uplift";
-import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, SubHead, TextRow, TR } from "../report/primitives";
+import { Beside, B, DataTable, Flag, SectionHead, Sheet, SheetTitle, SubHead, TextRow, TR } from "../report/primitives";
 import { DesignBasis, f0, f1, f2, f3, footers, rich, titleFields, type SheetMeta } from "./common";
 import {
   AssumptionRows,
@@ -130,57 +130,72 @@ export function ClassRows({
   );
 }
 
-function SectionProps({ s, Fy, Fu, grade }: { s: SteelBeamResult["shape"]; Fy: number; Fu: number; grade: string }) {
+function SectionProps({
+  s,
+  Fy,
+  Fu,
+  grade,
+  short,
+}: {
+  s: SteelBeamResult["shape"];
+  Fy: number;
+  Fu: number;
+  grade: string;
+  /** grade as on the section figure */
+  short: string;
+}) {
   return (
     <>
       <SectionHead title="Section and material" />
-      <TR
-        desc="Section"
-        expr={
-          <>
-            <B>{s.name}</B> — {s.source}
-            {s.checked ? "" : <Flag> — VERIFY</Flag>}
-          </>
-        }
-      />
-      <TR
-        desc="Dimensions"
-        expr={
-          <>
-            d = {f3(s.d)} in; b<sub>f</sub> = {f3(s.bf)} in; t<sub>w</sub> = {f3(s.tw)} in; t<sub>f</sub> = {f3(s.tf)}{" "}
-            in
-            {s.kdes ? (
-              <>
-                ; k<sub>des</sub> = {f3(s.kdes)} in
-              </>
-            ) : null}
-            ; weight {f1(s.wt)} plf
-          </>
-        }
-      />
-      <TR
-        desc="Properties"
-        expr={
-          <>
-            A = {f2(s.A)} in²; I<sub>x</sub> = {f1(s.Ix)} in⁴; S<sub>x</sub> = {f2(s.Sx)} in³; Z<sub>x</sub> ={" "}
-            {f2(s.Zx)} in³; r<sub>x</sub> = {f3(s.rx)} in; I<sub>y</sub> = {f2(s.Iy)} in⁴; r<sub>y</sub> = {f3(s.ry)}{" "}
-            in; J = {f3(s.J)} in⁴
-            {s.Cw ? (
-              <>
-                ; C<sub>w</sub> = {f1(s.Cw)} in⁶; r<sub>ts</sub> = {f3(s.rts)} in; h<sub>o</sub> = {f2(s.ho)} in
-              </>
-            ) : null}
-          </>
-        }
-      />
-      <TR
-        desc="Material"
-        expr={
-          <>
-            {grade}: F<sub>y</sub> = {Fy} ksi; F<sub>u</sub> = {Fu} ksi; E = 29,000 ksi
-          </>
-        }
-      />
+      <Beside figure={<SteelSection s={s} grade={short} />}>
+        <TR
+          desc="Section"
+          expr={
+            <>
+              <B>{s.name}</B> — {s.source}
+              {s.checked ? "" : <Flag> — VERIFY</Flag>}
+            </>
+          }
+        />
+        <TR
+          desc="Dimensions"
+          expr={
+            <>
+              d = {f3(s.d)} in; b<sub>f</sub> = {f3(s.bf)} in; t<sub>w</sub> = {f3(s.tw)} in; t<sub>f</sub> = {f3(s.tf)}{" "}
+              in
+              {s.kdes ? (
+                <>
+                  ; k<sub>des</sub> = {f3(s.kdes)} in
+                </>
+              ) : null}
+              ; weight {f1(s.wt)} plf
+            </>
+          }
+        />
+        <TR
+          desc="Properties"
+          expr={
+            <>
+              A = {f2(s.A)} in²; I<sub>x</sub> = {f1(s.Ix)} in⁴; S<sub>x</sub> = {f2(s.Sx)} in³; Z<sub>x</sub> ={" "}
+              {f2(s.Zx)} in³; r<sub>x</sub> = {f3(s.rx)} in; I<sub>y</sub> = {f2(s.Iy)} in⁴; r<sub>y</sub> = {f3(s.ry)}{" "}
+              in; J = {f3(s.J)} in⁴
+              {s.Cw ? (
+                <>
+                  ; C<sub>w</sub> = {f1(s.Cw)} in⁶; r<sub>ts</sub> = {f3(s.rts)} in; h<sub>o</sub> = {f2(s.ho)} in
+                </>
+              ) : null}
+            </>
+          }
+        />
+        <TR
+          desc="Material"
+          expr={
+            <>
+              {grade}: F<sub>y</sub> = {Fy} ksi; F<sub>u</sub> = {Fu} ksi; E = 29,000 ksi
+            </>
+          }
+        />
+      </Beside>
     </>
   );
 }
@@ -297,10 +312,9 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
           <>{rich(b.Lb > 0 ? `L_b = ${f2(b.Lb)} ft between braces (both flanges)` : "Continuously braced (L_b = 0)")}</>
         }
       />
-      <SectionProps s={r.shape} Fy={r.Fy} Fu={r.Fu} grade={r.gradeLabel} />
+      <SectionProps s={r.shape} Fy={r.Fy} Fu={r.Fu} grade={r.gradeLabel} short={r.input.grade} />
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} title="Unfactored loads" />
-      <SteelSection s={r.shape} grade={b.grade} />
       <LoadingDiagram
         g={diagramG}
         loads={LOAD_TYPES.flatMap((t) => r.analysis.byType[t]?.loads ?? [])}
@@ -559,7 +573,7 @@ export function SteelColumnSheet({ m, r, index, total, received, connections }: 
           </>
         }
       />
-      <SectionProps s={r.shape} Fy={r.Fy} Fu={r.Fu} grade={r.gradeLabel} />
+      <SectionProps s={r.shape} Fy={r.Fy} Fu={r.Fu} grade={r.gradeLabel} short={r.input.grade} />
       <LoadPath received={received} connections={connections} />
       <LoadLines lines={r.loadLines} title="Unfactored loads" />
       <ClassRows classes={r.comp.classes} />
@@ -572,7 +586,6 @@ export function SteelColumnSheet({ m, r, index, total, received, connections }: 
         section={{ kind: "steel", s: r.shape }}
         sectionLabel={`${r.shape.name} ${c.grade}`}
       />
-      <SteelSection s={r.shape} grade={c.grade} />
       <SectionHead title="Compressive strength — Chapter E" />
       {r.comp.steps.map((st, i) => (
         <TR
@@ -744,7 +757,7 @@ export function BasePlateSheet({ m, r, index, total, received }: SheetProps<Base
         desc="Foundation"
         expr={
           <>
-            f'c = {f0(i.fc)} psi; h<sub>a</sub> = {f1(i.foundation.ha)} in; edges from the plate centre{" "}
+            f'c = {f0(i.fc)} psi; h<sub>a</sub> = {f1(i.foundation.ha)} in; edges from the plate center{" "}
             {i.foundation.edges.map((e) => f1(e)).join(" / ")} in; {i.foundation.cracked ? "cracked" : "uncracked"}; A2
             = {f0(r.A2)} in²
           </>
@@ -1160,7 +1173,7 @@ export function TransferSheet({ m, r, index, total }: SheetProps<TransferResult>
         </>
       }
     >
-      <DesignBasis m={m} material={<>ANSI/AWC {m.cycle.nds} Ch. 12; manufacturer catalogue</>} tables={["hardware"]} />
+      <DesignBasis m={m} material={<>ANSI/AWC {m.cycle.nds} Ch. 12; manufacturer catalog</>} tables={["hardware"]} />
       <SectionHead title="Connection" />
       <TR desc="Mark / interface" expr={<B>{`${r.mark} — ${r.input.interface.replace(/-/g, " ")}`}</B>} />
       <TR desc="Source" expr={<>{r.demand.sourceText}</>} />
@@ -1199,7 +1212,7 @@ export function UpliftSheet({ m, r, index, total }: SheetProps<UpliftResult>) {
         </>
       }
     >
-      <DesignBasis m={m} material={<>Manufacturer catalogue / ICC-ES reports</>} tables={["hardware"]} />
+      <DesignBasis m={m} material={<>Manufacturer catalog / ICC-ES reports</>} tables={["hardware"]} />
       <SectionHead title="Source" />
       <TR desc="Reaction" expr={<B>{r.input.sourceMark}</B>} />
       <LoadLines lines={r.loadLines} title="Loads per foot" />

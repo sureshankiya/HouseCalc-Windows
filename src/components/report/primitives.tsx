@@ -32,6 +32,8 @@ export const IssueContext = createContext<{ final: boolean }>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
 /** {{sheet:…}} / {{page:…}} cross-reference resolver for user text */
 export const RefsContext = createContext<(s: string) => string>((s) => s);
+/** page numbers are being laid out (PDF): the contents list has a page column, filled once the pages are known */
+export const PagedContext = createContext(false);
 /** member notes by result id and the note box colour (project settings) */
 export const NotesContext = createContext<{ byId: Record<string, string>; color: string }>({ byId: {}, color: "#000" });
 
@@ -123,87 +125,87 @@ export interface TitleFields {
   date: string;
   checkedBy: string;
   approvedBy: string;
+  /** engineering firm and logo (data URL) for the corner cell */
+  firm?: string;
+  logo?: string;
   /** final issue without the Job Ref. cell (Project widens to fill it) */
   hideJobRef?: boolean;
 }
 
 export function TitleBlock({ f }: { f: TitleFields }) {
   const final = useFinal();
-  const cellBase = "border border-black px-2 py-1 align-top";
-  const label = "text-[9pt] leading-tight text-black";
-  const value = "text-[10pt] font-bold leading-tight text-black";
+  const cell = (label: string, value: string, colSpan = 1) => (
+    <td className="border border-black px-2 py-[2px] align-top" colSpan={colSpan}>
+      <div className="text-[7pt] leading-tight text-black">{label}</div>
+      <div className="text-[9pt] font-bold leading-tight text-black">{value || "\u00a0"}</div>
+    </td>
+  );
+  const job = !(final && f.hideJobRef);
   return (
-    <table className="w-full border-collapse text-black" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>
+    <table
+      className="w-full table-fixed border-collapse border-[1.5px] border-black text-black"
+      style={{ fontFamily: "Arial, Helvetica, sans-serif" }}
+    >
+      <colgroup>
+        {f.firm || f.logo ? <col style={{ width: "1.45in" }} /> : null}
+        {Array.from({ length: 6 }, (_, i) => (
+          <col key={i} />
+        ))}
+      </colgroup>
       <tbody>
         <tr>
-          <td rowSpan={3} className={`${cellBase} w-[110px] text-center`}>
-            <div className="text-[9pt] font-bold">CALC</div>
-          </td>
-          <td className={cellBase} colSpan={final && f.hideJobRef ? 6 : 4}>
-            <div className={label}>Project</div>
-            <div className={value}>
-              {f.projectName}
-              {f.projectAddress ? `, ${f.projectAddress}` : ""}
-            </div>
-          </td>
-          {final && f.hideJobRef ? null : (
-            <td className={cellBase} colSpan={2}>
-              <div className={label}>Job Ref.</div>
-              <div className={value}>{f.jobRef || " "}</div>
+          {f.firm || f.logo ? (
+            <td rowSpan={3} className="border border-black px-1 py-1 text-center align-middle">
+              {f.logo ? (
+                // an SVG image goes through the PDF and Word writers like a diagram
+                <svg viewBox="0 0 130 44" className="mx-auto block w-full" role="img" aria-label={f.firm || "Logo"}>
+                  <image href={f.logo} width={130} height={44} preserveAspectRatio="xMidYMid meet" />
+                </svg>
+              ) : null}
+              {f.firm ? <div className="text-[8pt] font-bold leading-tight">{f.firm}</div> : null}
             </td>
-          )}
+          ) : null}
+          {cell("Project", `${f.projectName}${f.projectAddress ? `, ${f.projectAddress}` : ""}`, job ? 4 : 6)}
+          {job ? cell("Job Ref.", f.jobRef, 2) : null}
         </tr>
         <tr>
-          <td className={cellBase} colSpan={4}>
-            <div className={label}>Section</div>
-            <div className={value}>{f.section}</div>
-          </td>
-          <td className={cellBase} colSpan={2}>
-            <div className={label}>{final ? "Sheet no." : "Sheet no./rev."}</div>
-            <div className={value}>{final ? f.sheet : `${f.sheet} / ${f.revision}`}</div>
-          </td>
+          {cell("Section", f.section, 4)}
+          {cell(final ? "Sheet no." : "Sheet no./rev.", final ? f.sheet : `${f.sheet} / ${f.revision}`, 2)}
         </tr>
         <tr>
-          <td className={cellBase}>
-            <div className={label}>Calc. by</div>
-            <div className={value}>{f.preparedBy || " "}</div>
-          </td>
-          <td className={cellBase}>
-            <div className={label}>Date</div>
-            <div className={value}>{f.date || " "}</div>
-          </td>
-          <td className={cellBase}>
-            <div className={label}>Chk&apos;d by</div>
-            <div className={value}>{f.checkedBy || " "}</div>
-          </td>
-          <td className={cellBase}>
-            <div className={label}>Date</div>
-            <div className={value}>&nbsp;</div>
-          </td>
-          <td className={cellBase}>
-            <div className={label}>App&apos;d by</div>
-            <div className={value}>{f.approvedBy || " "}</div>
-          </td>
-          <td className={cellBase}>
-            <div className={label}>Date</div>
-            <div className={value}>&nbsp;</div>
-          </td>
+          {cell("Calc. by", f.preparedBy)}
+          {cell("Date", f.date)}
+          {cell("Chk'd by", f.checkedBy)}
+          {cell("Date", "")}
+          {cell("App'd by", f.approvedBy)}
+          {cell("Date", "")}
         </tr>
       </tbody>
     </table>
   );
 }
 
-export function TR({ desc, expr, pass }: { desc?: React.ReactNode; expr: React.ReactNode; pass?: boolean | null }) {
+export function TR({
+  desc,
+  expr,
+  pass,
+  keepNext,
+}: {
+  desc?: React.ReactNode;
+  expr: React.ReactNode;
+  pass?: boolean | null;
+  /** stays on the page of the row below */
+  keepNext?: boolean;
+}) {
   const is = useIssued();
   desc = is(desc);
   expr = is(expr);
   return (
-    <tr className="avoid-break align-baseline">
-      <td className="w-[40%] px-3 py-[3px] text-[10pt] leading-snug">
+    <tr className={`avoid-break align-baseline ${keepNext ? "keep-next" : ""}`}>
+      <td className="w-[40%] px-1 py-[1.5px] text-[9pt] leading-snug">
         <Expr inline>{desc}</Expr>
       </td>
-      <td className="px-3 py-[3px] text-[10pt] leading-snug">
+      <td className="px-1 py-[1.5px] text-[9pt] leading-snug">
         <Expr>{expr}</Expr>
         {pass != null && (
           <span className="ml-3">
@@ -215,12 +217,28 @@ export function TR({ desc, expr, pass }: { desc?: React.ReactNode; expr: React.R
   );
 }
 
+/** rows with a small figure to their right */
+export function Beside({ figure, children }: { figure: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <tr>
+      <td colSpan={2} className="p-0">
+        <div className="grid grid-cols-[1fr_auto] items-center gap-3 pr-1">
+          <table className="w-full border-collapse">
+            <tbody>{children}</tbody>
+          </table>
+          <div>{figure}</div>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
 export function SectionHead({ title }: { title: React.ReactNode }) {
   title = useIssued()(title);
   return (
     <tr className="avoid-break keep-next">
-      <td colSpan={2} className="px-3 pt-3 pb-1">
-        <div className="border-b border-black pb-[2px] text-[10.5pt] font-bold">
+      <td colSpan={2} className="px-1 pt-2 pb-[3px]">
+        <div className="border-b border-black pb-px text-[9.5pt] font-bold">
           <Expr inline>{title}</Expr>
         </div>
       </td>
@@ -231,7 +249,7 @@ export function SectionHead({ title }: { title: React.ReactNode }) {
 export function SubHead({ title }: { title: React.ReactNode }) {
   return (
     <tr className="avoid-break keep-next">
-      <td colSpan={2} className="px-3 pt-2 pb-[2px] text-[10pt] font-bold italic">
+      <td colSpan={2} className="px-1 pt-[5px] pb-px text-[9pt] font-bold italic">
         <Expr inline>{title}</Expr>
       </td>
     </tr>
@@ -241,7 +259,7 @@ export function SubHead({ title }: { title: React.ReactNode }) {
 export function VerdictLine({ pass, message }: { pass: boolean; message: string }) {
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 py-1 text-right text-[10pt] font-bold italic">
+      <td colSpan={2} className="px-1 py-[2px] text-right text-[9pt] font-bold italic">
         <Status pass={pass} /> — {message}
       </td>
     </tr>
@@ -251,7 +269,7 @@ export function VerdictLine({ pass, message }: { pass: boolean; message: string 
 export function Divider() {
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 py-1">
+      <td colSpan={2} className="px-1 py-1">
         <div className="border-t border-black/60" />
       </td>
     </tr>
@@ -263,7 +281,7 @@ export function TextRow({ children, italic }: { children: React.ReactNode; itali
   children = useIssued()(children);
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className={`px-3 py-[3px] text-[9.5pt] leading-snug ${italic ? "italic" : ""}`}>
+      <td colSpan={2} className={`px-1 py-[1.5px] text-[8.5pt] leading-snug ${italic ? "italic" : ""}`}>
         <Expr inline>{children}</Expr>
       </td>
     </tr>
@@ -287,8 +305,8 @@ export function Flag({ children }: { children: React.ReactNode }) {
 export function VerifyRow({ children }: { children: React.ReactNode }) {
   return useFinal() ? null : (
     <tr className="avoid-break align-baseline">
-      <td className="w-[40%] px-3 py-[3px] text-[10pt] leading-snug">Note</td>
-      <td className="px-3 py-[3px] text-[10pt] leading-snug" style={RED}>
+      <td className="w-[40%] px-1 py-[1.5px] text-[9pt] leading-snug">Note</td>
+      <td className="px-1 py-[1.5px] text-[9pt] leading-snug" style={RED}>
         {children}
       </td>
     </tr>
@@ -300,19 +318,19 @@ export type SummaryRow = [string, string, string, string, boolean];
 export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: React.ReactNode }) {
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
-        <table className="w-full border-collapse text-[9.5pt]">
+      <td colSpan={2} className="px-1 pb-1.5">
+        <table className="w-full border-collapse text-[8.5pt]">
           <thead>
             {title ? (
               <tr>
-                <th colSpan={5} className="px-0 pb-1 pt-3 text-left text-[10.5pt] font-bold">
+                <th colSpan={5} className="px-0 pb-1 pt-2 text-left text-[9.5pt] font-bold">
                   {title}
                 </th>
               </tr>
             ) : null}
             <tr>
               {["Check", "Demand", "Capacity", "D/C", "Result"].map((h) => (
-                <th key={h} className={`${RULE} px-2 py-1 text-left font-bold`}>
+                <th key={h} className={`${RULE} px-1.5 py-[2px] text-left font-bold`}>
                   {h}
                 </th>
               ))}
@@ -321,13 +339,13 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
           <tbody>
             {rows.map(([check, demand, cap, dc, pass], i) => (
               <tr key={`${check}-${i}`} className="avoid-break">
-                <td className={`${RULE} px-2 py-1`}>
+                <td className={`${RULE} px-1.5 py-[2px]`}>
                   <Expr inline>{check}</Expr>
                 </td>
-                <td className={`${RULE} px-2 py-1`}>{demand}</td>
-                <td className={`${RULE} px-2 py-1`}>{cap}</td>
-                <td className={`${RULE} px-2 py-1`}>{dc}</td>
-                <td className={`${RULE} px-2 py-1`}>
+                <td className={`${RULE} px-1.5 py-[2px]`}>{demand}</td>
+                <td className={`${RULE} px-1.5 py-[2px]`}>{cap}</td>
+                <td className={`${RULE} px-1.5 py-[2px]`}>{dc}</td>
+                <td className={`${RULE} px-1.5 py-[2px]`}>
                   <Status pass={pass} />
                 </td>
               </tr>
@@ -359,31 +377,40 @@ export function DataTable({
   caption = is(caption);
   const cls = (i: number) =>
     align?.[i] === "right" ? "text-right" : align?.[i] === "center" ? "text-center" : "text-left";
+  // a table of many columns (truss member forces) is set smaller to stay within the page
+  const wide = head.length > 10;
+  const px = wide ? "px-[3px]" : "px-1.5";
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
-        <table className={`w-full border-collapse ${small ? "text-[8.5pt]" : "text-[9pt]"}`}>
+      <td colSpan={2} className="px-1 pb-1.5">
+        <table className={`w-full border-collapse ${wide ? "text-[7pt]" : small ? "text-[8pt]" : "text-[8.5pt]"}`}>
           <thead>
             {caption ? (
               <tr>
-                <th colSpan={head.length} className="px-0 pb-1 pt-1 text-left text-[9pt] font-bold leading-tight">
+                <th colSpan={head.length} className="px-0 pb-[3px] pt-1 text-left text-[8.5pt] font-bold leading-tight">
                   {caption}
                 </th>
               </tr>
             ) : null}
-            <tr>
-              {head.map((h, i) => (
-                <th key={i} className={`${RULE} px-2 py-1 font-bold ${cls(i)}`}>
-                  <Expr inline>{h}</Expr>
-                </th>
-              ))}
-            </tr>
+            {head.length ? (
+              <tr>
+                {head.map((h, i) => (
+                  <th key={i} className={`${RULE} ${px} py-[2px] font-bold ${cls(i)}`}>
+                    <Expr inline>{h}</Expr>
+                  </th>
+                ))}
+              </tr>
+            ) : null}
           </thead>
           <tbody>
             {rows.map((r, i) => (
               <tr key={i} className="avoid-break">
                 {r.map((c, j) => (
-                  <td key={j} className={`${RULE} px-2 py-[3px] ${cls(j)}`}>
+                  <td
+                    key={j}
+                    // marks, sizes and values stay on one line; a table of many columns needs the breaks to fit the page
+                    className={`${RULE} ${px} py-[1.5px] ${cls(j)} ${r.length <= 8 && typeof c === "string" && c.length <= 14 ? "whitespace-nowrap" : ""}`}
+                  >
                     <Expr inline>{c}</Expr>
                   </td>
                 ))}
@@ -400,13 +427,13 @@ export function SheetTitle({ title, subtitle }: { title: string; subtitle?: Reac
   return (
     <>
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 pt-4 pb-1 text-center text-[13pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-1 pt-1 pb-px text-[11.5pt] font-bold uppercase">
           {title}
         </td>
       </tr>
       {subtitle ? (
         <tr className="avoid-break">
-          <td colSpan={2} className="px-3 pb-3 text-center text-[9.5pt] italic">
+          <td colSpan={2} className="px-1 pb-1 text-[8.5pt]">
             {subtitle}
           </td>
         </tr>
@@ -422,13 +449,13 @@ export function ResultBlock({ pass, lines }: { pass: boolean; lines: React.React
     <>
       <SectionHead title="Result" />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 py-2">
-          <div className="border border-black px-3 py-2 text-center text-[11pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-1 py-1">
+          <div className="border border-black px-3 py-1.5 text-center text-[10pt] font-bold uppercase tracking-wide">
             <span style={{ color: pass ? STATUS.pass : STATUS.fail }}>
               {pass ? "Member adequate — all checks pass" : "Member inadequate — redesign required"}
             </span>
             {lines.map((l, i) => (
-              <div key={i} className="mt-1 text-[9.5pt] font-normal normal-case tracking-normal">
+              <div key={i} className="mt-0.5 text-[9pt] font-normal normal-case tracking-normal">
                 <Expr inline>{l}</Expr>
               </div>
             ))}
@@ -447,8 +474,8 @@ export function NotesList({ title = "Notes & limitations", notes }: { title?: st
     <>
       <SectionHead title={title} />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 pb-4 text-[9.5pt] leading-snug">
-          <ol className="list-decimal space-y-[2px] pl-5">
+        <td colSpan={2} className="px-1 pb-2 text-[8.5pt] leading-snug">
+          <ol className="list-decimal space-y-px pl-5">
             {notes.map((n, i) => (
               <li key={i}>
                 <Expr inline>{n}</Expr>
@@ -491,7 +518,7 @@ export function Sheet({
       id={id}
       data-footer-left={footerLeft}
       data-footer-center={footerCenter}
-      className="report-root tedds-report mx-auto mb-6 max-w-[8.5in] border border-black bg-white p-0 text-black shadow-sm"
+      className="report-root tedds-report mx-auto mb-6 max-w-[8.5in] border border-border bg-white p-[0.6in] text-black shadow-sm"
       style={
         {
           fontFamily: "Arial, Helvetica, sans-serif",
@@ -504,7 +531,7 @@ export function Sheet({
       <table className="w-full border-collapse">
         <thead>
           <tr>
-            <td colSpan={2} className="p-0">
+            <td colSpan={2} className="px-0 pt-0 pb-2">
               <TitleBlock f={f} />
             </td>
           </tr>

@@ -293,7 +293,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={1}
           title="3D physical model (isometric)"
-          note="Members as placed on plan, shaded by material (lumber light, engineered wood and steel darker, concrete and masonry grey); walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
+          note="Members as placed on plan, shaded by material (lumber light, engineered wood and steel darker, concrete and masonry gray); walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
         >
           <PhysicalFigure model={model3d} />
         </Figure>
@@ -361,7 +361,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <Figure
           n={3}
           title={`Deflected shape — ${dc.combo.label}`}
-          note={`Deflected beams and posts, undeformed model grey; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
+          note={`Deflected beams and posts, undeformed model gray; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
         >
           <DeflectedFigure r={r} combo={dc.combo} scale={dscale} />
         </Figure>
@@ -369,21 +369,21 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={4}
         title="Bending moment, ASD envelope (kip-ft)"
-        note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labelled"
+        note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labeled"
       >
         <MomentFigure r={r} />
       </Figure>
       <Figure
         n={5}
         title="Shear force, ASD envelope (kips)"
-        note="Drawn in each beam's vertical plane, positive up; maximum |V| labelled"
+        note="Drawn in each beam's vertical plane, positive up; maximum |V| labeled"
       >
         <ShearFigure r={r} />
       </Figure>
       <Figure
         n={6}
         title="Axial compression, ASD envelope (kips)"
-        note="Posts, wall piers (stud groups), jamb studs, cripples and gable posts; line weight by the force; posts and the larger forces labelled"
+        note="Posts, wall piers (stud groups), jamb studs, cripples and gable posts; line weight by the force; posts and the larger forces labeled"
       >
         <AxialFigure r={r} />
       </Figure>
@@ -501,7 +501,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         title="Members by D/C with the 3D frame forces"
         note={
           <>
-            Beams and posts in the status colour of their governing D/C (design check scaled to the frame forces):{" "}
+            Beams and posts in the status color of their governing D/C (design check scaled to the frame forces):{" "}
             <RatioLegend />
           </>
         }

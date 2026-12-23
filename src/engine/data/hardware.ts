@@ -63,9 +63,9 @@ export interface HardwareItem {
 }
 
 const SIMPSON = "Simpson Strong-Tie";
-const CAT = "Simpson Strong-Tie Wood Construction Connectors catalogue (DF/SP)";
+const CAT = "Simpson Strong-Tie Wood Construction Connectors catalog (DF/SP)";
 /** checked 2026-10-09 against the Simpson catalogue pages (C-C-2019 / C-C-2017 HDU, HTT, CS tables, DF/SP) */
-const CAT19 = "Simpson Strong-Tie C-C-2019 catalogue (DF/SP) — checked 2026-10-09; confirm against the current edition";
+const CAT19 = "Simpson Strong-Tie C-C-2019 catalog (DF/SP) — checked 2026-10-09; confirm against the current edition";
 
 const hd = (
   model: string,
@@ -151,16 +151,16 @@ export function defaultHardware(): HardwareItem[] {
       checked: true,
       source: CAT19,
     },
-    blank("LUS26", "hanger", "LUS26 face-mount hanger, 2x6", "per catalogue"),
-    blank("LUS28", "hanger", "LUS28 face-mount hanger, 2x8", "per catalogue"),
-    blank("LUS210", "hanger", "LUS210 face-mount hanger, 2x10", "per catalogue"),
-    blank("HUS210", "hanger", "HUS210 face-mount hanger, 2x10", "per catalogue"),
-    blank("BC4", "post-cap", "BC4 post cap, 4x post", "per catalogue"),
-    blank("BC6", "post-cap", "BC6 post cap, 6x post", "per catalogue"),
-    blank("ABU44", "post-base", "ABU44 adjustable post base, 4x4", "per catalogue"),
-    blank("ABU66", "post-base", "ABU66 adjustable post base, 6x6", "per catalogue"),
-    blank("A35", "angle", "A35 framing angle", "per catalogue"),
-    blank("H1", "tie", "H1 hurricane tie", "per catalogue"),
+    blank("LUS26", "hanger", "LUS26 face-mount hanger, 2x6", "per catalog"),
+    blank("LUS28", "hanger", "LUS28 face-mount hanger, 2x8", "per catalog"),
+    blank("LUS210", "hanger", "LUS210 face-mount hanger, 2x10", "per catalog"),
+    blank("HUS210", "hanger", "HUS210 face-mount hanger, 2x10", "per catalog"),
+    blank("BC4", "post-cap", "BC4 post cap, 4x post", "per catalog"),
+    blank("BC6", "post-cap", "BC6 post cap, 6x post", "per catalog"),
+    blank("ABU44", "post-base", "ABU44 adjustable post base, 4x4", "per catalog"),
+    blank("ABU66", "post-base", "ABU66 adjustable post base, 6x6", "per catalog"),
+    blank("A35", "angle", "A35 framing angle", "per catalog"),
+    blank("H1", "tie", "H1 hurricane tie", "per catalog"),
   ];
 }
 

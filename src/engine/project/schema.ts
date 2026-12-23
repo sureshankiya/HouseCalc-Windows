@@ -1633,6 +1633,12 @@ export const projectSchema = z.object({
     approvedBy: z.string().default(""),
     date: z.string().default(""),
     revision: z.string().default("0"),
+    /** engineering firm and its logo (image data URL) in the title-block corner; absent = no such cell */
+    firm: z.string().optional(),
+    logo: z
+      .string()
+      .regex(/^data:image\/(png|jpeg);base64,/)
+      .optional(),
     /** construction type per the architectural drawings (printed on S0 general notes; blank = omitted) */
     constructionType: z.string().optional(),
     /** printed issue (absent = "final"): "final" = issued calculations (no VERIFY / review wording); "check" = working copy */

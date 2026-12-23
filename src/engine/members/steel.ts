@@ -1388,7 +1388,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
     assumptions.push(
       fromDefault(
         "Pier",
-        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centred — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
+        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centered — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
         "engineer",
       ),
     );

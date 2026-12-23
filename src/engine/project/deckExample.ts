@@ -155,7 +155,7 @@ export function deckExampleProject(): Project {
         model: "Tension device (e.g. DTT2Z) — confirm",
         capacity: 1825,
         capacityCD: 1.6,
-        source: "manufacturer catalogue — confirm the allowable tension",
+        source: "manufacturer catalog — confirm the allowable tension",
         verified: false,
       },
     },

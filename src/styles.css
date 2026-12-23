@@ -193,6 +193,14 @@
   width: 7.3in;
   background: #fff;
   color: #000;
+  /* the PDF writer sets text without kerning: lay it out the same way */
+  font-kerning: none;
+}
+/* rows of a sheet set tighter to save a nearly empty last page */
+.export-layout .tight td[class*="py-["] {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1.25;
 }
 .export-layout .report-root {
   box-shadow: none !important;

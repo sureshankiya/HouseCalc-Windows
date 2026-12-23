@@ -142,7 +142,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
       notes: [
         `Concrete masonry units: ASTM C90, ${[...new Set(cmu.map((r) => `${fmt(r.input.t, 3).replace(/0+$/, "").replace(/\.$/, "")} in.`))].join(" / ")} nominal width units, running bond, fully grouted (${cmu.map((r) => r.mark).join(", ")}).`,
         `Specified compressive strength f'm = ${[...new Set(cmu.map((r) => fmt(r.input.cmu!.fm, 0)))].join(" / ")} psi (${cmu[0].input.cmu!.fmSource}); mortar ASTM C270 Type ${[...new Set(cmu.map((r) => r.input.cmu!.mortar))].join(" / ")}; grout ASTM C476, f'g not less than f'm nor 2,000 psi.`,
-        "Reinforcement per TMS 602: vertical bars centred in grouted cells unless detailed otherwise, held in position at top, bottom and at 200 bar diameters maximum; bond beams at the top of walls and at floor and roof lines; lap splices per TMS 402.",
+        "Reinforcement per TMS 602: vertical bars centered in grouted cells unless detailed otherwise, held in position at top, bottom and at 200 bar diameters maximum; bond beams at the top of walls and at floor and roof lines; lap splices per TMS 402.",
         "Cleanouts at the bottom of grout pours over 5 ft; grout lifts and pour heights per TMS 602 Table 3.",
       ],
     });
@@ -218,7 +218,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
           : []),
         ...(pus.length
           ? [
-              `Cold-formed steel purlins (${pus.map((r) => r.mark).join(", ")}): ASTM A1011 / A653 structural steel, yield strength, thickness and lap lengths as scheduled; sag rods and anti-roll clips per the details; roof panels fastened per the purlin design basis (through-fastened: No. 12 screws at 12 in. o.c. max., centred on the flange).`,
+              `Cold-formed steel purlins (${pus.map((r) => r.mark).join(", ")}): ASTM A1011 / A653 structural steel, yield strength, thickness and lap lengths as scheduled; sag rods and anti-roll clips per the details; roof panels fastened per the purlin design basis (through-fastened: No. 12 screws at 12 in. o.c. max., centered on the flange).`,
             ]
           : []),
         "Design and installation per AISI S100 and AISI S240; bridging, blocking, jamb and header framing at openings and track fastening per the manufacturer and the details.",

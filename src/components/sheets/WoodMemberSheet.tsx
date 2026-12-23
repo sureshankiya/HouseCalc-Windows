@@ -13,6 +13,7 @@ import type { WoodBeamResult } from "@/engine/design/wood";
 import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult } from "@/engine/members";
 import {
   B,
+  Beside,
   DataTable,
   Divider,
   Flag,
@@ -239,114 +240,116 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
   return (
     <>
       <SectionHead title="Material and section properties" />
-      <TR desc="Member" expr={<B>{m.label}</B>} />
-      <TR desc="Species / grade / product" expr={<>{m.speciesLabel}</>} />
-      <TR
-        desc="Reference values"
-        expr={
-          <>
-            {m.tableLabel}
-            {m.tableId.startsWith("nds2024") || m.tableId === "scl-generic" ? <Flag> — VERIFY</Flag> : null}
-          </>
-        }
-      />
-      <TR desc="Size classification" expr={<>{m.sizeClass}</>} />
-      <TR
-        desc="Bending parallel to grain"
-        expr={
-          <>
-            F<sub>b</sub>
-            {eq(psi(m.Fb, 0))}
-            {m.kind === "glulam" ? (
-              <>
-                ; F<sub>b,x−</sub>
-                {eq(psi(m.FbNeg, 0))}
-              </>
-            ) : null}
-          </>
-        }
-      />
-      <TR
-        desc="Tension parallel to grain"
-        expr={
-          <>
-            F<sub>t</sub>
-            {eq(psi(m.Ft, 0))}
-          </>
-        }
-      />
-      <TR
-        desc="Shear parallel to grain"
-        expr={
-          <>
-            F<sub>v</sub>
-            {eq(psi(m.Fv, 0))}
-          </>
-        }
-      />
-      <TR
-        desc="Compression perpendicular to grain"
-        expr={
-          <>
-            F<sub>c⊥</sub>
-            {eq(psi(m.Fcperp, 0))}
-          </>
-        }
-      />
-      <TR
-        desc="Compression parallel to grain"
-        expr={
-          <>
-            F<sub>c</sub>
-            {eq(psi(m.Fc, 0))}
-          </>
-        }
-      />
-      <TR desc="Modulus of elasticity" expr={<>E{eq(psi(m.E, 0))}</>} />
-      <TR
-        desc={m.kind === "glulam" ? "Modulus of elasticity, stability (E_y,min)" : "Modulus of elasticity, stability"}
-        expr={
-          <>
-            E<sub>min</sub>
-            {eq(psi(m.EminStab, 0))}
-          </>
-        }
-      />
-      <TR
-        desc="Breadth / depth of section"
-        expr={
-          <>
-            b × d{eq(`${fmtInFraction(m.b)} in × ${fmtInFraction(m.d)} in`)}
-            {m.plies > 1 ? ` (${m.plies} plies × ${fmtInFraction(m.bPly)} in)` : ""}
-          </>
-        }
-      />
-      <TR desc="Cross-sectional area" expr={<>A = b × d{eq(`${f3(m.A)} in²`)}</>} />
-      <TR
-        desc="Section modulus"
-        expr={
-          <>
-            S<sub>x</sub> = b × d² / 6{eq(`${f3(m.S)} in³`)}
-          </>
-        }
-      />
-      <TR
-        desc="Second moment of area"
-        expr={
-          <>
-            I<sub>x</sub> = b × d³ / 12{eq(`${f3(m.I)} in⁴`)}
-          </>
-        }
-      />
-      <TR
-        desc="Member self weight"
-        expr={
-          <>
-            w<sub>sw</sub> = ρ × A{eq(`${f2(m.selfWeight)} lb/ft`)}{" "}
-            {d.input.includeSelfWeight ? "(included)" : "(in the assembly framing allowance)"}
-          </>
-        }
-      />
+      <Beside figure={<WoodSection m={m} />}>
+        <TR desc="Member" expr={<B>{m.label}</B>} />
+        <TR desc="Species / grade / product" expr={<>{m.speciesLabel}</>} />
+        <TR
+          desc="Reference values"
+          expr={
+            <>
+              {m.tableLabel}
+              {m.tableId.startsWith("nds2024") || m.tableId === "scl-generic" ? <Flag> — VERIFY</Flag> : null}
+            </>
+          }
+        />
+        <TR desc="Size classification" expr={<>{m.sizeClass}</>} />
+        <TR
+          desc="Bending parallel to grain"
+          expr={
+            <>
+              F<sub>b</sub>
+              {eq(psi(m.Fb, 0))}
+              {m.kind === "glulam" ? (
+                <>
+                  ; F<sub>b,x−</sub>
+                  {eq(psi(m.FbNeg, 0))}
+                </>
+              ) : null}
+            </>
+          }
+        />
+        <TR
+          desc="Tension parallel to grain"
+          expr={
+            <>
+              F<sub>t</sub>
+              {eq(psi(m.Ft, 0))}
+            </>
+          }
+        />
+        <TR
+          desc="Shear parallel to grain"
+          expr={
+            <>
+              F<sub>v</sub>
+              {eq(psi(m.Fv, 0))}
+            </>
+          }
+        />
+        <TR
+          desc="Compression perpendicular to grain"
+          expr={
+            <>
+              F<sub>c⊥</sub>
+              {eq(psi(m.Fcperp, 0))}
+            </>
+          }
+        />
+        <TR
+          desc="Compression parallel to grain"
+          expr={
+            <>
+              F<sub>c</sub>
+              {eq(psi(m.Fc, 0))}
+            </>
+          }
+        />
+        <TR desc="Modulus of elasticity" expr={<>E{eq(psi(m.E, 0))}</>} />
+        <TR
+          desc={m.kind === "glulam" ? "Modulus of elasticity, stability (E_y,min)" : "Modulus of elasticity, stability"}
+          expr={
+            <>
+              E<sub>min</sub>
+              {eq(psi(m.EminStab, 0))}
+            </>
+          }
+        />
+        <TR
+          desc="Breadth / depth of section"
+          expr={
+            <>
+              b × d{eq(`${fmtInFraction(m.b)} in × ${fmtInFraction(m.d)} in`)}
+              {m.plies > 1 ? ` (${m.plies} plies × ${fmtInFraction(m.bPly)} in)` : ""}
+            </>
+          }
+        />
+        <TR desc="Cross-sectional area" expr={<>A = b × d{eq(`${f3(m.A)} in²`)}</>} />
+        <TR
+          desc="Section modulus"
+          expr={
+            <>
+              S<sub>x</sub> = b × d² / 6{eq(`${f3(m.S)} in³`)}
+            </>
+          }
+        />
+        <TR
+          desc="Second moment of area"
+          expr={
+            <>
+              I<sub>x</sub> = b × d³ / 12{eq(`${f3(m.I)} in⁴`)}
+            </>
+          }
+        />
+        <TR
+          desc="Member self weight"
+          expr={
+            <>
+              w<sub>sw</sub> = ρ × A{eq(`${f2(m.selfWeight)} lb/ft`)}{" "}
+              {d.input.includeSelfWeight ? "(included)" : "(in the assembly framing allowance)"}
+            </>
+          }
+        />
+      </Beside>
     </>
   );
 }
@@ -378,7 +381,7 @@ function FactorTable({ r }: { r: WoodMemberResult }) {
       />
       <DataTable
         head={["Factor", "Fb", "Ft", "Fv", "Fc", "Fc⊥", "E", "Emin"]}
-        rows={rows}
+        rows={rows.filter((r) => r.slice(1).some((c) => c !== "—"))}
         small
         align={["left", "right", "right", "right", "right", "right", "right", "right"]}
       />
@@ -491,7 +494,7 @@ function BendingRows({ d, neg }: { d: WoodBeamResult; neg?: boolean }) {
         }
       />
       <TR
-        desc="Utilisation"
+        desc="Utilization"
         expr={
           <>
             f<sub>b</sub> / F<sub>b</sub>'{eq(f3(check.ratio))}
@@ -546,7 +549,7 @@ function ShearRows({ d }: { d: WoodBeamResult }) {
         }
       />
       <TR
-        desc="Utilisation"
+        desc="Utilization"
         expr={
           <>
             f<sub>v</sub> / F<sub>v</sub>'{eq(f3(s.ratio))}
@@ -596,7 +599,7 @@ function ShearRows({ d }: { d: WoodBeamResult }) {
             }
           />
           <TR
-            desc="Utilisation"
+            desc="Utilization"
             expr={
               <>
                 V / V<sub>r</sub>'{eq(f3(d.notch.ratio))}
@@ -618,13 +621,25 @@ function ShearRows({ d }: { d: WoodBeamResult }) {
   );
 }
 
+const like = (b: WoodBeamResult["bearing"][number]) => [f0(b.R), b.lb, b.Cb, b.combo, f3(b.ratio)].join("|");
+
 function BearingRows({ d, names }: { d: WoodBeamResult; names: string[] }) {
   return (
     <>
       <SectionHead title="Bearing perpendicular to grain — NDS 3.10.2" />
-      {d.bearing.map((b) => (
-        <BearingOne key={b.support} b={b} name={names[b.support]} d={d} />
-      ))}
+      {/* supports alike in reaction and bearing print once */}
+      {[...new Set(d.bearing.map(like))].map((k) => {
+        const same = d.bearing.filter((b) => like(b) === k);
+        const list = same.map((b) => names[b.support]);
+        return (
+          <BearingOne
+            key={k}
+            b={same[0]}
+            name={`${list.length > 1 ? "Supports" : "Support"} ${list.join(" and ")}`}
+            d={d}
+          />
+        );
+      })}
     </>
   );
 }
@@ -632,7 +647,7 @@ function BearingRows({ d, names }: { d: WoodBeamResult; names: string[] }) {
 function BearingOne({ b, name, d }: { b: WoodBeamResult["bearing"][number]; name: string; d: WoodBeamResult }) {
   return (
     <>
-      <SubHead title={`Support ${name} — R = ${f0(b.R)} lb (${b.combo})`} />
+      <SubHead title={`${name} — R = ${f0(b.R)} lb (${b.combo})`} />
       <TR
         desc="Bearing area factor"
         expr={
@@ -675,7 +690,7 @@ function BearingOne({ b, name, d }: { b: WoodBeamResult["bearing"][number]; name
         }
       />
       <TR
-        desc="Utilisation"
+        desc="Utilization"
         expr={
           <>
             f<sub>c⊥</sub> / F<sub>c⊥</sub>'{eq(f3(b.ratio))}
@@ -1104,7 +1119,7 @@ function DeflOne({ x, nm, simple }: { x: WoodBeamResult["deflection"][number]; n
         pass={x.totalPass}
       />
       <TR
-        desc="Utilisation (live / total)"
+        desc="Utilization (live / total)"
         expr={
           <>
             {f3(x.liveRatio)} / {f3(x.totalRatio)}
@@ -1200,7 +1215,6 @@ export function WoodMemberSheet({
         />
       ) : null}
       <MaterialRows d={d} />
-      <WoodSection m={d.mat} />
       <FactorTable r={r} />
       <LoadLines lines={r.loadLines} />
       <LoadingDiagram

@@ -129,7 +129,8 @@ export function projectToMarkdown(p: Project): string {
     "",
     "## Project",
   ];
-  const rec = p as unknown as Record<string, unknown>;
+  // the logo is image data, not a field to edit: it stays in the project file
+  const rec = { ...p, info: { ...p.info, logo: undefined } } as unknown as Record<string, unknown>;
   const used = new Set<string>(["members", "software"]);
   const emit = (title: string, keys: string[]) => {
     const out: Array<[string, string]> = [];
