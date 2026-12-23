@@ -9,6 +9,7 @@ import { fmtFtIn } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { autoLink } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
+import { addPacks } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
 
 /** every location as a member of its own, id "<id>#<k>", so each is checked */
@@ -71,9 +72,37 @@ export function isConnected(p: Project): boolean {
   return v;
 }
 
-/** the load path of the placed members taken again from the geometry; links to members off the model stay */
+/** a stud pack made here whose beam or post has moved away */
+const stale = (m: MemberSpec, before: MemberSpec | undefined) => {
+  if (m.kind !== "wall" || before?.kind !== "wall") return undefined;
+  const loaded = (w: typeof m, x: number) => w.links.some((l) => l.kind === "point" && Math.abs((l.x ?? 0) - x) <= 1);
+  const packs = m.packs.filter(
+    (k) => !/^\(\d+\) studs under /.test(k.label ?? "") || loaded(m, k.x) || !loaded(before, k.x),
+  );
+  return packs.length < m.packs.length ? { ...m, packs } : undefined;
+};
+
+/**
+ * The load path of the placed members taken again from the geometry; links to members off the model stay.
+ * A point load on a stud wall gets its (2) studs: without them the wall has no design, and what it carries
+ * does not reach the members below.
+ */
 export function reconnect(p: Project): Project {
-  const { project } = autoLink(unlinked(p));
+  let { project } = autoLink(unlinked(p));
+  const was = new Map(p.members.map((m) => [m.id, m]));
+  const less = project.members.map((m) => stale(m, was.get(m.id)) ?? m);
+  if (less.some((m, i) => m !== project.members[i]))
+    project = autoLink(unlinked({ ...project, members: less })).project;
+  // a wall that gets its design passes point loads on to the wall below: once per story
+  for (let i = 0; i < 12; i++) {
+    const r = addPacks(
+      project,
+      project.members.filter((m) => m.plan).map((m) => m.id),
+      true,
+    );
+    if (!r.packs.length) break;
+    project = autoLink(unlinked(r.project)).project;
+  }
   connected.set(project, true);
   return project;
 }
@@ -140,7 +169,13 @@ function settle(before: Project, after: Project, sizesOnly = false): { project: 
 export function follow(before: Project, after: Project): { project: Project; notes: string[] } {
   if (after === before) return { project: after, notes: [] };
   const r = settle(before, after);
-  return isConnected(before) ? { ...r, project: reconnect(r.project) } : r;
+  if (!isConnected(before)) return r;
+  const project = reconnect(r.project);
+  const had = new Map(r.project.members.map((m) => [m.id, m.kind === "wall" ? m.packs.length : 0]));
+  for (const m of project.members)
+    if (m.kind === "wall" && m.packs.length > had.get(m.id)!)
+      r.notes.push(`${m.mark} ${m.packs.slice(had.get(m.id)).map((k) => `${k.label} at ${fmtFtIn(k.x)}`)}`);
+  return { ...r, project };
 }
 
 /** any other edit: a size changed in the properties changes the clear height of the walls and posts below */

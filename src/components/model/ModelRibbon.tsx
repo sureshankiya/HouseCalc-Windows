@@ -1,0 +1,173 @@
+/** Model tab of the ribbon: set up the grid, draw, modify, check, in the order a model is built. */
+
+import {
+  Copy,
+  createLucideIcon,
+  DoorOpen,
+  FlipHorizontal2,
+  Grid3x3,
+  ListTree,
+  MousePointer2,
+  Move,
+  RotateCw,
+  Ruler,
+  Scissors,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  Waypoints,
+  Workflow,
+  type LucideIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { Command, RibbonGroup, SmallCommand, Stack } from "@/components/shell/Ribbon";
+import type { DrawKind } from "@/lib/modelEdit";
+import { DRAW_GROUPS, TOOL_NAME, TOOL_TIP, type Tool } from "./ModelEditor";
+import type { ModelTools } from "./modelTools";
+
+const icon = (name: string, ...paths: string[]) =>
+  createLucideIcon(
+    name,
+    paths.map((d, i) => ["path", { d, key: String(i) }]),
+  );
+const MEMBER_ICON: LucideIcon[] = [
+  icon("beam", "M3 6h18v4H3z", "M6 10l-2.5 5h5z", "M18 10l-2.5 5h5z"),
+  icon("column", "M9 4h6v14H9z", "M5 21h14", "M7 18h10"),
+  icon("wall", "M3 4h18v16H3z", "M8 4v16", "M12 4v16", "M16 4v16"),
+  icon("joists", "M7 5h14l-4 14H3z", "M10.5 5l-4 14", "M14 5l-4 14", "M17.5 5l-4 14"),
+  icon("footing", "M9 3h6v9H9z", "M4 12h16v7H4z"),
+];
+const MODIFY: [Tool, LucideIcon][] = [
+  ["move", Move],
+  ["copy", Copy],
+  ["mirror", FlipHorizontal2],
+  ["rotate", RotateCw],
+  ["joint", Waypoints],
+  ["divide", Scissors],
+];
+
+export function ModelRibbon({
+  tools,
+  extra,
+  sizing,
+  hasMembers,
+  properties,
+  members,
+}: {
+  tools: ModelTools;
+  /** more set-up commands of the workbench */
+  extra?: ReactNode;
+  /** and after the checks */
+  sizing?: ReactNode;
+  /** something is on the model to act on */
+  hasMembers: boolean;
+  properties: { on: boolean; toggle: () => void };
+  members: { on: boolean; toggle: () => void };
+}) {
+  const { ed, editing, drawer, setDrawer } = tools;
+  const on = (t: Tool) => editing && ed.tool === t;
+  const drawing = on("draw") || on("quick");
+  const panel = (k: "grids" | "path" | "check", Icon: LucideIcon, label: string, title: string) => (
+    <Command
+      icon={Icon}
+      label={label}
+      title={title}
+      on={drawer === k}
+      onClick={() => setDrawer(drawer === k ? undefined : k)}
+    />
+  );
+  return (
+    <>
+      <RibbonGroup name="1 · Set up">
+        {panel("grids", Grid3x3, "Grids & stories", "Grid lines, story heights, frame generator, copy a story")}
+        {extra}
+      </RibbonGroup>
+      <RibbonGroup name="2 · Draw">
+        {DRAW_GROUPS.map(([name, kinds, tip], i) => (
+          <Command
+            key={name}
+            icon={MEMBER_ICON[i]}
+            label={name}
+            title={tip}
+            on={drawing && kinds.includes(ed.draw as DrawKind)}
+            onClick={() => tools.draw(kinds.includes(ed.draw as DrawKind) ? (ed.draw as DrawKind) : kinds[0])}
+          />
+        ))}
+        <Command
+          icon={DoorOpen}
+          label="Door / window"
+          title={TOOL_TIP.opening}
+          on={on("opening")}
+          disabled={!hasMembers}
+          onClick={() => tools.use("opening")}
+        />
+      </RibbonGroup>
+      <RibbonGroup name="3 · Modify">
+        <Command
+          icon={MousePointer2}
+          label="Select"
+          title="Select members: click, Ctrl-click to add, Shift-drag a window. Then assign sections and loads, move or copy"
+          on={on("select")}
+          onClick={() => {
+            tools.setEditing(true);
+            tools.setEdState((x) => ({ ...x, tool: "select" }));
+          }}
+        />
+        {[MODIFY.slice(0, 3), MODIFY.slice(3)].map((col, i) => (
+          <Stack key={i}>
+            {col.map(([t, Icon]) => (
+              <SmallCommand
+                key={t}
+                icon={Icon}
+                label={TOOL_NAME[t]}
+                title={TOOL_TIP[t]}
+                on={on(t)}
+                disabled={!hasMembers}
+                onClick={() => tools.use(t)}
+              />
+            ))}
+          </Stack>
+        ))}
+        <Stack>
+          <SmallCommand
+            icon={Trash2}
+            label="Delete"
+            title="Delete the selected members (Delete key)"
+            disabled={!editing || !ed.sel}
+            onClick={() => tools.remove.current?.()}
+          />
+          <SmallCommand
+            icon={Ruler}
+            label="Measure"
+            title="Measure the plan distance between two points"
+            on={on("measure")}
+            onClick={() => tools.use("measure")}
+          />
+        </Stack>
+      </RibbonGroup>
+      <RibbonGroup name="4 · Check">
+        {panel("check", ShieldCheck, "Check model", "Members without support, overlaps, gaps and lengths that differ")}
+        {panel("path", Workflow, "Load path", "What carries what, down to the footings")}
+        {sizing}
+      </RibbonGroup>
+      <RibbonGroup name="Show">
+        <Stack>
+          <SmallCommand
+            icon={ListTree}
+            label="Member list"
+            title="All members by level; add one without drawing it"
+            on={members.on}
+            onClick={members.toggle}
+          />
+          <SmallCommand
+            icon={SlidersHorizontal}
+            label="Properties"
+            title="Properties of the selected member"
+            on={properties.on}
+            onClick={properties.toggle}
+          />
+        </Stack>
+      </RibbonGroup>
+    </>
+  );
+}

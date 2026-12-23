@@ -6,6 +6,7 @@
 
 import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
+import type { FrameLevel } from "@/lib/etabs";
 import type { FrameResult } from "@/lib/frameModel";
 import { ExchangePanel } from "./ExchangePanel";
 
@@ -21,8 +22,10 @@ export function FramePanel({
   inReport,
   onReport,
   title = "HouseCalc frame",
+  levels,
 }: {
   title?: string;
+  levels: FrameLevel[];
   frame?: FrameResult;
   error?: string;
   on: boolean;
@@ -120,7 +123,7 @@ export function FramePanel({
       {frame ? (
         <div className="max-h-80 overflow-auto">
           {tab === "exchange" ? (
-            <ExchangePanel frame={frame} title={title} />
+            <ExchangePanel frame={frame} title={title} levels={levels} />
           ) : tab === "compare" ? (
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 bg-card">

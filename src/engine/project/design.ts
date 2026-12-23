@@ -361,6 +361,37 @@ function shearWallTop(s: ShearWallSpec, linked: ExtraLoad[]) {
 
 const DRIFT_KINDS = new Set<string>(["joist", "ijoist", "beam", "steelBeam", "wall"]);
 
+/** members designed from their own entries, the criteria and the linked loads alone */
+const SELF_CONTAINED = new Set<MemberSpec["kind"]>(["joist", "rafter", "ijoist", "beam", "wall", "post", "footing"]);
+/**
+ * Results of unchanged members, so an edit designs again only what it reaches. The key is everything the
+ * design reads; other criteria empty it.
+ */
+const designed = new Map<string, AnyResult>();
+let designedFor = "";
+
+function designMember(
+  p: Project,
+  ctx: DesignContext,
+  m: MemberSpec,
+  linked: ExtraLoad[],
+  outcomes: Map<string, DesignOutcome>,
+  lateral: LateralResult | undefined,
+): AnyResult {
+  const alone = SELF_CONTAINED.has(m.kind) && !(m.kind === "footing" && m.locations?.length);
+  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked]) : "";
+  const known = alone ? designed.get(key) : undefined;
+  if (known) return known;
+  const r = designOne(p, ctx, m, linked, outcomes, lateral);
+  markExisting(m, r);
+  markPending(m, r);
+  if (alone) {
+    if (designed.size >= 1000) designed.delete(designed.keys().next().value!);
+    designed.set(key, r);
+  }
+  return r;
+}
+
 function designOne(
   p: Project,
   ctx: DesignContext,
@@ -809,6 +840,11 @@ function markPending(m: MemberSpec, r: AnyResult) {
 
 export function designProject(p: Project): ProjectDesign {
   const ctx = contextOf(p);
+  const basis = JSON.stringify([ctx, p.criteria]);
+  if (basis !== designedFor) {
+    designed.clear();
+    designedFor = basis;
+  }
   let lateral: LateralResult | undefined;
   let lateralError: string | undefined;
   if (p.lateral?.enabled) {
@@ -840,9 +876,7 @@ export function designProject(p: Project): ProjectDesign {
       outcomes.set(id, o);
       try {
         o.linked = linkLoads(p, m, outcomes);
-        o.result = designOne(p, ctx, m, o.linked, outcomes, lateral);
-        markExisting(m, o.result);
-        markPending(m, o.result);
+        o.result = designMember(p, ctx, m, o.linked, outcomes, lateral);
       } catch (e) {
         o.error = e instanceof Error ? e.message : String(e);
       }

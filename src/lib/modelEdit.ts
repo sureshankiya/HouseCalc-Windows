@@ -403,6 +403,21 @@ export function clearHeight(
   return Number.isFinite(lo) ? r3(lo - z) : undefined;
 }
 
+/**
+ * Clear height over a wall: the one along most of it. A beam that lands on the wall or crosses it goes into
+ * a pocket on its stud pack; the top plate stays at the framing along the wall.
+ */
+function clearOver(p: Project, a: P2, b: P2, z: number, skip?: string, all: Inst[] = instances(p)): number | undefined {
+  if (dist(a, b) < 0.1) return clearHeight(p, a, z, skip, all);
+  const n = new Map<number, number>();
+  for (let i = 0; i < 16; i++) {
+    const t = (i + 0.5) / 16;
+    const h = clearHeight(p, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], z, skip, all);
+    if (h !== undefined) n.set(h, (n.get(h) ?? 0) + 1);
+  }
+  return [...n].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0]?.[0];
+}
+
 /** span direction of an area: entered, else along the shorter side */
 const areaDir = (a: P2, b: P2, dir?: "X" | "Y"): "X" | "Y" =>
   dir ?? (Math.abs(b[0] - a[0]) <= Math.abs(b[1] - a[1]) ? "X" : "Y");
@@ -431,8 +446,9 @@ export function drawMember(
     throw new Error("An area needs two opposite corners");
   const dir = shape === "area" ? areaDir(a, end, o.dir) : undefined;
   // walls and posts: up to what is drawn above them, else the story height less the floor framing above
-  const mid: P2 = [(a[0] + end[0]) / 2, (a[1] + end[1]) / 2];
-  const h = STANDING_KINDS.has(base.kind) ? (clearHeight(p, mid, o.z) ?? o.height - floorAbove(p, levelId)) : undefined;
+  const h = STANDING_KINDS.has(base.kind)
+    ? (clearOver(p, a, end, o.z) ?? o.height - floorAbove(p, levelId))
+    : undefined;
   let m = sized(base, a, end, dir, h);
   if (m.kind === "footing" && shape === "line") m = { ...m, type: "strip" };
   // roof framing: peak rise from the pitch over half the width (gable), trusses over the span
@@ -717,13 +733,28 @@ export interface BeamLayout {
   right: number;
 }
 
+/** a beam within the depth of the joists: they hang from its sides and cannot run through it */
+export const isFlush = (beam: Inst, joists: Inst) => beam.top > joists.bottom + 0.1 && beam.bottom < joists.top - 0.1;
+
+/** the line through the middle of a framing area along its members (no direction entered: the longer side) */
+export function centreline({ m, a, b }: Inst): { a: P2; b: P2 } {
+  const dir = m.plan?.dir ?? (Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? "X" : "Y");
+  const mid: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const lo = (c: 0 | 1) => Math.min(a[c], b[c]);
+  const hi = (c: 0 | 1) => Math.max(a[c], b[c]);
+  return dir === "X" ? { a: [lo(0), mid[1]], b: [hi(0), mid[1]] } : { a: [mid[0], lo(1)], b: [mid[0], hi(1)] };
+}
+
 /**
  * Spans of a drawn beam between the posts, columns, walls and lower beams under its line (a bearing
- * within 6 in. of an end is the end); undefined with fewer than two supports.
+ * within 6 in. of an end is the end); undefined with fewer than two supports. A framing area is read along
+ * its centreline: the walls and dropped beams under the joists, and a flush beam at an end.
  */
 export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
-  const me = all.find((i) => i.m.id === m.id && i.k === 0);
-  if (!me) return undefined;
+  const inst = all.find((i) => i.m.id === m.id && i.k === 0);
+  if (!inst) return undefined;
+  const area = AREA.has(m.kind);
+  const me = area ? { ...inst, ...centreline(inst) } : inst;
   const L = dist(me.a, me.b);
   const u: P2 = [(me.b[0] - me.a[0]) / L, (me.b[1] - me.a[1]) / L];
   const along = (q: P2) => (q[0] - me.a[0]) * u[0] + (q[1] - me.a[1]) * u[1];
@@ -731,21 +762,23 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const ts: number[] = [];
   for (const i of all) {
     if (i.m.id === m.id || i.top < me.bottom - MAX_GAP) continue;
+    if (area && (i.m.kind === "post" || i.m.kind === "steelColumn")) continue;
     if (i.m.kind === "post" || i.m.kind === "steelColumn") {
       // a post drawn to the story height still carries the beam it reaches
       if (i.bottom < me.bottom - 1 && Math.abs(off(i.a)) <= PLAN_TOL) ts.push(along(i.a));
       continue;
     }
-    const below = STANDING_KINDS.has(i.m.kind)
-      ? i.bottom < me.bottom - 1
-      : (i.m.kind === "beam" || i.m.kind === "steelBeam") && i.top <= me.bottom + 0.1;
-    if (!below) continue;
+    const beam = i.m.kind === "beam" || i.m.kind === "steelBeam";
+    const flush = area && beam && isFlush(i, me);
+    const below = STANDING_KINDS.has(i.m.kind) ? i.bottom < me.bottom - 1 : beam && i.top <= me.bottom + 0.1;
+    if (!below && !flush) continue;
     const [o1, o2] = [off(i.a), off(i.b)];
     // it crosses the line, or ends on it, at an angle
     if (Math.abs(o1 - o2) < 0.2 * dist(i.a, i.b) || Math.min(o1, o2) > PLAN_TOL || Math.max(o1, o2) < -PLAN_TOL)
       continue;
     const t = Math.max(0, Math.min(1, o1 / (o1 - o2)));
-    ts.push(along(i.a) + t * (along(i.b) - along(i.a)));
+    const x = along(i.a) + t * (along(i.b) - along(i.a));
+    if (below || x < 0.5 || x > L - 0.5) ts.push(x);
   }
   const at: number[] = [];
   for (const t of ts.filter((x) => x > -PLAN_TOL && x < L + PLAN_TOL).sort((a, b) => a - b)) {
@@ -767,8 +800,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
   for (const m of p.members) {
     const pl = m.plan;
     if (pl && STANDING_KINDS.has(m.kind) && m.kind !== "masonryWall") {
-      const mid: P2 = [(pl.x1 + (pl.x2 ?? pl.x1)) / 2, (pl.y1 + (pl.y2 ?? pl.y1)) / 2];
-      const clear = clearHeight(p, mid, pl.z, m.id, all);
+      const clear = clearOver(p, [pl.x1, pl.y1], [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], pl.z, m.id, all);
       const h = m.kind === "wall" ? m.plateHeight : m.kind === "shearWall" ? m.h : "height" in m ? m.height : undefined;
       if (clear !== undefined && h !== undefined && Math.abs(clear - h) > tol)
         out.push({ id: m.id, mark: m.mark, field: "height", drawn: clear, design: r3(h), settable: true });
@@ -783,13 +815,21 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
       if (Math.abs(drawn - design) > tol)
         out.push({ id: m.id, mark: m.mark, field, drawn: r3(drawn), design: r3(design), settable });
     };
-    const total = (x: { spans: number[]; leftCantilever?: number; rightCantilever?: number }) =>
+    type Spanning = { spans: number[]; leftCantilever?: number; rightCantilever?: number };
+    const total = (x: Spanning) =>
       x.spans.reduce((s, v) => s + v, 0) + (x.leftCantilever ?? 0) + (x.rightCantilever ?? 0);
     switch (m.kind) {
+      case "joist":
+      case "ijoist":
+      case "ceilingJoist":
       case "beam":
       case "steelBeam": {
-        const layout = pl.s0 === undefined ? beamLayout(m, all) : undefined;
-        const now = [m.leftCantilever ?? 0, ...m.spans, m.rightCantilever ?? 0];
+        const area = AREA.has(m.kind);
+        const mm: Spanning = m;
+        const found = pl.s0 === undefined ? beamLayout(m, all) : undefined;
+        // the ceiling-joist design has no cantilevers
+        const layout = m.kind === "ceilingJoist" && (found?.left || found?.right) ? undefined : found;
+        const now = [mm.leftCantilever ?? 0, ...m.spans, mm.rightCantilever ?? 0];
         const drawn = layout && [layout.left, ...layout.spans, layout.right];
         if (drawn && (drawn.length !== now.length || drawn.some((v, i) => Math.abs(v - now[i]) > tol))) {
           const one = drawn.length === 3 && !layout.left && !layout.right && now.length === 3 && !now[0] && !now[2];
@@ -797,7 +837,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
             id: m.id,
             mark: m.mark,
             field: one ? "span" : "spans",
-            drawn: r3(L),
+            drawn: r3(area ? ext : L),
             design: r3(total(m)),
             layout,
             // shortcut: 3 continuous spans at most, as the beam design; divide a longer line at a support
@@ -807,15 +847,10 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
         }
         if (drawn) break;
         // a beam drawn longer than its span on purpose carries s0; only a shorter line is wrong then
-        if (pl.s0 === undefined || L < total(m) - tol)
-          add("span", L, total(m), m.spans.length === 1 && !m.leftCantilever && !m.rightCantilever);
+        if (area || pl.s0 === undefined || L < total(m) - tol)
+          add("span", area ? ext : L, total(m), m.spans.length === 1 && !mm.leftCantilever && !mm.rightCantilever);
         break;
       }
-      case "joist":
-      case "ijoist":
-      case "ceilingJoist":
-        add("span", ext, total(m as { spans: number[] }), m.spans.length === 1);
-        break;
       case "rafter":
         if ((pl.rise ?? 0) > 0) add("run", ext / 2, m.run, true);
         break;
@@ -843,7 +878,7 @@ export function setLengthFromModel(p: Project, c: LengthCheck): Project {
   if (c.layout) {
     const { spans, left, right } = c.layout;
     return mapMember(p, c.id, (m) => {
-      if (m.kind !== "beam" && m.kind !== "steelBeam") return m;
+      if (!("spans" in m && "bearing" in m)) return m;
       const b = m.bearing as unknown[];
       const bearing =
         b.length === spans.length + 1 ? b : [b[0], ...spans.slice(1).map(() => b[1] ?? b[0]), b[b.length - 1]];

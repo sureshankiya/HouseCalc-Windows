@@ -23,7 +23,6 @@ import {
   locations,
   parseLength,
   parseSpacings,
-  removeMember,
   setLengthFromModel,
   setLocation,
   shapeOfMember,
@@ -33,14 +32,7 @@ import {
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
-import {
-  deleteGroup,
-  generateFrame,
-  replicateStory,
-  selectBy,
-  type FrameGrid,
-  type SelectRule,
-} from "@/lib/modelGroup";
+import { generateFrame, replicateStory, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
 import { GridTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
@@ -146,37 +138,42 @@ const RULES: [SelectRule, string, boolean][] = [
   ["level", "Same level", true],
 ];
 
-/** measure is with the view tools */
-const TOOL_NAME: Record<Exclude<Tool, "measure">, string> = {
+export const TOOL_NAME: Record<Tool, string> = {
+  measure: "Measure",
   select: "Select",
   draw: "Draw",
-  quick: "Quick draw",
+  quick: "Draw",
   move: "Move",
   joint: "Move joint",
   copy: "Copy",
   rotate: "Rotate",
   mirror: "Mirror",
   divide: "Divide",
-  opening: "Opening",
+  opening: "Door / window",
 };
-const TOOL_TIP: Partial<Record<Tool, string>> = {
+export const TOOL_TIP: Partial<Record<Tool, string>> = {
+  move: "Move the selected members from a base point to a new one",
   copy: "One copy, or an array of copies at equal steps",
-  draw: "Draw a member point by point",
-  quick: "Click a grid line segment, an intersection or a bay, or Shift-drag a window over several",
+  mirror: "Mirrored copies of the selected members about a line",
   joint: "Move a joint with every member end, post, footing and area corner that meets there",
   divide: "Cut a beam, bearing wall or strip footing in two, or into equal parts",
   rotate: "Turn the selection about a point, or copy it around the point at equal angles",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
 };
 /** tools that act on the selected members */
-const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
+export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
 
-export const DRAW_GROUPS: [string, DrawKind[]][] = [
-  ["Beams", ["beam", "header", "ridge", "steelBeam"]],
-  ["Columns", ["post", "steelColumn"]],
-  ["Walls", ["wall", "shearWall", "cmuWall", "concreteWall"]],
-  ["Framing areas", ["joist", "ijoist", "ceilingJoist", "rafter", "woodTruss", "truss"]],
-  ["Foundations", ["pad", "footing"]],
+/** the kinds of member behind each Draw command, the usual one first */
+export const DRAW_GROUPS: [name: string, kinds: DrawKind[], tip: string][] = [
+  ["Beam", ["beam", "header", "ridge", "steelBeam"], "Wood beam, header, ridge beam or steel beam"],
+  ["Column", ["post", "steelColumn"], "Wood post or steel column, from the work level up to what is above"],
+  ["Wall", ["wall", "shearWall", "cmuWall", "concreteWall"], "Stud bearing wall, shear wall, CMU or concrete wall"],
+  [
+    "Joists / roof",
+    ["joist", "ijoist", "ceilingJoist", "rafter", "woodTruss", "truss"],
+    "Floor joists, I-joists, ceiling joists, rafters or trusses over an area",
+  ],
+  ["Footing", ["pad", "footing"], "Pad or strip footing"],
 ];
 
 export function ModelEditor({
@@ -189,6 +186,7 @@ export function ModelEditor({
   onEdit,
   onSelect,
   onPoint,
+  onDelete,
   part = "tools",
 }: {
   /** tools: the tool row and the selection (above the 3D view); settings: grids, levels, model ↔ design */
@@ -205,6 +203,8 @@ export function ModelEditor({
   onSelect: (id: string) => void;
   /** a typed point: false when the text is not one */
   onPoint: (text: string) => boolean;
+  /** delete the selection */
+  onDelete: () => void;
 }) {
   const rows = levelRows(project, datums);
   const sp = spacingsOf(project.grids);
@@ -298,78 +298,13 @@ export function ModelEditor({
     onSelect(made[0].id);
   };
 
+  const group = DRAW_GROUPS.find(([, kinds]) => kinds.includes(loc ? "beam" : (ed.draw as DrawKind)));
+  const pts = !["select", "quick", "divide", "opening"].includes(ed.tool);
   const tools = (
-    // fixed lines whatever the tool: a row that wraps would move the 3D view under the pointer
-    <div className="shrink-0 space-y-1.5 border-b border-border bg-card px-2 py-1.5">
-      <div className="flex h-7 items-center gap-2 overflow-x-auto whitespace-nowrap">
-        <div className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
-          {(Object.keys(TOOL_NAME) as (keyof typeof TOOL_NAME)[]).map((t) => {
-            const off = ON_SELECTION.has(t) && !ed.sel;
-            return (
-              <button
-                key={t}
-                type="button"
-                className={`px-1.5 py-1 text-xs disabled:opacity-40 ${ed.tool === t ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`}
-                aria-pressed={ed.tool === t}
-                disabled={off}
-                title={off ? "Select a member location first" : TOOL_TIP[t]}
-                onClick={() => setEd({ tool: t })}
-              >
-                {TOOL_NAME[t]}
-              </button>
-            );
-          })}
-        </div>
-        {ed.tool === "quick" && !loc ? (
-          <select
-            className={`${sel_} w-40 shrink-0`}
-            value={ed.marks}
-            aria-label="Marks"
-            onChange={(e) => setEd({ marks: e.target.value as EditState["marks"] })}
-          >
-            <option value="typical">One mark per length</option>
-            <option value="new">A mark each</option>
-          </select>
-        ) : null}
-        {["select", "quick", "divide", "opening"].includes(ed.tool) ? null : (
-          <>
-            {ed.tool === "measure" || ed.tool === "rotate" ? null : (
-              <label className={chk}>
-                <input type="checkbox" checked={ed.ortho} onChange={(e) => setEd({ ortho: e.target.checked })} /> Ortho
-              </label>
-            )}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (onPoint(point)) setPoint("");
-              }}
-            >
-              <label
-                className={chk}
-                title={`Type a point and press Enter: 12, 16'-6" from the origin; @4, 0 from the last point`}
-              >
-                X, Y
-                <input
-                  className={`${inp} w-24`}
-                  value={point}
-                  placeholder="12, 16 or @4, 0"
-                  aria-label="Point X, Y"
-                  onChange={(e) => setPoint(e.target.value)}
-                />
-              </label>
-            </form>
-          </>
-        )}
-        <button
-          type="button"
-          className="ml-auto shrink-0 rounded p-1 hover:bg-muted"
-          title="Undo and redo: Ctrl+Z, Ctrl+Y. Esc cancels the picked points, then clears the selection. Delete removes the selection. Lengths can be typed as 12.5, 12'-6&quot; or 25 / 2."
-          aria-label="Editing keys"
-        >
-          <CircleHelp className="h-3.5 w-3.5" aria-hidden />
-        </button>
-      </div>
-      <div className="flex h-7 items-center gap-2 overflow-x-auto whitespace-nowrap">
+    // one line whatever the tool: a row that wraps would move the 3D view under the pointer
+    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-amber-50/60 px-2 text-xs">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap py-1">
+        <b className="shrink-0">{TOOL_NAME[ed.tool]}</b>
         {drawing ? (
           <>
             <select
@@ -378,8 +313,8 @@ export function ModelEditor({
               onChange={(e) => setEd({ draw: e.target.value, section: "" })}
               aria-label="Draw"
             >
-              {DRAW_GROUPS.map(([g, kinds]) => (
-                <optgroup key={g} label={`New — ${g}`}>
+              {(group ? [group] : DRAW_GROUPS).map(([g, kinds]) => (
+                <optgroup key={g} label="New member">
                   {kinds.map((k) => (
                     <option key={k} value={k}>
                       {DRAW_LABEL[k]}
@@ -388,7 +323,7 @@ export function ModelEditor({
                 </optgroup>
               ))}
               {project.members.length ? (
-                <optgroup label="Another location of (typical, same design)">
+                <optgroup label="One more place of (same design)">
                   {project.members
                     .filter((m) => !["connector", "diaphragm", "transfer", "uplift", "holdownFooting"].includes(m.kind))
                     .map((m) => (
@@ -408,10 +343,39 @@ export function ModelEditor({
                 onChange={(section) => setEd({ section })}
               />
             )}
+            <span className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
+              {(
+                [
+                  ["quick", "On grid", { point: "grid intersections", line: "grid line segments", area: "grid bays" }],
+                  ["draw", "By points", { point: "a point", line: "start and end point", area: "two corners" }],
+                ] as const
+              ).map(([t, label, what]) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={ed.tool === t}
+                  title={`Click ${what[shape]}`}
+                  className={`px-2 py-1 ${ed.tool === t ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`}
+                  onClick={() => setEd({ tool: t })}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
           </>
+        ) : ed.tool === "select" || ON_SELECTION.has(ed.tool) ? (
+          sel ? (
+            <span title={ids.map(mark).join(", ")}>
+              {refs.length > 1
+                ? `${refs.length} members (${ids.length} mark${ids.length === 1 ? "" : "s"})`
+                : `${sel.m.mark}${nLoc > 1 ? `, place ${sel.k + 1} of ${nLoc}` : ""}`}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Nothing selected</span>
+          )
         ) : null}
         <select
-          className={`${sel_} w-36 shrink-0`}
+          className={`${sel_} w-44 shrink-0`}
           title="Work level"
           value={ed.levelId}
           onChange={(e) => setEd({ levelId: e.target.value })}
@@ -426,11 +390,6 @@ export function ModelEditor({
         <label className={chk} title="Show the work level alone from above, with the walls and posts that carry it">
           <input type="checkbox" checked={ed.planOnly} onChange={(e) => setEd({ planOnly: e.target.checked })} /> Plan
         </label>
-        {drawing ? (
-          <span title="Offset, ft. Beams, framing areas and footings: top (trusses: bearing) above the level datum; negative below. Walls and posts stand on the datum.">
-            <Len label="Offset" value={ed.offset} onChange={(v) => setEd({ offset: v })} />
-          </span>
-        ) : null}
         {drawing && shape === "area" ? (
           <label className={chk}>
             Span
@@ -443,11 +402,6 @@ export function ModelEditor({
               <option value="X">X</option>
               <option value="Y">Y</option>
             </select>
-          </label>
-        ) : null}
-        {ed.tool === "draw" && shape === "line" ? (
-          <label className={chk} title="The next one starts at the end of the last; Esc ends the run">
-            <input type="checkbox" checked={ed.chain} onChange={(e) => setEd({ chain: e.target.checked })} /> Continuous
           </label>
         ) : null}
         {ed.tool === "joint" ? (
@@ -547,136 +501,153 @@ export function ModelEditor({
             <option value="new">New mark (own design)</option>
           </select>
         ) : null}
+        {pts ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (onPoint(point)) setPoint("");
+            }}
+          >
+            <label
+              className={chk}
+              title={`Type a point and press Enter: 12, 16'-6" from the origin; @4, 0 from the last point`}
+            >
+              X, Y
+              <input
+                className={`${inp} w-24`}
+                value={point}
+                placeholder="12, 16 or @4, 0"
+                aria-label="Point X, Y"
+                onChange={(e) => setPoint(e.target.value)}
+              />
+            </label>
+          </form>
+        ) : null}
+        {ed.tool === "select" ? pickBy : null}
       </div>
-
-      <div className="flex h-7 items-center gap-2 whitespace-nowrap text-xs">
-        {sel ? (
-          <>
-            {refs.length > 1 ? (
-              <span title={ids.map(mark).join(", ")}>
-                <b>{refs.length} selected</b>{" "}
-                <span className="text-muted-foreground">
-                  ({ids.length} mark{ids.length === 1 ? "" : "s"}, {sel.m.mark} first)
-                </span>
-              </span>
-            ) : (
-              <span>
-                <b>{sel.m.mark}</b>
-                {nLoc > 1 ? (
-                  <span className="text-muted-foreground">
-                    {" "}
-                    {sel.k + 1} of {nLoc}
-                  </span>
-                ) : null}
-              </span>
-            )}
-            <Popover label="Assign ▾">
-              <AssignPanel key={sel.id} project={project} main={sel.m} ids={ids} onEdit={onEdit} />
-            </Popover>
-            <Popover label="Edit ▾">
-              <button type="button" className={btn} onClick={() => onSelect(sel.id)}>
-                Open in Properties
-              </button>
-              {refs.length > 1 && canDivide(sel.m) ? (
-                <button
-                  type="button"
-                  className={btn}
-                  title="Beams or bearing walls drawn end to end on one line, of one section, become one member"
-                  onClick={() => take((p) => joinMembers(p, refs))}
-                >
-                  Join into {sel.m.mark}
-                </button>
-              ) : refs.length === 1 && nLoc > 1 ? (
-                <button
-                  type="button"
-                  className={btn}
-                  title="This location becomes a member of its own, with the same section and loads"
-                  onClick={() =>
-                    take((p) => {
-                      const r = ownMark(p, refs[0]);
-                      return { project: r.project, refs: [{ id: r.id, k: 0 }] };
-                    })
-                  }
-                >
-                  Give this location its own mark
-                </button>
-              ) : null}
-              {project.grids?.length ? (
-                <button
-                  type="button"
-                  className={btn}
-                  title="Ends and corners within 6 in. of a grid line are put on it"
-                  onClick={() => {
-                    const { n } = alignToGrid(project, refs);
-                    onEdit(
-                      (p) => alignToGrid(p, refs).project,
-                      n ? `${n} put on the grid.` : "Already on the grid, or more than 6 in. off.",
-                    );
-                  }}
-                >
-                  Put the ends on the grid
-                </button>
-              ) : null}
-              {project.members.some((m) => m.kind === "wall" && ids.includes(m.id)) ? (
-                <button
-                  type="button"
-                  className={btn}
-                  title="(2) studs under every point load on the selected bearing walls that has no stud pack within 1 ft"
-                  onClick={() => {
-                    const { packs } = addPacks(project, ids);
-                    onEdit(
-                      (p) => addPacks(p, ids).project,
-                      packs.length
-                        ? `Added ${packs.join("; ")}.`
-                        : "No stud pack added: every point load has one, or a member is carried by the wall's header jambs (add it in Properties).",
-                    );
-                  }}
-                >
-                  Stud packs under point loads
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className={btn}
-                title="Take the selected locations off the model (Delete key). Designs and sheets stay."
-                onClick={() => {
-                  onEdit((p) => deleteGroup(p, refs));
-                  setEd({ sel: undefined, more: [] });
-                }}
-              >
-                Remove from the model
-              </button>
-              {refs.length === 1 ? (
-                <button
-                  type="button"
-                  className={`${btn} text-red-700`}
-                  onClick={() => {
-                    if (!window.confirm(`Delete member ${sel.m.mark} (every location, its design and its links)?`))
-                      return;
-                    onEdit((p) => removeMember(p, sel.id));
-                    setEd({ sel: undefined, more: [] });
-                  }}
-                >
-                  Delete member {sel.m.mark}
-                </button>
-              ) : null}
-            </Popover>
-            {refs.length === 1
-              ? coordinates(sel).map(([name, v, to]) => (
+      {drawing || pts ? (
+        <Popover label="More ▾" right>
+          {drawing ? (
+            <span title="Offset, ft. Beams, framing areas and footings: top (trusses: bearing) above the level datum; negative below. Walls and posts stand on the datum.">
+              <Len label="Offset" value={ed.offset} onChange={(v) => setEd({ offset: v })} />
+            </span>
+          ) : null}
+          {ed.tool === "quick" && !loc ? (
+            <select
+              className={`${sel_} w-40 shrink-0`}
+              value={ed.marks}
+              aria-label="Marks"
+              onChange={(e) => setEd({ marks: e.target.value as EditState["marks"] })}
+            >
+              <option value="typical">One mark per length</option>
+              <option value="new">A mark each</option>
+            </select>
+          ) : null}
+          {ed.tool === "draw" && shape === "line" ? (
+            <label className={chk} title="The next one starts at the end of the last; Esc ends the run">
+              <input type="checkbox" checked={ed.chain} onChange={(e) => setEd({ chain: e.target.checked })} />{" "}
+              Continuous
+            </label>
+          ) : null}
+          {pts && ed.tool !== "measure" && ed.tool !== "rotate" ? (
+            <label className={chk}>
+              <input type="checkbox" checked={ed.ortho} onChange={(e) => setEd({ ortho: e.target.checked })} /> Ortho:
+              along X or Y only
+            </label>
+          ) : null}
+        </Popover>
+      ) : null}
+      {sel && ed.tool === "select" ? (
+        <>
+          <Popover label="Section & loads ▾" right>
+            <AssignPanel key={sel.id} project={project} main={sel.m} ids={ids} onEdit={onEdit} />
+          </Popover>
+          <Popover label="Edit ▾" right>
+            {refs.length === 1 ? (
+              <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+                {coordinates(sel).map(([name, v, to]) => (
                   <Len
                     key={`${sel.id}#${sel.k}${name}`}
                     label={name}
                     value={v}
                     onChange={(x) => onEdit((p) => setLocation(p, refs[0], ...to(x)))}
                   />
-                ))
-              : null}
-          </>
-        ) : (
-          <span className="text-muted-foreground">No member selected</span>
-        )}
-        {pickBy}
-      </div>
+                ))}
+              </div>
+            ) : null}
+            <button type="button" className={btn} onClick={() => onSelect(sel.id)}>
+              Open in Properties
+            </button>
+            {refs.length > 1 && canDivide(sel.m) ? (
+              <button
+                type="button"
+                className={btn}
+                title="Beams or bearing walls drawn end to end on one line, of one section, become one member"
+                onClick={() => take((p) => joinMembers(p, refs))}
+              >
+                Join into {sel.m.mark}
+              </button>
+            ) : refs.length === 1 && nLoc > 1 ? (
+              <button
+                type="button"
+                className={btn}
+                title="This location becomes a member of its own, with the same section and loads"
+                onClick={() =>
+                  take((p) => {
+                    const r = ownMark(p, refs[0]);
+                    return { project: r.project, refs: [{ id: r.id, k: 0 }] };
+                  })
+                }
+              >
+                Give this location its own mark
+              </button>
+            ) : null}
+            {project.grids?.length ? (
+              <button
+                type="button"
+                className={btn}
+                title="Ends and corners within 6 in. of a grid line are put on it"
+                onClick={() => {
+                  const { n } = alignToGrid(project, refs);
+                  onEdit(
+                    (p) => alignToGrid(p, refs).project,
+                    n ? `${n} put on the grid.` : "Already on the grid, or more than 6 in. off.",
+                  );
+                }}
+              >
+                Put the ends on the grid
+              </button>
+            ) : null}
+            {project.members.some((m) => m.kind === "wall" && ids.includes(m.id)) ? (
+              <button
+                type="button"
+                className={btn}
+                title="(2) studs under every point load on the selected bearing walls that has no stud pack within 1 ft"
+                onClick={() => {
+                  const { packs } = addPacks(project, ids);
+                  onEdit(
+                    (p) => addPacks(p, ids).project,
+                    packs.length
+                      ? `Added ${packs.join("; ")}.`
+                      : "No stud pack added: every point load has one, or a member is carried by the wall's header jambs (add it in Properties).",
+                  );
+                }}
+              >
+                Stud packs under point loads
+              </button>
+            ) : null}
+            <button type="button" className={`${btn} text-red-700`} onClick={onDelete}>
+              Delete{refs.length > 1 ? ` ${refs.length} members` : ` ${sel.m.mark}${nLoc > 1 ? " here" : ""}`}
+            </button>
+          </Popover>
+        </>
+      ) : null}
+      <span
+        className="shrink-0 p-1"
+        title="Esc cancels the picked points, then clears the selection. Delete removes the selection. Ctrl+Z and Ctrl+Y undo and redo. Lengths can be typed as 12.5, 12'-6&quot; or 25 / 2."
+      >
+        <CircleHelp className="h-3.5 w-3.5" aria-label="Editing keys" />
+      </span>
     </div>
   );
   if (part === "settings")

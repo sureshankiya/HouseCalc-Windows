@@ -6,8 +6,8 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import { findLoadPath } from "./loadPath";
-import { locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
+import { findLoadPath, instances, type Inst } from "./loadPath";
+import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
 
 export interface Finding {
   kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span";
@@ -85,6 +85,38 @@ export function drawingSlips(p: Project): Finding[] {
   return out;
 }
 
+/** joists drawn straight through a beam at their own height: they are not cut there, so it gets none of their load */
+function throughBeams(all: Inst[]): Finding[] {
+  const beams = all.filter((i) => i.m.kind === "beam" || i.m.kind === "steelBeam");
+  return all
+    .filter((j) => ["joist", "ijoist", "ceilingJoist"].includes(j.m.kind))
+    .flatMap((j) => {
+      const c = centreline(j);
+      const L = dist(c.a, c.b);
+      const u: P2 = [(c.b[0] - c.a[0]) / L, (c.b[1] - c.a[1]) / L];
+      const half = (u[0] ? Math.abs(j.b[1] - j.a[1]) : Math.abs(j.b[0] - j.a[0])) / 2;
+      const on = (v: P2) => [
+        (v[0] - c.a[0]) * u[0] + (v[1] - c.a[1]) * u[1],
+        (v[0] - c.a[0]) * u[1] - (v[1] - c.a[1]) * u[0],
+      ];
+      return beams.flatMap((b): Finding[] => {
+        const [[s1, o1], [s2, o2]] = [on(b.a), on(b.b)];
+        const wide = Math.min(half, Math.max(o1, o2)) - Math.max(-half, Math.min(o1, o2));
+        if (!isFlush(b, j) || wide < 1 || Math.min(s1, s2) < 0.5 || Math.max(s1, s2) > L - 0.5) return [];
+        return [
+          {
+            kind: "Overlap",
+            refs: [
+              { id: j.m.id, k: j.k },
+              { id: b.m.id, k: b.k },
+            ],
+            text: `${j.m.mark} runs through ${b.m.mark}, which is at the same height, and puts no load on it. Draw the joists as two areas that end at ${b.m.mark}, or lower ${b.m.mark} under them`,
+          },
+        ];
+      });
+    });
+}
+
 /** the drawing, the design of each placed member and the load path */
 export function checkModel(p: Project, design: ProjectDesign): Finding[] {
   const all = locations(p);
@@ -96,6 +128,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
   };
   return [
     ...drawingSlips(p),
+    ...throughBeams(instances(p, design)),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
     ...all
       .filter((l) => l.k === 0 && design.outcomes.get(l.id)?.error)
@@ -107,7 +140,11 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     ...findLoadPath(p, design).issues.map((i) => ({
       kind: i.gap ? ("Not supported" as const) : ("Span" as const),
       refs: [placeOf(i.memberId, i.at)],
-      text: `${i.mark}, ${i.support}: ${i.text}`,
+      text: `${i.mark}, ${i.support}: ${i.text}${
+        i.gap && i.support === "Ridge"
+          ? ". Draw a ridge beam on posts or walls, or set the ridge to a board with ceiling-joist ties in Properties"
+          : ""
+      }`,
     })),
   ];
 }

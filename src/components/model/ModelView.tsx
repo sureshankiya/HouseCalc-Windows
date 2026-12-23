@@ -11,20 +11,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Camera,
-  Eye,
-  EyeOff,
-  Focus,
-  Maximize,
-  Pause,
-  Pencil,
-  Play,
-  Ruler,
-  Scan,
-  ScanEye,
-  SquareDashed,
-} from "lucide-react";
+import { Camera, Focus, Maximize, Pause, Pencil, Play, Scan } from "lucide-react";
 import type * as T from "three";
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
@@ -39,6 +26,7 @@ import { copyGroup, deleteGroup, mirrorGroup, moveGroup, rotateGroup, sameLoc } 
 import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
 import { ModelEditor, selection, type EditState } from "./ModelEditor";
+import type { ModelTools } from "./modelTools";
 import { CheckPanel } from "./CheckPanel";
 import { GeometryTable } from "./GeometryTable";
 import {
@@ -46,6 +34,7 @@ import {
   levelRows,
   locations,
   parsePoint,
+  removeMember,
   shapeOfMember,
   snapPoint,
   toSeg,
@@ -206,9 +195,15 @@ export function ModelView({
   activeId,
   onSelect,
   onProject,
+  tools,
+  onEditing,
 }: {
   project: Project;
   design: ProjectDesign;
+  /** editing state, shared with the Model ribbon */
+  tools: ModelTools;
+  /** editing switched in the view */
+  onEditing: (on: boolean) => void;
   activeId?: string;
   onSelect: (id: string) => void;
   /** change the project from the load-path panel (links, model builder, connectors) */
@@ -232,7 +227,7 @@ export function ModelView({
     () => (frameRun.frame ? frameView(frameRun.frame, design, from) : undefined),
     [frameRun, design, from],
   );
-  const [editing, setEditing] = useState(false);
+  const { editing, ed, setEdState, drawer, setDrawer, place, remove: removeRef } = tools;
   // drawing starts on the grid alone, without the house shell of the lateral template
   const bare = editing && !project.members.some((x) => x.plan);
   const model = useMemo(() => {
@@ -279,7 +274,6 @@ export function ModelView({
   /** diagram scale and the animated deflected shape */
   const [amp, setAmp] = useState(1);
   const [play, setPlay] = useState(false);
-  const [drawer, setDrawer] = useState<"grids" | "frame" | "path" | "check" | "tables" | undefined>();
   /** section cuts: keep below the plan cut elevation / behind the vertical section at plan Y (ft) */
   const [cutZ, setCutZ] = useState<number | undefined>();
   const [cutY, setCutY] = useState<number | undefined>();
@@ -294,27 +288,6 @@ export function ModelView({
   const [level, setLevel] = useState("all");
 
   // ----- model editing (physical view): tools, work level, picked points
-  const [ed, setEdState] = useState<EditState>(() => ({
-    tool: "select",
-    draw: "beam",
-    section: "",
-    marks: "typical",
-    chain: false,
-    stack: true,
-    parts: 0,
-    planOnly: false,
-    levelId: project.structures[0]?.levels[0]?.id ?? "",
-    offset: 0,
-    dir: "auto",
-    ortho: true,
-    copy: "typical",
-    dz: 0,
-    count: 1,
-    angle: 90,
-    turns: 0,
-    opening: { type: "window", width: 4, head: 6.875, sill: 3 },
-    more: [],
-  }));
   const setEd = (patch: Partial<EditState>) => {
     pending.current = [];
     setNPend(0);
@@ -323,11 +296,19 @@ export function ModelView({
       setLevel("all");
       setViewRef.current?.(patch.planOnly ? "plan" : "iso");
     }
+    if ((patch.tool === "draw" || patch.tool === "quick") && project.grids?.length) place.current = patch.tool;
     setEdState((x) => ({ ...x, ...patch }));
   };
   const pending = useRef<P2[]>([]);
   const [nPend, setNPend] = useState(0);
   const [editMsg, setEditMsg] = useState("");
+  // a tool picked on the ribbon starts afresh; editing is in the physical view
+  useEffect(() => {
+    pending.current = [];
+    setNPend(0);
+    setEditMsg("");
+    if (editing) setMode("physical");
+  }, [editing, ed.tool, ed.draw]);
 
   const presentTypes = useMemo(
     () => LOAD_TYPES.filter((t) => model?.members.some((m) => (m.analytical.element?.loads[t]?.length ?? 0) > 0)),
@@ -380,8 +361,8 @@ export function ModelView({
                 ? step("Click the first corner.", "Click the opposite corner (Esc: cancel).")
                 : step("Click the start point.", "Click the end point (Esc: cancel)."),
           quick: !targets.length
-            ? "Quick draw works on the grid: set up the grid lines first (Grids, levels & frame generator)."
-            : `Click ${{ point: "a grid intersection", line: "a grid line segment", area: "a bay" }[shape]}, or Shift-drag a window over several.`,
+            ? "There is no grid yet: set up the grid lines first (Grids & stories), or draw by points."
+            : `Click ${{ point: "a grid intersection", line: "a grid line segment", area: "a bay" }[shape]}${workRow && !elev ? ` for ${workRow.name}` : ""}, or Shift-drag a window over several.`,
           joint: step("Click the joint to move.", "Click its new position (Esc: cancel)."),
           divide: ed.parts ? "Click the member to divide." : "Click the member where it is to be cut.",
           move: step("Click the base point.", "Click the new position of the base point."),
@@ -594,7 +575,24 @@ export function ModelView({
     const { ed: s, project: p } = editRef.current;
     if (editing && activeId && s.sel?.id !== activeId && locations(p).some((l) => l.id === activeId))
       setEdState((x) => ({ ...x, sel: { id: activeId, k: 0 }, more: [] }));
-  }, [editing, activeId]);
+  }, [editing, activeId, setEdState]);
+  /** take the selection off the model; a design left without a place goes too, unless it is kept */
+  removeRef.current = () => {
+    const refs = selection(ed);
+    if (!refs.length) return;
+    const after = deleteGroup(project, refs);
+    const off = project.members.filter(
+      (m) => refs.some((r) => r.id === m.id) && !after.members.find((x) => x.id === m.id)?.plan,
+    );
+    const marks = off.map((m) => m.mark);
+    const all =
+      off.length > 0 &&
+      window.confirm(
+        `Delete the design and calculation sheet of ${marks.slice(0, 12).join(", ")}${marks.length > 12 ? ` and ${marks.length - 12} more` : ""} too?\n\nOK: delete everything. Cancel: take ${off.length > 1 ? "them" : "it"} off the model and keep the design.`,
+      );
+    edit((p) => (all ? off : []).reduce((q, m) => removeMember(q, m.id), deleteGroup(p, refs)));
+    setEdState((x) => ({ ...x, sel: undefined, more: [] }));
+  };
   /** a point typed in the editor: "12, 16" or "@4, 0" from the last picked point */
   const typePoint = (text: string): boolean => {
     const at = parsePoint(text, pending.current[pending.current.length - 1]);
@@ -616,15 +614,13 @@ export function ModelView({
           pending.current = [];
           setNPend(0);
         } else setEdState((x) => ({ ...x, sel: undefined, more: [], tool: "select" }));
-      } else if ((e.key === "Delete" || e.key === "Backspace") && s.sel) {
-        editRef.current.edit((p) => deleteGroup(p, selection(s)));
-        setEdState((x) => ({ ...x, sel: undefined, more: [] }));
-      } else return;
+      } else if ((e.key === "Delete" || e.key === "Backspace") && s.sel) removeRef.current?.();
+      else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
+  }, [editing, removeRef, setEdState]);
 
   // deflected shape swinging between the two extremes; still at full scale when stopped
   useEffect(() => {
@@ -2063,6 +2059,7 @@ export function ModelView({
         onEdit={edit}
         onSelect={onSelect}
         onPoint={typePoint}
+        onDelete={() => removeRef.current?.()}
       />
     ) : null;
   if (!model)
@@ -2088,6 +2085,7 @@ export function ModelView({
   );
   const picked = editing && ed.sel ? [...new Set(selection(ed).map((r) => r.id))] : activeId ? [activeId] : [];
   const allIds = [...new Set([...model.members, ...model.framing].map((m) => m.id))];
+  const shownActive = !!activeId && allIds.includes(activeId);
   const savePng = () =>
     snapRef.current?.().toBlob((b) => {
       if (!b) return;
@@ -2153,7 +2151,7 @@ export function ModelView({
               className={seg(mode === k)}
               onClick={() => {
                 setMode(k);
-                if (k !== "physical") setEditing(false);
+                if (k !== "physical") onEditing(false);
               }}
             >
               {{ physical: "Physical", analytical: "Analytical", results: "Results" }[k]}
@@ -2164,32 +2162,15 @@ export function ModelView({
           <button
             type="button"
             className={`flex items-center gap-1 rounded border px-2 py-1 text-xs ${editing ? "border-amber-600 bg-amber-50 font-semibold" : "border-border hover:bg-muted"}`}
-            title="Draw, move, copy, rotate, mirror and delete members on the structural grid (physical view)"
-            onClick={() => {
-              if (!editing) setMode("physical");
-              setEditing(!editing);
-              setDrawer(!editing && !project.grids?.length && !model.members.length ? "grids" : undefined);
-              pending.current = [];
-              setNPend(0);
-              setEditMsg("");
-            }}
+            aria-pressed={editing}
+            title={editing ? "Stop editing" : "Draw and change members: the tools are on the Model tab"}
+            onClick={() => onEditing(!editing)}
           >
             <Pencil className="h-3.5 w-3.5" aria-hidden />
-            {editing ? "Editing — done" : "Edit model"}
+            {editing ? "Editing" : "Edit model"}
           </button>
         ) : null}
-        {mode === "physical" ? (
-          <select
-            className={sel}
-            value={colorBy}
-            onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
-            aria-label="Colour by"
-          >
-            <option value="material">Colour: material</option>
-            <option value="type">Colour: member type</option>
-            <option value="check">Colour: check result</option>
-          </select>
-        ) : mode === "analytical" ? (
+        {mode === "physical" ? null : mode === "analytical" ? (
           <select
             className={sel}
             value={loadCase}
@@ -2323,31 +2304,19 @@ export function ModelView({
           disabled={!activeId}
           onClick={() => setViewRef.current?.(undefined, true)}
         />
-        {editing ? (
-          <IconButton
-            icon={Ruler}
-            title="Measure the plan distance between two points"
-            on={ed.tool === "measure"}
-            onClick={() => setEd({ tool: ed.tool === "measure" ? "select" : "measure" })}
-          />
-        ) : null}
-        <IconButton icon={SquareDashed} title="Perspective projection" on={persp} onClick={() => setPersp(!persp)} />
-        <span className="mx-1 h-5 w-px bg-border" />
-        <IconButton
-          icon={ScanEye}
-          title="Isolate the selection"
-          disabled={!activeId || !allIds.includes(activeId)}
-          onClick={() => setHidden(new Set(allIds.filter((id) => !picked.includes(id))))}
-        />
-        <IconButton
-          icon={EyeOff}
-          title="Hide the selection"
-          disabled={!activeId || !allIds.includes(activeId)}
-          onClick={() => setHidden(new Set([...hidden, ...picked]))}
-        />
-        <IconButton icon={Eye} title="Show all members" disabled={!hidden.size} onClick={() => setHidden(new Set())} />
-        <span className="mx-1 h-5 w-px bg-border" />
         <Popover label="Display ▾">
+          {mode === "physical" ? (
+            <select
+              className={sel}
+              value={colorBy}
+              onChange={(e) => setColorBy(e.target.value as typeof colorBy)}
+              aria-label="Colour by"
+            >
+              <option value="material">Colour: material</option>
+              <option value="type">Colour: member type</option>
+              <option value="check">Colour: check result</option>
+            </select>
+          ) : null}
           {model.memberLevels.length > 1 ? (
             <select
               className={sel}
@@ -2394,12 +2363,36 @@ export function ModelView({
               flag("Node numbers", nodeNos, setNodeNos)
             )}
             {flag("Black & white", bw, setBw)}
+            {flag("Perspective", persp, setPersp)}
             {model.roof && (!model.members.length || editing) ? (
               <>
                 {flag("Roof", roof, setRoof)}
                 {flag("Diaphragms", floors, setFloors)}
               </>
             ) : null}
+          </div>
+          <div className="flex gap-1.5 border-t border-border pt-2">
+            {(
+              [
+                [
+                  "Isolate selection",
+                  !shownActive,
+                  () => setHidden(new Set(allIds.filter((id) => !picked.includes(id)))),
+                ],
+                ["Hide selection", !shownActive, () => setHidden(new Set([...hidden, ...picked]))],
+                ["Show all", !hidden.size, () => setHidden(new Set())],
+              ] as const
+            ).map(([name, off, go]) => (
+              <button
+                key={name}
+                type="button"
+                disabled={off}
+                className="flex-1 rounded border border-border px-1 py-1 text-xs hover:bg-muted disabled:opacity-40"
+                onClick={go}
+              >
+                {name}
+              </button>
+            ))}
           </div>
         </Popover>
         <Popover label={cutZ !== undefined || cutY !== undefined ? "Section ●" : "Section ▾"}>
@@ -2437,6 +2430,15 @@ export function ModelView({
           style={{ display: "none" }}
           className="pointer-events-none absolute z-10 max-w-[230px] rounded border border-slate-400 bg-white/95 px-1.5 py-0.5 text-[11px] text-black shadow"
         />
+        {editing && !project.members.some((m) => m.plan) ? (
+          <ol className="pointer-events-none absolute left-2 top-2 list-decimal space-y-0.5 rounded border border-border bg-white/95 py-2 pl-7 pr-3 text-xs shadow-sm">
+            <li>Pick Column or Wall on the ribbon and click the grid.</li>
+            <li>Choose the level in the bar above, then draw beams, joists and roof on it.</li>
+            <li>Add the footings on the lowest level.</li>
+            <li>Select members to give them a section and loads.</li>
+            <li>Check model: anything without support is listed.</li>
+          </ol>
+        ) : null}
         {active && !editing ? (
           <div className="pointer-events-none absolute left-2 top-2 max-w-[300px] rounded border border-border bg-white/95 p-2 text-xs shadow-sm">
             <div className="font-semibold">
@@ -2561,7 +2563,7 @@ export function ModelView({
         <div className="flex shrink-0 gap-0.5">
           {(
             [
-              ...(onProject ? [["grids", "Grids, levels & frame generator"] as const] : []),
+              ...(onProject ? [["grids", "Grids & stories"] as const] : []),
               ["frame", "Frame analysis"],
               ["path", "Load path"],
               ["check", "Check model"],
@@ -2587,6 +2589,7 @@ export function ModelView({
           ) : drawer === "frame" ? (
             <FramePanel
               title={project.info.name}
+              levels={lvRows}
               frame={frameRun.frame}
               error={frameRun.error}
               on={frameOn}

@@ -335,15 +335,16 @@ function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectD
 /**
  * The receiver already carries this source's load as its own input (tributary area loads for the framing,
  * walls-above loads for a wall, entered point loads for a beam or post, gravity typed on a shear wall,
- * loads entered on a footing): a link would count it twice, so it is shown but not added.
+ * loads entered on a footing): a link would count it twice, so it is shown but not added. A load read from
+ * a STAAD.Pro or ETABS file is applied to the frame there: it never stands for another member's reaction.
  */
 export function entered(recv: MemberSpec, src: MemberSpec): boolean {
   if (recv.kind === "shearWall") return Object.values(recv.top).some((v) => v > 0);
   if (recv.kind === "footing") return recv.extra.length > 0;
-  const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string }[] };
+  const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string; label: string }[] };
   if (AREA.has(src.kind)) return (own.area?.length ?? 0) > 0;
   if (STANDING.has(src.kind) && src.kind !== "post" && src.kind !== "steelColumn") return (own.walls?.length ?? 0) > 0;
-  return (own.extra ?? []).some((e) => e.kind === "point");
+  return (own.extra ?? []).some((e) => e.kind === "point" && !/^(STAAD\.Pro|ETABS) /.test(e.label));
 }
 
 /** a shear-wall segment inside a bearing wall drawn as its own member: the wall carries the gravity */

@@ -1,6 +1,6 @@
 /**
  * Exchange with other analysis programs (src/lib/interop.ts):
- *  - export the 3D frame to STAAD.Pro, SAP2000 or CSV;
+ *  - export the 3D frame to STAAD.Pro, ETABS, SAP2000 or CSV;
  *  - import their results and compare them with the frame here;
  *  - open a STAAD.Pro model, solve it with the HouseCalc frame solver and compare it with its own output.
  */
@@ -8,14 +8,12 @@
 import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
 import { saveFile, saveMessage } from "@/lib/download";
+import { exchangeFile, type ExchangeFormat, type FrameLevel } from "@/lib/etabs";
 import {
   compareResults,
   jointNoOf,
   parseResults,
   readStaad,
-  toCsv,
-  toSap2000,
-  toStaad,
   type Exchange,
   type ImportedResults,
   type StaadModel,
@@ -24,30 +22,34 @@ import {
 const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
 const cell = "border-b border-border/50 px-2 py-0.5 text-right";
 const th = "border-b border-border px-2 py-1 text-right font-semibold";
-const slug = (s: string) =>
-  s
-    .replace(/[^A-Za-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "frame";
 
-function Exports({ x, title, onNote }: { x: Exchange; title: string; onNote: (s: string) => void }) {
-  const save = (ext: string, text: string, mime: string) => {
-    const name = `${slug(title)}.${ext}`;
-    saveFile(name, text, mime).then((o) => onNote(saveMessage(name, o).text));
+function Exports({
+  x,
+  title,
+  levels,
+  onNote,
+}: {
+  x: Exchange;
+  title: string;
+  levels: FrameLevel[];
+  onNote: (s: string) => void;
+}) {
+  const save = (k: ExchangeFormat) => {
+    const { name, text } = exchangeFile(k, x, title, levels);
+    saveFile(name, text, "text/plain").then((o) => onNote(saveMessage(name, o).text));
   };
   return (
-    <>
-      <button type="button" className={btn} onClick={() => save("std", toStaad(x, title), "text/plain")}>
-        STAAD.Pro (.std)
-      </button>
-      <button type="button" className={btn} onClick={() => save("s2k", toSap2000(x, title), "text/plain")}>
-        SAP2000 (.s2k)
-      </button>
-      <button type="button" className={btn} onClick={() => save("csv", toCsv(x, title), "text/csv")}>
-        CSV (model + results)
-      </button>
-    </>
-  );
+    [
+      ["std", "STAAD.Pro (.std)"],
+      ["e2k", "ETABS (.e2k)"],
+      ["s2k", "SAP2000 (.s2k)"],
+      ["csv", "CSV (model + results)"],
+    ] as const
+  ).map(([k, label]) => (
+    <button key={k} type="button" className={btn} onClick={() => save(k)}>
+      {label}
+    </button>
+  ));
 }
 
 function FilePick({
@@ -181,13 +183,23 @@ function Comparison({ x, imp, name }: { x: Exchange; imp: ImportedResults; name:
 }
 
 /** a model and the results imported for it */
-function Compared({ x, title, onNote }: { x: Exchange; title: string; onNote: (s: string) => void }) {
+function Compared({
+  x,
+  title,
+  levels,
+  onNote,
+}: {
+  x: Exchange;
+  title: string;
+  levels: FrameLevel[];
+  onNote: (s: string) => void;
+}) {
   const [imp, setImp] = useState<{ r: ImportedResults; name: string }>();
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="font-semibold">Export</span>
-        <Exports x={x} title={title} onNote={onNote} />
+        <Exports x={x} title={title} levels={levels} onNote={onNote} />
         <span className="font-semibold">Compare</span>
         <FilePick
           label="Import results (.anl, .csv, .txt)…"
@@ -205,22 +217,23 @@ function Compared({ x, title, onNote }: { x: Exchange; title: string; onNote: (s
   );
 }
 
-export function ExchangePanel({ frame, title }: { frame: Exchange; title: string }) {
+export function ExchangePanel({ frame, title, levels }: { frame: Exchange; title: string; levels: FrameLevel[] }) {
   const [note, setNote] = useState("");
   const [staad, setStaad] = useState<{ m?: StaadModel; error?: string; name: string }>();
   return (
     <div className="space-y-3 text-xs">
-      <Compared x={frame} title={title} onNote={setNote} />
+      <Compared x={frame} title={title} levels={levels} onNote={setNote} />
       <p className="text-muted-foreground">
         STAAD.Pro: run the .std file (global Y up; load cases 1..n, combinations 101..) and import its output file
         (.anl). SAP2000: import the .s2k file (lb-in), run it and export the Joint Reactions / Joint Displacements
         tables to CSV, then import them here. Joints and cases are matched by the numbers and names of the export;
-        STAAD.Pro or SAP2000 tables copied to a CSV / TXT file also work.
+        STAAD.Pro or SAP2000 tables copied to a CSV / TXT file also work. ETABS: File › Import › ETABS .e2k Text File.
+        To turn a STAAD.Pro or ETABS model into HouseCalc members, use Import model on the Home tab.
       </p>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-        <span className="font-semibold">STAAD.Pro model</span>
+        <span className="font-semibold">Check a STAAD.Pro model</span>
         <FilePick
-          label="Open STAAD.Pro model (.std)…"
+          label="Solve a STAAD.Pro file (.std)…"
           accept=".std,.txt"
           onText={(t, name) => {
             try {
@@ -280,7 +293,7 @@ export function ExchangePanel({ frame, title }: { frame: Exchange; title: string
               })}
             </tbody>
           </table>
-          <Compared x={staad.m} title={staad.m.title} onNote={setNote} />
+          <Compared x={staad.m} title={staad.m.title} levels={[]} onNote={setNote} />
         </div>
       ) : null}
       {note ? <p>{note}</p> : null}

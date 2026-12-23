@@ -314,6 +314,15 @@ export interface FrameGrid {
   pads: boolean;
 }
 
+/** levels from story heights, bottom up: Foundation at 0, Level 2 …, Roof */
+export const storyLevels = (heights: number[]) =>
+  [0, ...heights].map((_, i) => ({
+    id: newId("lv"),
+    name: i === 0 ? "Foundation" : i === heights.length ? "Roof" : `Level ${i + 1}`,
+    number: i + 1,
+    elevation: heights.slice(0, i).reduce((a, h) => a + h, 0),
+  }));
+
 /**
  * A regular frame on a grid: columns at every grid point, beams on the grid lines of every floor and
  * the roof, joists spanning the shorter bay direction on top of the beams, pads below; load path linked.
@@ -333,12 +342,7 @@ export function generateFrame(p0: Project, g: FrameGrid): Project {
   // members not on plan keep their structure and levels
   const used = p0.members.length > 0;
   const st = used ? { id: newId("st"), name: "Frame", levels: [] } : p0.structures[0];
-  const level = Z.map((z, i) => ({
-    id: newId("lv"),
-    name: i === 0 ? "Foundation" : i === Z.length - 1 ? "Roof" : `Level ${i + 1}`,
-    number: i + 1,
-    elevation: z,
-  }));
+  const level = storyLevels(g.heights);
   let p: Project = {
     ...p0,
     grids: gridsFromSpacings(g.xs, g.ys),

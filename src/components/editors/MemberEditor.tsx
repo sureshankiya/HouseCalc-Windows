@@ -648,6 +648,11 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
       label: `${p.structures.length > 1 ? `${s.name} — ` : ""}${l.name}`,
     })),
   );
+  const said = [
+    m.status === "new" ? "" : m.status === "existing" ? "Existing" : "Existing — modified",
+    m.description,
+    m.notes ? "sheet note" : "",
+  ].filter(Boolean);
   return (
     <>
       <Grid>
@@ -665,47 +670,6 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           />
         </Field>
       </Grid>
-      <Field label="Description">
-        <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
-      </Field>
-      <Field label="Sheet note (printed in a box at the result)">
-        <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
-      </Field>
-      <Grid>
-        <Field label="Status">
-          <Select
-            value={m.status}
-            options={[
-              { value: "new", label: "New" },
-              { value: "existing", label: "Existing (re-check)" },
-              { value: "modified", label: "Existing — modified" },
-            ]}
-            onChange={(v) => upd({ status: v })}
-          />
-        </Field>
-        {m.status !== "new" ? (
-          <div>
-            <Check checked={!!m.fieldVerified} onChange={(v) => upd({ fieldVerified: v })} label="Field verified" />
-            <Check
-              checked={!!m.ungraded}
-              onChange={(v) => upd({ ungraded: v || undefined })}
-              label="No grade stamp (grade assumed)"
-            />
-          </div>
-        ) : (
-          <span />
-        )}
-      </Grid>
-      {m.status !== "new" ? (
-        <Field label="Existing condition note">
-          <TextInput
-            value={m.existingNote ?? ""}
-            onChange={(v) => upd({ existingNote: v })}
-            placeholder="e.g. per site visit 2026-09-30"
-          />
-        </Field>
-      ) : null}
-      <PlanLocation m={m} upd={upd} />
       {m.pendingInputs?.length ? (
         <div className="space-y-1 rounded-md border border-destructive/60 p-2 text-xs">
           <div className="font-semibold text-destructive">Required input — not on the drawings (prints VERIFY)</div>
@@ -728,6 +692,54 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           </ul>
         </div>
       ) : null}
+      <details className="rounded-md border border-border px-3 py-2">
+        <summary className="cursor-pointer truncate text-xs text-muted-foreground">
+          Description, status, location{said.length ? `: ${said.join(" · ")}` : ""}
+        </summary>
+        <div className="mt-3 space-y-3">
+          <Field label="Description">
+            <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
+          </Field>
+          <Field label="Sheet note (printed in a box at the result)">
+            <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
+          </Field>
+          <Grid>
+            <Field label="Status">
+              <Select
+                value={m.status}
+                options={[
+                  { value: "new", label: "New" },
+                  { value: "existing", label: "Existing (re-check)" },
+                  { value: "modified", label: "Existing — modified" },
+                ]}
+                onChange={(v) => upd({ status: v })}
+              />
+            </Field>
+            {m.status !== "new" ? (
+              <div>
+                <Check checked={!!m.fieldVerified} onChange={(v) => upd({ fieldVerified: v })} label="Field verified" />
+                <Check
+                  checked={!!m.ungraded}
+                  onChange={(v) => upd({ ungraded: v || undefined })}
+                  label="No grade stamp (grade assumed)"
+                />
+              </div>
+            ) : (
+              <span />
+            )}
+          </Grid>
+          {m.status !== "new" ? (
+            <Field label="Existing condition note">
+              <TextInput
+                value={m.existingNote ?? ""}
+                onChange={(v) => upd({ existingNote: v })}
+                placeholder="e.g. per site visit 2026-09-30"
+              />
+            </Field>
+          ) : null}
+          <PlanLocation m={m} upd={upd} />
+        </div>
+      </details>
     </>
   );
 }

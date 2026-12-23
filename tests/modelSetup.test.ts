@@ -9,7 +9,15 @@ import { buildModel3D } from "@/lib/model3d";
 import { addPacks } from "@/lib/modelBuilder";
 import { checkModel, drawingSlips } from "@/lib/modelCheck";
 import { addOpening, alignToGrid, drawOn, moveJoint, type DrawSettings } from "@/lib/modelDraw";
-import { gridsFromSpacings, levelRows, locations, setLevelElevation, type LocRef, type P2 } from "@/lib/modelEdit";
+import {
+  gridsFromSpacings,
+  levelRows,
+  locations,
+  moveLocation,
+  setLevelElevation,
+  type LocRef,
+  type P2,
+} from "@/lib/modelEdit";
 import { follow } from "@/lib/modelFollow";
 import { generateFrame, rotateGroup } from "@/lib/modelGroup";
 import {
@@ -65,10 +73,15 @@ const blank = (): Project => {
 const wall = (p: Project) => p.members.find((m): m is WallSpec => m.kind === "wall")!;
 const walled = edit(blank(), (p) => drawOn(p, "wall", [{ a: [0, 0], b: [14, 0] }], at("L1", 0)).project);
 /** a beam at mid-length of two bearing walls */
-const beamOnWalls = [
+const packed = [
   (q: Project) => drawOn(q, "wall", [{ a: [0, 12], b: [14, 12] }], { ...at("L1", 0), marks: "new" }).project,
   (q: Project) => drawOn(q, "beam", [{ a: [7, 0], b: [7, 12] }], at("RF", 10)).project,
 ].reduce(edit, walled);
+/** the same without the stud packs drawing the beam put under it */
+const beamOnWalls: Project = {
+  ...packed,
+  members: packed.members.map((m) => (m.kind === "wall" ? { ...m, packs: [] } : m)),
+};
 
 describe("grid lines one at a time", () => {
   it("moves a line with everything drawn on it, and the design follows", () => {
@@ -189,6 +202,12 @@ describe("align, openings, stud packs", () => {
     expect(() => put(5, 3)).toThrow(/W1 is there/);
     expect(() => put(8, 14)).toThrow(/at most/);
     expect(() => put(8.5, 2, 9.9)).toThrow(/too high/);
+  });
+  it("drawing a beam onto stud walls puts studs under its ends, and they go with it", () => {
+    const packs = (p: Project) => p.members.flatMap((m) => (m.kind === "wall" ? [m.packs.map((k) => k.x)] : []));
+    expect(packs(packed)).toEqual([[7], [7]]);
+    expect([...designProject(packed).outcomes.values()].filter((o) => o.error)).toEqual([]);
+    expect(packs(edit(packed, (p) => moveLocation(p, refs(p, "beam")[0], [3, 0, 0])))).toEqual([[10], [10]]);
   });
   it("puts a stud pack under the beam on the chosen wall only", () => {
     const p = beamOnWalls;

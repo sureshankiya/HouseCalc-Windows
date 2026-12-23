@@ -5,19 +5,19 @@ import {
   Briefcase,
   Building2,
   ClipboardList,
-  Copy,
   DraftingCompass,
   FileCode2,
   FileDown,
   FileInput,
   FileOutput,
+  FileUp,
   FilePlus2,
   FileText,
   FileType,
   Files,
   FolderOpen,
   Home,
-  Layers,
+  Import,
   LayoutGrid,
   ListTree,
   NotebookText,
@@ -29,9 +29,7 @@ import {
   Save,
   ScanText,
   ShieldCheck,
-  SlidersHorizontal,
   Table2,
-  Trash2,
   Undo2,
   Weight,
   Wind,
@@ -63,6 +61,14 @@ import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
 import { PlanSheets } from "@/components/drawings/PlanSheets";
 import { followSizes } from "@/lib/modelFollow";
 import { ModelView } from "@/components/model/ModelView";
+import { ModelRibbon } from "@/components/model/ModelRibbon";
+import { useModelTools } from "@/components/model/modelTools";
+import { ImportDialog } from "@/components/editors/ImportDialog";
+import { NewProjectDialog } from "@/components/editors/NewProjectDialog";
+import { exchangeFile, type ExchangeFormat } from "@/lib/etabs";
+import { analyseFrame } from "@/lib/frameModel";
+import { buildModel3D } from "@/lib/model3d";
+import { levelRows } from "@/lib/modelEdit";
 import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
@@ -72,7 +78,6 @@ import { CheckCommand, Command, RibbonGroup, RibbonTabs, SmallCommand, Stack } f
 import { MemberHeader, ResultsTable, StatusBar } from "@/components/shell/Docks";
 import { getCycle } from "@/engine/core/codes";
 import {
-  applyOfficeDefaults,
   designProject,
   duplicateMember,
   exampleProject,
@@ -82,9 +87,7 @@ import {
   deckExampleProject,
   fileNameFor,
   loadLocal,
-  loadOffice,
   newMemberSpec,
-  newProject,
   parseProject,
   saveLocal,
   serializeProject,
@@ -164,11 +167,14 @@ function Index() {
     cur: project,
   });
   const [, setHistTick] = useState(0);
+  /** counts the projects opened: the 3D view starts afresh for each */
+  const [openNo, setOpenNo] = useState(0);
   /** a different project (new, open, example): history starts over */
   const setProject = (p: Project) => {
     hist.current = { past: [], future: [], t: 0, cur: p };
     setRawProject(p);
     setHistTick((n) => n + 1);
+    setOpenNo((n) => n + 1);
   };
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
@@ -179,6 +185,8 @@ function Index() {
     text: "Example house loaded — use New or Open to start your own project.",
   });
   const [ribbon, setRibbon] = useState<RibbonTab>("home");
+  const tools = useModelTools(project);
+  const [dialog, setDialog] = useState<"new" | "importModel">();
   const [panel, setPanel] = useState<Panel>("members");
   /** docks shown: navigator, properties, results (narrow windows start with the view alone) */
   const [docks, setDocks] = useState({ left: true, right: true, bottom: false });
@@ -192,6 +200,8 @@ function Index() {
     setDocks((d) => ({ ...d, left: true }));
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  /** the project as last saved or opened; undefined: restored from the browser, maybe never saved */
+  const saved = useRef<Project | undefined>(project);
   const [mdDialog, setMdDialog] = useState<"import" | "export">();
   const [exporting, setExporting] = useState<"pdf" | "docx">();
   const [mdInitial, setMdInitial] = useState<{ text: string; name: string }>();
@@ -202,10 +212,11 @@ function Index() {
 
   // restore the autosaved project after mount (browser storage is not available during SSR)
   useEffect(() => {
-    const saved = loadLocal();
-    if (saved) {
-      setProject(saved);
-      setActiveId(saved.members[0]?.id);
+    const last = loadLocal();
+    if (last) {
+      setProject(last);
+      saved.current = undefined;
+      setActiveId(last.members[0]?.id);
       setMessage({ tone: "info", text: "Restored your last project from this browser." });
     }
     setLoaded(true);
@@ -297,12 +308,47 @@ function Index() {
     setSheetKey(`m-${id}`);
     setMode((m) => (m === "model" ? m : "sheet"));
   };
-  /** a different project: back to its cover, first member open */
-  const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null) => {
+  /** ask before a different project replaces changes that are in no file */
+  const mayReplace = () =>
+    hist.current.cur === saved.current ||
+    window.confirm(
+      `"${hist.current.cur.info.name || "This project"}" has changes that are not saved to a file. Close it without saving?`,
+    );
+  /** a different project: back to its cover, first member open; false when the open one is kept */
+  const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null): boolean => {
+    if (!mayReplace()) return false;
     setProject(p);
+    saved.current = p;
+    tools.setEdState((x) => ({ ...x, tool: "select", sel: undefined, more: [] }));
     setActiveId(first ?? undefined);
     setSheetKey("cover");
     setMessage({ tone: "info", text });
+    return true;
+  };
+  /** the Model tab over the 3D view, ready to draw */
+  const openModel = () => {
+    setRibbon("model");
+    setMode("model");
+    tools.setEditing(true);
+  };
+  const exportModel = (k: ExchangeFormat) => {
+    try {
+      const frame = analyseFrame(project, design);
+      const levels = levelRows(project, buildModel3D(project, design)?.datums);
+      const { name, text } = exchangeFile(k, frame, project.info.name || "HouseCalc frame", levels);
+      saveFile(name, text, "text/plain").then((o) => {
+        const m = saveMessage(name, o);
+        setMessage({
+          ...m,
+          text: `${m.text} ${frame.model.nodes.length} joints and ${frame.model.els.length} members${k === "e2k" ? "; in ETABS: File › Import › ETABS .e2k Text File" : ""}.`,
+        });
+      });
+    } catch (e) {
+      setMessage({
+        tone: "error",
+        text: `Nothing exported: ${e instanceof Error ? e.message : String(e)}. The export is the 3D frame, so draw beams and posts or bearing walls on the Model tab first.`,
+      });
+    }
   };
   const updateMember = (m: MemberSpec) =>
     set((p) => ({ ...p, members: p.members.map((x) => (x.id === m.id ? m : x)) }));
@@ -314,9 +360,7 @@ function Index() {
         setMessage({ tone: "error", text: `Could not open ${f.name}: ${r.errors.join("; ")}` });
         return;
       }
-      setProject(r.project);
-      setActiveId(r.project.members[0]?.id);
-      setSheetKey("cover");
+      if (!load(r.project, "")) return;
       setMessage(
         r.warnings.length
           ? {
@@ -330,7 +374,10 @@ function Index() {
 
   function saveProject() {
     const name = fileNameFor(project);
-    saveFile(name, serializeProject(project), "application/json").then((o) => setMessage(saveMessage(name, o)));
+    saveFile(name, serializeProject(project), "application/json").then((o) => {
+      if (o === "saved" || o === "zipped") saved.current = project;
+      setMessage(saveMessage(name, o));
+    });
   }
 
   function printBlocked(): boolean {
@@ -495,11 +542,6 @@ function Index() {
       onClick={() => openPanel(k)}
     />
   );
-  const removeActive = () => {
-    if (!active || !window.confirm(`Delete member ${active.mark}, its design and its links?`)) return;
-    set((p) => removeMember(p, active.id));
-    setActiveId(undefined);
-  };
   const duplicate = (m: MemberSpec) => {
     const c = duplicateMember(project, m);
     set((p) => ({ ...p, members: [...p.members, c] }));
@@ -563,6 +605,7 @@ function Index() {
           tab={ribbon}
           onTab={(k) => {
             setRibbon(k);
+            tools.setEditing(k === "model");
             if (k === "model") setMode("model");
             if (k === "report") setMode("package");
             if (k === "drawings") setMode("plans");
@@ -575,17 +618,36 @@ function Index() {
                 <Command
                   icon={FilePlus2}
                   label="New"
-                  title="New project from your office defaults"
-                  onClick={() => {
-                    const office = loadOffice();
-                    load(
-                      applyOfficeDefaults(newProject(), office),
-                      office.defaults ? "New project started from your office defaults." : "New project started.",
-                    );
-                  }}
+                  title="New project: name, grid and stories, with your office defaults"
+                  onClick={() => setDialog("new")}
                 />
                 <Command icon={FolderOpen} label="Open…" onClick={() => fileRef.current?.click()} />
                 <Command icon={Save} label="Save" onClick={saveProject} />
+              </RibbonGroup>
+              <RibbonGroup name="STAAD.Pro · ETABS · SAP2000">
+                <Command
+                  icon={Import}
+                  label="Import model…"
+                  title="Make HouseCalc members from a STAAD.Pro (.std) or ETABS (.e2k, .$et) model"
+                  onClick={() => setDialog("importModel")}
+                />
+                <Stack>
+                  {(
+                    [
+                      ["std", "Export to STAAD.Pro", "STAAD.Pro input file (.std)"],
+                      ["e2k", "Export to ETABS", "ETABS text file (.e2k)"],
+                      ["s2k", "Export to SAP2000", "SAP2000 text file (.s2k)"],
+                    ] as const
+                  ).map(([k, label, title]) => (
+                    <SmallCommand
+                      key={k}
+                      icon={FileUp}
+                      label={label}
+                      title={`${title}: geometry, sections, releases, supports, loads and combinations of the 3D model`}
+                      onClick={() => exportModel(k)}
+                    />
+                  ))}
+                </Stack>
               </RibbonGroup>
               <RibbonGroup name="Build">
                 {panelCommand("wizard", Home, "House wizard")}
@@ -631,40 +693,27 @@ function Index() {
             </>
           ) : ribbon === "model" ? (
             <>
-              <RibbonGroup name="Setup">
-                {panelCommand("levels", Layers, "Levels")}
-                {panelCommand("wizard", Home, "House wizard")}
-              </RibbonGroup>
-              <RibbonGroup name="Members">
-                {panelCommand("members", ListTree, "Members")}
-                <Stack>
-                  <SmallCommand
-                    icon={Copy}
-                    label="Duplicate"
-                    title="Duplicate the selected member (next mark)"
-                    disabled={!active}
-                    onClick={() => active && duplicate(active)}
-                  />
-                  <SmallCommand
-                    icon={Trash2}
-                    label="Delete"
-                    title="Delete the selected member"
-                    disabled={!active}
-                    onClick={removeActive}
-                  />
-                  <SmallCommand
-                    icon={SlidersHorizontal}
-                    label="Properties"
-                    title="Properties of the selected member"
-                    on={docks.right}
-                    onClick={() => toggle("right")}
-                  />
-                </Stack>
-              </RibbonGroup>
-              <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
-                Draw, move, copy, array and mirror members with Edit model in the 3D view; view, colour and section
-                tools are on its toolbar.
-              </div>
+              <ModelRibbon
+                tools={{
+                  ...tools,
+                  use: (t) => {
+                    setMode("model");
+                    tools.use(t);
+                  },
+                  draw: (k) => {
+                    setMode("model");
+                    tools.draw(k);
+                  },
+                }}
+                extra={panelCommand("wizard", Home, "House wizard")}
+                sizing={panelCommand("sizing", Ruler, "Size failing")}
+                hasMembers={project.members.some((m) => m.plan)}
+                properties={{ on: docks.right, toggle: () => toggle("right") }}
+                members={{
+                  on: docks.left && panel === "members",
+                  toggle: () => (docks.left && panel === "members" ? toggle("left") : openPanel("members")),
+                }}
+              />
             </>
           ) : ribbon === "loads" ? (
             <>
@@ -846,6 +895,28 @@ function Index() {
           }}
         />
       </header>
+      {dialog === "new" ? (
+        <NewProjectDialog
+          onClose={() => setDialog(undefined)}
+          onImport={() => setDialog("importModel")}
+          onDone={(p, grid) => {
+            if (!load(p, `${p.info.name} started.`, null)) return;
+            setDialog(undefined);
+            if (grid) openModel();
+          }}
+        />
+      ) : null}
+      {dialog === "importModel" ? (
+        <ImportDialog
+          onClose={() => setDialog(undefined)}
+          onDone={(p, text) => {
+            if (!load(p, text)) return;
+            saved.current = undefined;
+            setDialog(undefined);
+            openModel();
+          }}
+        />
+      ) : null}
       {mdDialog === "import" ? (
         <MarkdownImportDialog
           project={project}
@@ -1017,6 +1088,7 @@ function Index() {
             <div className={`report-preview ${mode === "model" ? "h-full" : ""}`}>
               {mode === "model" ? (
                 <ModelView
+                  key={openNo}
                   project={deferred}
                   design={design}
                   activeId={activeId}
@@ -1025,6 +1097,11 @@ function Index() {
                     setSheetKey(`m-${id}`);
                   }}
                   onProject={set}
+                  tools={tools}
+                  onEditing={(on) => {
+                    tools.setEditing(on);
+                    if (on) setRibbon("model");
+                  }}
                 />
               ) : mode === "plans" ? (
                 <PlanSheets

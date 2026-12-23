@@ -140,14 +140,19 @@ function close(p: Project, datums: Datum[], g: LoadPathIssue, src: MemberSpec, a
   ];
 }
 
-/** stud packs under point loads on stud walls (the wall design needs one within 1 ft of each) */
-export function addPacks(p: Project, ids?: string[]): { project: Project; packs: string[] } {
+/**
+ * Stud packs under point loads on stud walls (the wall design needs one within 1 ft of each). relinked: the
+ * links between the members on the model are taken again from the geometry afterwards.
+ */
+export function addPacks(p: Project, ids?: string[], relinked = false): { project: Project; packs: string[] } {
   const packs: string[] = [];
   const members = p.members.map((m) => {
     if (m.kind !== "wall" || (ids && !ids.includes(m.id))) return m;
     const fixedSupports = 1 + m.packs.length;
     // links to the wall's header-jamb reactions number after the packs: adding a pack would renumber them
-    const jambLinked = p.members.some((x) => x.links.some((l) => l.sourceId === m.id && l.support >= fixedSupports));
+    const jambLinked = p.members.some(
+      (x) => !(relinked && m.plan && x.plan) && x.links.some((l) => l.sourceId === m.id && l.support >= fixedSupports),
+    );
     if (jambLinked) return m;
     const add: { x: number; studs: number; label: string }[] = [];
     for (const l of m.links)

@@ -107,16 +107,18 @@ export function IconButton({
 }
 
 /** a menu of options under its button; closes when focus leaves it */
-export function Popover({ label, children }: { label: string; children: ReactNode }) {
+export function Popover({ label, children, right }: { label: string; children: ReactNode; right?: boolean }) {
   return (
     <details
-      className="relative text-xs"
+      className="relative shrink-0 text-xs"
       onBlur={(e) => {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
       }}
     >
       <summary className="cursor-pointer select-none block rounded px-2 py-1 hover:bg-muted">{label}</summary>
-      <div className="absolute left-0 top-full z-20 mt-1 flex w-60 flex-col gap-2 rounded-md border border-border bg-card p-3 shadow-lg">
+      <div
+        className={`absolute ${right ? "right-0" : "left-0"} top-full z-20 mt-1 flex w-60 flex-col gap-2 rounded-md border border-border bg-card p-3 shadow-lg`}
+      >
         {children}
       </div>
     </details>

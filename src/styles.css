@@ -98,6 +98,23 @@
   padding: 0.25rem 0.5rem;
   font-size: 0.8125rem;
 }
+/* one property per line, name left and value right; fields side by side keep the name on top */
+.dock-body .field:not(.grid > .field, .flex > .field) {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  column-gap: 0.5rem;
+}
+.dock-body .field:not(.grid > .field, .flex > .field) > * {
+  margin-block: 0;
+}
+.dock-body .field:not(.grid > .field, .flex > .field) > :nth-child(3) {
+  grid-column: 2;
+  margin-top: 0.125rem;
+}
+.dock-body .space-y-3 > * {
+  margin-block: 0 0.5rem;
+}
 
 /* Inline red used only for manual overrides and VERIFY data (checker flags). */
 .flag-red {

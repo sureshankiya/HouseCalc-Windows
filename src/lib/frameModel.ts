@@ -111,6 +111,10 @@ export interface FrameElementInfo {
   role: "beam" | "post" | "pier" | "plate";
   /** where the element starts along its member, ft */
   s: number;
+  /** the piece, for the exports: an AISC shape, or a rectangle (in) */
+  steel?: string;
+  b?: number;
+  d?: number;
 }
 
 export interface FrameModel {
@@ -444,10 +448,11 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     sec: Omit<FrameElement, "i" | "j">,
     role: FrameElementInfo["role"],
     s: number,
+    piece: Pick<FrameElementInfo, "steel" | "b" | "d"> = {},
   ) => {
     if (i === j) return -1;
     els.push({ i, j, ...sec });
-    info.push({ key: o.key, memberId: o.inst.m.id, mark: o.inst.m.mark, role, s });
+    info.push({ key: o.key, memberId: o.inst.m.id, mark: o.inst.m.mark, role, s, ...piece });
     return els.length - 1;
   };
   const rect = (E: number, b: number, d: number, G = E / 16) => ({
@@ -458,6 +463,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     Iy: (d * b ** 3) / 12,
     J: Math.min(b, d) ** 3 * Math.max(b, d) * (1 / 3 - 0.21 * (Math.min(b, d) / Math.max(b, d))),
   });
+  /** the standard piece of a beam or post, for the exports */
+  const pieceOf = (m: MemberSpec) => {
+    if (m.kind === "steelBeam" || m.kind === "steelColumn") return { steel: m.shape };
+    if (m.kind !== "beam" && m.kind !== "post") return {};
+    const s = woodSection(m.material);
+    return { b: s.b, d: s.d };
+  };
   const steel = (name: string) => {
     const sh = steelShape(name);
     return { E: 29e6, G: 11.2e6, A: sh.A, Iz: sh.Ix, Iy: sh.Iy, J: sh.J };
@@ -482,7 +494,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       }
       if (!sec) continue;
       for (let k = 0; k + 1 < o.stations.length; k++) {
-        o.els.push(push(o, idx(node(o, o.stations[k])), idx(node(o, o.stations[k + 1])), sec, "beam", o.stations[k]));
+        o.els.push(
+          push(o, idx(node(o, o.stations[k])), idx(node(o, o.stations[k + 1])), sec, "beam", o.stations[k], pieceOf(m)),
+        );
       }
       release(o);
     } else if (o.role === "post") {
@@ -496,7 +510,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
               })()
             : undefined;
       if (!sec) continue;
-      o.els.push(push(o, idx(node(o, 0)), idx(node(o, o.L)), { ...sec, relI: BENDING, relJ: BENDING }, "post", 0));
+      o.els.push(
+        push(o, idx(node(o, 0)), idx(node(o, o.L)), { ...sec, relI: BENDING, relJ: BENDING }, "post", 0, pieceOf(m)),
+      );
     } else {
       const st = o.stations;
       const studs =

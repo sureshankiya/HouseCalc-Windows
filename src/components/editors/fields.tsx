@@ -12,8 +12,8 @@ export const inputCls =
 
 export function Section({ title, children, right }: { title: ReactNode; children: ReactNode; right?: ReactNode }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4 shadow-sm">
-      <div className="mb-3 flex items-center justify-between gap-2">
+    <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</h2>
         {right}
       </div>
@@ -24,7 +24,7 @@ export function Section({ title, children, right }: { title: ReactNode; children
 
 export function Collapsible({ title, children, open }: { title: ReactNode; children: ReactNode; open?: boolean }) {
   return (
-    <details className="rounded-lg border border-border bg-card p-4 shadow-sm" open={open}>
+    <details className="rounded-lg border border-border bg-card p-3 shadow-sm" open={open}>
       <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wider text-muted-foreground">
         {title}
       </summary>
@@ -45,8 +45,8 @@ export function Field({
   hint?: ReactNode;
 }) {
   return (
-    <label className="block space-y-1" data-invalid={error ? "true" : undefined}>
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+    <label className="field block space-y-1" data-invalid={error ? "true" : undefined}>
+      <span className="block text-xs font-medium text-muted-foreground">{label}</span>
       <div className={error ? "[&_input]:border-destructive [&_select]:border-destructive" : undefined}>
         <UnitContext.Provider value={unitOf(label)}>{children}</UnitContext.Provider>
       </div>
