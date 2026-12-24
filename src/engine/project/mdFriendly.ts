@@ -507,6 +507,10 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/floor diaphragm/i, "floorDiaphragm"],
   [/shear transfer/i, "transfer"],
   [/uplift/i, "uplift"],
+  [/slab[- ]on[- ](grade|ground)/i, "slabOnGrade"],
+  [/(concrete|rcc?|structural|one-way) slab/i, "concreteSlab"],
+  [/(concrete|rcc?) (beam|girder)/i, "concreteBeam"],
+  [/(concrete|rcc?) (column|pier)/i, "concreteColumn"],
   [/bearing\s*plate/i, "beamBearing"],
   [/base\s*plate/i, "basePlate"],
   [/hold-?down footing/i, "holdownFooting"],
@@ -574,6 +578,9 @@ const MARK_KINDS: Array<[string, NewMemberKind]> = [
   ["BP", "basePlate"],
   ["BB", "beamBearing"],
   ["CW", "cmuWall"],
+  ["CB", "concreteBeam"],
+  ["CC", "concreteColumn"],
+  ["SG", "slabOnGrade"],
   ["HF", "holdownFooting"],
   ["TI", "tieIn"],
   ["RW", "retainingWall"],
@@ -591,6 +598,7 @@ const MARK_KINDS: Array<[string, NewMemberKind]> = [
   ["W", "wall"],
   ["P", "post"],
   ["F", "footing"],
+  ["S", "concreteSlab"],
 ];
 
 /** member kind from the mark's prefix (FJ-1 → joist, 2W-3 → wall, PF-2 → pad) */

@@ -43,7 +43,11 @@ export type MemberKind =
   | "crawlSpace"
   | "beamBearing"
   | "angleBrace"
-  | "connection";
+  | "connection"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade";
 
 export interface MemberReaction {
   support: number;

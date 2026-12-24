@@ -49,6 +49,7 @@ export function titleFields(m: SheetMeta): TitleFields {
   };
 }
 
+const CONCRETE_FRAME = ["concreteBeam", "concreteColumn", "concreteSlab", "slabOnGrade"];
 const NON_WOOD = new Set([
   "steelBeam",
   "steelColumn",
@@ -64,6 +65,7 @@ const NON_WOOD = new Set([
   "masonryWall",
   "tieIn",
   "lintel",
+  ...CONCRETE_FRAME,
 ]);
 
 /** Material families present in the package (drives the standards line and the wood-only items). */
@@ -86,6 +88,7 @@ export function materialsUsed(p: Project) {
       "shearWall",
       "sillAnchor",
       "crawlSpace",
+      ...CONCRETE_FRAME,
     ),
     masonry: p.members.some(
       (x) =>

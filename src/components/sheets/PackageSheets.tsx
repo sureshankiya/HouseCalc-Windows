@@ -73,7 +73,10 @@ export function spansText(r: AnyResult): string {
     case "ledger":
       return "—";
     case "steelColumn":
+    case "concreteColumn":
       return `${fmtFtIn(r.input.height)} high`;
+    case "slabOnGrade":
+      return `joints @ ${fmt(r.input.joints, 0)} ft`;
     case "diaphragm":
       return `${r.input.dir}-direction load`;
     case "masonryWall":
@@ -323,9 +326,9 @@ export function SummarySheet({
 
 /** Material entries (category, description) for the criteria sheet. */
 export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, string][] {
-  const concrete = (rebar = true): [string, string] => [
+  const concrete = (rebar = true, fc = c.fc): [string, string] => [
     "Concrete",
-    `f'c = ${c.fc} psi${rebar ? `; reinforcing ASTM A615 Grade ${c.fy / 1000}` : ""}`,
+    `f'c = ${fc} psi${rebar ? `; reinforcing ASTM A615 Grade ${c.fy / 1000}` : ""}`,
   ];
   if ("design" in r) return [["Wood", r.design.mat.speciesLabel]];
   switch (r.kind) {
@@ -347,6 +350,11 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
     case "holdownFooting":
     case "tieIn":
       return [concrete()];
+    case "concreteBeam":
+    case "concreteColumn":
+    case "concreteSlab":
+    case "slabOnGrade":
+      return [concrete(true, r.input.fc)];
     case "retainingWall":
       return r.input.stem.material === "cmu"
         ? [concrete(), ["Masonry", "Concrete masonry units, ASTM C90; grout ASTM C476"]]
@@ -876,6 +884,10 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const css = of("cfsWall");
   const pus = of("purlin");
   const ops = of("cfsOpening");
+  const cbs = of("concreteBeam");
+  const ccs = of("concreteColumn");
+  const css2 = of("concreteSlab");
+  const sgs = of("slabOnGrade");
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),
     ...sws.flatMap((x) => (x.holdown ? [x.holdown.item.id] : [])),
@@ -923,6 +935,110 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             f3(r.governing.ratio),
             pf(r),
           ])}
+        />
+      ) : null}
+      {cbs.length ? (
+        <DataTable
+          caption="Concrete beam schedule"
+          head={[
+            "Mark",
+            "b × h (in.)",
+            "f'c (psi)",
+            "Span",
+            "Bottom bars",
+            "Top bars",
+            "Stirrups",
+            "Cover (in.)",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={cbs.map((r) => [
+            r.mark,
+            `${f0(r.input.b)} × ${f0(r.input.h)}`,
+            f0(r.input.fc),
+            spansText(r),
+            `(${r.input.bottom.count}) ${r.input.bottom.size} cont.`,
+            `(${r.input.top.count}) ${r.input.top.size} cont.`,
+            `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" for ${fmtFtIn(r.endZone)} each end, @ ${f0(r.input.stirrup.rest)}" bal.`,
+            f2(r.input.cover),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {ccs.length ? (
+        <DataTable
+          caption="Concrete column schedule"
+          head={[
+            "Mark",
+            "b × h (in.)",
+            "f'c (psi)",
+            "Height",
+            "Vertical bars",
+            "Ties",
+            "Cover (in.)",
+            "Base reaction max (lb)",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={ccs.map((r) => [
+            r.mark,
+            `${f0(r.input.b)} × ${f0(r.input.h)}`,
+            f0(r.input.fc),
+            fmtFtIn(r.input.height),
+            `(${r.count}) ${r.input.bars.size}, matching dowels`,
+            `${r.input.ties.size} @ ${f0(r.input.ties.spacing)}"`,
+            f2(r.input.cover),
+            f0(r.reactions[0].maxDown),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {css2.length || sgs.length ? (
+        <DataTable
+          caption="Concrete slab schedule"
+          head={[
+            "Mark",
+            "Type",
+            "Thickness (in.)",
+            "f'c (psi)",
+            "Span / joints",
+            "Bottom bars",
+            "Top bars",
+            "Other bars",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={[
+            ...css2.map((r) => [
+              r.mark,
+              "One-way slab",
+              f1(r.input.h),
+              f0(r.input.fc),
+              spansText(r),
+              `${r.input.bottom.size} @ ${f0(r.input.bottom.spacing)}"`,
+              `${r.input.top.size} @ ${f0(r.input.top.spacing)}"`,
+              `${r.input.temp.size} @ ${f0(r.input.temp.spacing)}" temp.`,
+              f3(r.governing.ratio),
+              pf(r),
+            ]),
+            ...sgs.map((r) => [
+              r.mark,
+              "Slab on grade",
+              f1(r.input.h),
+              f0(r.input.fc),
+              spansText(r),
+              "—",
+              "—",
+              `${r.input.bars.size} @ ${f0(r.input.bars.spacing)}" e.w. mid-depth`,
+              f3(r.governing.ratio),
+              pf(r),
+            ]),
+          ]}
         />
       ) : null}
       {trusses.length ? (

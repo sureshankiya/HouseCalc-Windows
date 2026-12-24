@@ -52,6 +52,10 @@ import {
   type HandCalcSpec,
   type AngleBraceSpec,
   type ConnectionSpec,
+  type ConcreteBeamSpec,
+  type ConcreteColumnSpec,
+  type ConcreteSlabSpec,
+  type SlabOnGradeSpec,
 } from "@/engine/project";
 import { ANGLE_NAMES, C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
@@ -1173,6 +1177,18 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
       break;
     case "connection":
       body = <ConnectionEditor p={p} m={m} upd={upd as Upd<ConnectionSpec>} />;
+      break;
+    case "concreteBeam":
+      body = <ConcreteBeamEditor p={p} m={m} upd={upd as Upd<ConcreteBeamSpec>} />;
+      break;
+    case "concreteSlab":
+      body = <ConcreteSlabEditor p={p} m={m} upd={upd as Upd<ConcreteSlabSpec>} />;
+      break;
+    case "concreteColumn":
+      body = <ConcreteColumnEditor p={p} m={m} upd={upd as Upd<ConcreteColumnSpec>} />;
+      break;
+    case "slabOnGrade":
+      body = <SlabOnGradeEditor p={p} m={m} upd={upd as Upd<SlabOnGradeSpec>} />;
       break;
   }
   return (
@@ -7220,11 +7236,320 @@ function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: U
   );
 }
 
+const ValueField = ({
+  label,
+  value,
+  onChange,
+  hint,
+  ...rest
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  hint?: string;
+  min?: number;
+  max?: number;
+  step?: string;
+}) => (
+  <Field label={label} hint={hint}>
+    <NumberInput value={value} {...rest} onChange={(v) => (v === undefined ? undefined : onChange(v))} />
+  </Field>
+);
+const BarSize = ({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) => (
+  <Field label={label}>
+    <Select value={value} options={Object.keys(BARS)} onChange={onChange} />
+  </Field>
+);
+const count = (v: number, least = 2) => Math.max(least, Math.round(v));
+
+/** what a concrete beam and a one-way slab have in common */
+type ConcreteFlexure = Pick<
+  ConcreteBeamSpec,
+  | "spans"
+  | "leftCantilever"
+  | "rightCantilever"
+  | "fixedLeft"
+  | "fixedRight"
+  | "support"
+  | "extra"
+  | "deflection"
+  | "sustained"
+  | "selfWeight"
+>;
+
+function ConcreteSpans({ m, upd }: { m: ConcreteBeamSpec | ConcreteSlabSpec; upd: Upd<ConcreteFlexure> }) {
+  return (
+    <Section title="Spans and supports">
+      <SpansFields spans={m.spans} left={m.leftCantilever} right={m.rightCantilever} onChange={(x) => upd(x)} />
+      <ValueField
+        label="Support width (in)"
+        value={m.support}
+        min={1}
+        onChange={(support) => upd({ support })}
+        hint="Along the span"
+      />
+      <Grid>
+        <Check checked={!!m.fixedLeft} onChange={(v) => upd({ fixedLeft: v || undefined })} label="Left end fixed" />
+        <Check checked={!!m.fixedRight} onChange={(v) => upd({ fixedRight: v || undefined })} label="Right end fixed" />
+      </Grid>
+    </Section>
+  );
+}
+function ConcreteCriteria({ m, upd }: { m: ConcreteBeamSpec | ConcreteSlabSpec; upd: Upd<ConcreteFlexure> }) {
+  return (
+    <Section title="Other loads and criteria">
+      <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
+        <ExtraLoadsEditor extra={m.extra} onChange={(extra) => upd({ extra })} />
+      </Collapsible>
+      <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as ConcreteBeamSpec["deflection"] })} />
+      <ValueField
+        label="Live load that stays on (%)"
+        value={Math.round(m.sustained * 100)}
+        min={0}
+        max={100}
+        onChange={(v) => upd({ sustained: v / 100 })}
+        hint="For the long-term deflection"
+      />
+      <Check checked={m.selfWeight} onChange={(selfWeight) => upd({ selfWeight })} label="Include member self weight" />
+    </Section>
+  );
+}
+
+function ConcreteBeamEditor({ p, m, upd }: { p: Project; m: ConcreteBeamSpec; upd: Upd<ConcreteBeamSpec> }) {
+  return (
+    <>
+      <Section title="Concrete beam">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Width b (in)" value={m.b} min={6} onChange={(b) => upd({ b })} />
+          <ValueField label="Depth h (in)" value={m.h} min={8} onChange={(h) => upd({ h })} />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Cover to stirrups (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+      </Section>
+      <Section title="Reinforcement">
+        <Grid>
+          <ValueField
+            label="Bottom bars"
+            value={m.bottom.count}
+            min={2}
+            max={12}
+            step="1"
+            onChange={(v) => upd({ bottom: { ...m.bottom, count: count(v) } })}
+          />
+          <BarSize
+            label="Bottom size"
+            value={m.bottom.size}
+            onChange={(size) => upd({ bottom: { ...m.bottom, size } })}
+          />
+          <ValueField
+            label="Top bars"
+            value={m.top.count}
+            min={2}
+            max={12}
+            step="1"
+            onChange={(v) => upd({ top: { ...m.top, count: count(v) } })}
+          />
+          <BarSize label="Top size" value={m.top.size} onChange={(size) => upd({ top: { ...m.top, size } })} />
+        </Grid>
+        <Grid cols={3}>
+          <BarSize
+            label="Stirrups"
+            value={m.stirrup.size}
+            onChange={(size) => upd({ stirrup: { ...m.stirrup, size } })}
+          />
+          <ValueField
+            label="Ends @ (in)"
+            value={m.stirrup.end}
+            min={2}
+            onChange={(end) => upd({ stirrup: { ...m.stirrup, end } })}
+          />
+          <ValueField
+            label="Balance @ (in)"
+            value={m.stirrup.rest}
+            min={2}
+            onChange={(rest) => upd({ stirrup: { ...m.stirrup, rest } })}
+          />
+        </Grid>
+      </Section>
+      <ConcreteSpans m={m} upd={upd} />
+      <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
+      <ConcreteCriteria m={m} upd={upd} />
+    </>
+  );
+}
+
+function ConcreteSlabEditor({ p, m, upd }: { p: Project; m: ConcreteSlabSpec; upd: Upd<ConcreteSlabSpec> }) {
+  const bars = (key: "bottom" | "top" | "temp", label: string) => (
+    <Grid>
+      <BarSize label={`${label} bars`} value={m[key].size} onChange={(size) => upd({ [key]: { ...m[key], size } })} />
+      <ValueField
+        label="@ (in o.c.)"
+        value={m[key].spacing}
+        min={2}
+        onChange={(spacing) => upd({ [key]: { ...m[key], spacing } })}
+      />
+    </Grid>
+  );
+  return (
+    <>
+      <Section title="Concrete one-way slab">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <ValueField label="Thickness (in)" value={m.h} min={3.5} onChange={(h) => upd({ h })} />
+          <ValueField label="f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Clear cover (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+        {bars("bottom", "Bottom")}
+        {bars("top", "Top")}
+        {bars("temp", "Temperature")}
+      </Section>
+      <ConcreteSpans m={m} upd={upd} />
+      <Section title="Loading">
+        <DeadField p={p} value={m.dead} kinds={["floor", "deck", "roof"]} onChange={(dead) => upd({ dead })} />
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as ConcreteSlabSpec["live"] })} roof />
+      </Section>
+      <ConcreteCriteria m={m} upd={upd} />
+    </>
+  );
+}
+
+function ConcreteColumnEditor({ p, m, upd }: { p: Project; m: ConcreteColumnSpec; upd: Upd<ConcreteColumnSpec> }) {
+  return (
+    <>
+      <Section title="Concrete column">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Width b, along X (in)" value={m.b} min={8} onChange={(b) => upd({ b })} />
+          <ValueField label="Depth h, along Y (in)" value={m.h} min={8} onChange={(h) => upd({ h })} />
+          <ValueField label="Height (ft)" value={m.height} min={1} onChange={(height) => upd({ height })} />
+          <ValueField
+            label="Effective length K"
+            value={m.K}
+            min={0.5}
+            max={1}
+            onChange={(K) => upd({ K })}
+            hint="Braced: 1.0 or less"
+          />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Cover to ties (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+      </Section>
+      <Section title="Reinforcement">
+        <Grid cols={3}>
+          <BarSize label="Vertical bars" value={m.bars.size} onChange={(size) => upd({ bars: { ...m.bars, size } })} />
+          <ValueField
+            label="On each b face"
+            value={m.bars.nb}
+            min={2}
+            max={8}
+            step="1"
+            onChange={(v) => upd({ bars: { ...m.bars, nb: count(v) } })}
+          />
+          <ValueField
+            label="On each h face"
+            value={m.bars.nh}
+            min={2}
+            max={8}
+            step="1"
+            onChange={(v) => upd({ bars: { ...m.bars, nh: count(v) } })}
+          />
+        </Grid>
+        <Grid>
+          <BarSize label="Ties" value={m.ties.size} onChange={(size) => upd({ ties: { ...m.ties, size } })} />
+          <ValueField
+            label="Ties @ (in)"
+            value={m.ties.spacing}
+            min={2}
+            onChange={(spacing) => upd({ ties: { ...m.ties, spacing } })}
+          />
+        </Grid>
+      </Section>
+      <Section title="Loads at the top">
+        <Grid>
+          <ValueField label="Eccentricity e_x (in)" value={m.ex} min={0} onChange={(ex) => upd({ ex })} />
+          <ValueField label="Eccentricity e_y (in)" value={m.ey} min={0} onChange={(ey) => upd({ ey })} />
+        </Grid>
+        <Collapsible title={`Point loads (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(extra) => upd({ extra })} />
+        </Collapsible>
+        <Check
+          checked={m.selfWeight}
+          onChange={(selfWeight) => upd({ selfWeight })}
+          label="Include member self weight"
+        />
+      </Section>
+    </>
+  );
+}
+
+function SlabOnGradeEditor({ p, m, upd }: { p: Project; m: SlabOnGradeSpec; upd: Upd<SlabOnGradeSpec> }) {
+  return (
+    <>
+      <Section title="Slab on grade">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Thickness (in)" value={m.h} min={3.5} onChange={(h) => upd({ h })} />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <BarSize label="Bars, each way" value={m.bars.size} onChange={(size) => upd({ bars: { ...m.bars, size } })} />
+          <ValueField
+            label="Bars @ (in)"
+            value={m.bars.spacing}
+            min={2}
+            onChange={(spacing) => upd({ bars: { ...m.bars, spacing } })}
+          />
+          <ValueField label="Control joints @ (ft)" value={m.joints} min={2} onChange={(joints) => upd({ joints })} />
+          <ValueField label="Subgrade modulus k (pci)" value={m.k} min={25} onChange={(k) => upd({ k })} />
+        </Grid>
+        <Field label="Base course">
+          <TextInput value={m.base} onChange={(base) => upd({ base })} />
+        </Field>
+        <Field label="Vapor retarder">
+          <TextInput value={m.vapor} onChange={(vapor) => upd({ vapor })} />
+        </Field>
+      </Section>
+      <Section title="Loading">
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as SlabOnGradeSpec["live"] })} />
+        <Grid>
+          <ValueField
+            label="Wheel or point load (lb)"
+            value={m.wheel?.P ?? 0}
+            min={0}
+            onChange={(P) => upd({ wheel: P ? { P, area: m.wheel?.area ?? 20.25 } : undefined })}
+            hint="Garage: 3,000 lb on 4.5 × 4.5 in"
+          />
+          {m.wheel ? (
+            <ValueField
+              label="Contact area (in²)"
+              value={m.wheel.area}
+              min={1}
+              onChange={(area) => upd({ wheel: { ...m.wheel!, area } })}
+            />
+          ) : null}
+        </Grid>
+      </Section>
+    </>
+  );
+}
+
 /** plan location for the 3D model (ft from the project origin, X east, Y north) */
 function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
-  const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
-  const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
+  const area = [
+    "joist",
+    "rafter",
+    "ceilingJoist",
+    "ijoist",
+    "truss",
+    "woodTruss",
+    "concreteSlab",
+    "slabOnGrade",
+  ].includes(m.kind);
+  const point =
+    m.kind === "post" ||
+    m.kind === "steelColumn" ||
+    m.kind === "concreteColumn" ||
+    (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
   const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (

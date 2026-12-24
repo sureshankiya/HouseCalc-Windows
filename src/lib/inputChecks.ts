@@ -13,7 +13,14 @@ const TOL = 0.05; // ft
 /** length that x positions of loads run over, ft (undefined: the member has none) */
 export function loadLength(m: MemberSpec): number | undefined {
   if (m.kind === "wall") return m.length;
-  if (m.kind === "beam" || m.kind === "steelBeam" || m.kind === "joist" || m.kind === "ijoist")
+  if (
+    m.kind === "beam" ||
+    m.kind === "steelBeam" ||
+    m.kind === "joist" ||
+    m.kind === "ijoist" ||
+    m.kind === "concreteBeam" ||
+    m.kind === "concreteSlab"
+  )
     return m.spans.reduce((s, v) => s + v, 0) + (m.leftCantilever ?? 0) + (m.rightCantilever ?? 0);
   if (m.kind === "ceilingJoist") return m.spans.reduce((s, v) => s + v, 0);
   return undefined;
@@ -76,7 +83,9 @@ export function inputChecks(p: Project, m: MemberSpec): string[] {
   }
 
   const none = !x.area?.length && !x.walls?.length && !x.extra?.length && !m.links.length;
-  const loaded = ["beam", "steelBeam", "wall", "post", "steelColumn"].includes(m.kind);
+  const loaded = ["beam", "steelBeam", "wall", "post", "steelColumn", "concreteBeam", "concreteColumn"].includes(
+    m.kind,
+  );
   if (none && (loaded || (m.kind === "footing" && !m.locations?.length)))
     out.push("No load entered or carried from another member: checked for its own weight only");
   else if (

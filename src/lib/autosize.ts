@@ -115,6 +115,56 @@ function candidates(m: MemberSpec): Cand[] {
       const names = m.shape.startsWith("HSS") ? HSS_NAMES : W_SHAPES.map((s) => s.name);
       return names.map((shape) => set(shape, steelShape(shape).A, { shape }));
     }
+    case "concreteBeam":
+      return [10, 12, 14, 16].flatMap((b) =>
+        [12, 14, 16, 18, 20, 24, 28].flatMap((h) =>
+          ["#5", "#6", "#7", "#8"].flatMap((size) =>
+            [2, 3, 4, 5].map((count) => {
+              // stirrups at the widest spacing of 9.7.6.2.2 for this depth
+              const s = Math.max(3, Math.min(12, Math.floor((h - m.cover - 1) / 2)));
+              return {
+                group: `${b}x${h}`,
+                ...set(`${b} × ${h} in., (${count}) ${size}`, b * h + 40 * count * bar(size).A, {
+                  b,
+                  h,
+                  bottom: { size, count },
+                  top: m.spans.length > 1 || m.fixedLeft || m.fixedRight ? { size, count } : m.top,
+                  stirrup: { ...m.stirrup, end: s, rest: s },
+                }),
+              };
+            }),
+          ),
+        ),
+      );
+    case "concreteSlab":
+      return [4, 5, 6, 7, 8, 10, 12].flatMap((h) =>
+        ["#4", "#5", "#6"].flatMap((size) =>
+          [18, 12, 9, 6]
+            .filter((spacing) => spacing <= 3 * h)
+            .map((spacing) => ({
+              group: String(h),
+              ...set(`${h} in., ${size} @ ${spacing} in.`, h + (4 * bar(size).A * 12) / spacing, {
+                h,
+                bottom: { size, spacing },
+                top: { size, spacing },
+              }),
+            })),
+        ),
+      );
+    case "concreteColumn":
+      return [10, 12, 14, 16, 18, 20].flatMap((b) =>
+        ["#5", "#6", "#7", "#8"].flatMap((size) =>
+          [2, 3].map((n) => ({
+            group: String(b),
+            ...set(`${b} × ${b} in., (${n === 2 ? 4 : 8}) ${size}`, b * b + 40 * (n === 2 ? 4 : 8) * bar(size).A, {
+              b,
+              h: b,
+              bars: { size, nb: n, nh: n },
+              ties: { ...m.ties, spacing: Math.floor(Math.min(16 * bar(size).d, 48 * bar(m.ties.size).d, b)) },
+            }),
+          })),
+        ),
+      );
     case "footing": {
       const n0 = m.rebar?.count;
       const steps = m.type === "pad" ? 0.5 : 0.25;

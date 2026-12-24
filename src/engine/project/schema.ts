@@ -1436,6 +1436,86 @@ export const steelTrussSpecSchema = z.object({
   deflection: deflectionSchema,
 });
 
+/** the parts a concrete beam and a one-way slab share; h, cover, support (width along the span) in in. */
+const flexuralSchema = {
+  spans: z.array(pos).min(1).max(3),
+  leftCantilever: nonneg.optional(),
+  rightCantilever: nonneg.optional(),
+  fixedLeft: z.boolean().optional(),
+  fixedRight: z.boolean().optional(),
+  extra: z.array(extraLoadSchema).default([]),
+  h: pos,
+  cover: pos,
+  fc: pos,
+  support: pos,
+  deflection: deflectionSchema,
+  /** share of the live load that stays on */
+  sustained: nonneg.max(1).default(0.25),
+  selfWeight: z.boolean().default(true),
+};
+const beamBarsSchema = z.object({ size: z.string(), count: z.number().int().min(2).max(12) });
+const slabBarsSchema = z.object({ size: z.string(), spacing: pos });
+
+/** CB: reinforced concrete beam (ACI 318-19) */
+export const concreteBeamSpecSchema = z.object({
+  kind: z.literal("concreteBeam"),
+  ...common,
+  ...flexuralSchema,
+  b: pos,
+  bottom: beamBarsSchema,
+  top: beamBarsSchema,
+  stirrup: z.object({ size: z.string(), end: pos, rest: pos }),
+  area: z.array(areaLoadSchema).default([]),
+  walls: z.array(wallAboveSchema).default([]),
+});
+
+/** S: reinforced concrete one-way slab, per foot of width */
+export const concreteSlabSpecSchema = z.object({
+  kind: z.literal("concreteSlab"),
+  ...common,
+  ...flexuralSchema,
+  bottom: slabBarsSchema,
+  top: slabBarsSchema,
+  temp: slabBarsSchema,
+  dead: deadRefSchema,
+  live: liveRefSchema,
+});
+
+/** CC: tied rectangular concrete column, b along X and h along Y on plan (in) */
+export const concreteColumnSpecSchema = z.object({
+  kind: z.literal("concreteColumn"),
+  ...common,
+  b: pos,
+  h: pos,
+  bars: z.object({ size: z.string(), nb: z.number().int().min(2).max(8), nh: z.number().int().min(2).max(8) }),
+  ties: z.object({ size: z.string(), spacing: pos }),
+  cover: pos,
+  fc: pos,
+  height: pos,
+  K: pos,
+  ex: nonneg,
+  ey: nonneg,
+  extra: z.array(extraLoadSchema).default([]),
+  selfWeight: z.boolean().default(true),
+});
+
+/** SG: slab on grade */
+export const slabOnGradeSpecSchema = z.object({
+  kind: z.literal("slabOnGrade"),
+  ...common,
+  h: pos,
+  bars: slabBarsSchema,
+  fc: pos,
+  /** modulus of subgrade reaction, pci */
+  k: pos,
+  live: liveRefSchema,
+  wheel: z.object({ P: nonneg, area: pos }).optional(),
+  /** control joints, ft o.c. */
+  joints: pos,
+  base: z.string(),
+  vapor: z.string(),
+});
+
 export const memberSpecSchema = z.discriminatedUnion("kind", [
   joistSpecSchema,
   rafterSpecSchema,
@@ -1475,6 +1555,10 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   beamBearingSpecSchema,
   angleBraceSpecSchema,
   connectionSpecSchema,
+  concreteBeamSpecSchema,
+  concreteColumnSpecSchema,
+  concreteSlabSpecSchema,
+  slabOnGradeSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1877,6 +1961,10 @@ export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
 export type HandCalcSpec = z.infer<typeof handCalcSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
+export type ConcreteBeamSpec = z.infer<typeof concreteBeamSpecSchema>;
+export type ConcreteColumnSpec = z.infer<typeof concreteColumnSpecSchema>;
+export type ConcreteSlabSpec = z.infer<typeof concreteSlabSpecSchema>;
+export type SlabOnGradeSpec = z.infer<typeof slabOnGradeSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
 export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;
 export type HardwareSpec = z.infer<typeof hardwareItemSchema>;

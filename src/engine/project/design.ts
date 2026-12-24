@@ -58,6 +58,16 @@ import { designLintel, type LintelResult } from "../members/lintel";
 import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
 import { designAngleBrace, type AngleBraceResult } from "../members/angleBrace";
 import { designConnection, type ConnectionResult } from "../members/connection";
+import {
+  designConcreteBeam,
+  designConcreteColumn,
+  designConcreteSlab,
+  designSlabOnGrade,
+  type ConcreteBeamResult,
+  type ConcreteColumnResult,
+  type ConcreteSlabResult,
+  type SlabOnGradeResult,
+} from "../members/concreteFrame";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import { designPurlin, type PurlinResult } from "../members/purlin";
@@ -114,7 +124,11 @@ export type AnyResult =
   | BeamBearingResult
   | CrawlSpaceResult
   | AngleBraceResult
-  | ConnectionResult;
+  | ConnectionResult
+  | ConcreteBeamResult
+  | ConcreteColumnResult
+  | ConcreteSlabResult
+  | SlabOnGradeResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -439,7 +453,18 @@ function shearWallTop(p: Project, s: ShearWallSpec, linked: ExtraLoad[], outcome
 const DRIFT_KINDS = new Set<string>(["joist", "ijoist", "beam", "steelBeam", "wall"]);
 
 /** members designed from their own entries, the criteria and the linked loads alone */
-const SELF_CONTAINED = new Set<MemberSpec["kind"]>(["joist", "rafter", "ijoist", "beam", "wall", "post", "footing"]);
+const SELF_CONTAINED = new Set<MemberSpec["kind"]>([
+  "joist",
+  "rafter",
+  "ijoist",
+  "beam",
+  "wall",
+  "post",
+  "footing",
+  "concreteBeam",
+  "concreteSlab",
+  "concreteColumn",
+]);
 /**
  * Results of unchanged members, so an edit designs again only what it reaches. The key is everything the
  * design reads; other criteria empty it.
@@ -744,6 +769,19 @@ function designOne(
     }
     case "connection":
       return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "concreteBeam":
+      return designConcreteBeam(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+    case "concreteSlab":
+      return designConcreteSlab(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+    case "concreteColumn":
+      return designConcreteColumn(ctx, {
+        ...m,
+        fy: p.criteria.concrete.fy,
+        fcFooting: p.criteria.concrete.fc,
+        extra: [...m.extra, ...linked],
+      });
+    case "slabOnGrade":
+      return designSlabOnGrade(ctx, { ...m, fy: p.criteria.concrete.fy, qa: p.criteria.soil.bearing });
     case "beamBearing": {
       const R = { ...m.R };
       let beam = m.beam;

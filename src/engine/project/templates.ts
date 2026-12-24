@@ -31,6 +31,10 @@ import type {
   BeamBearingSpec,
   AngleBraceSpec,
   ConnectionSpec,
+  ConcreteBeamSpec,
+  ConcreteColumnSpec,
+  ConcreteSlabSpec,
+  SlabOnGradeSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
   PurlinSpec,
@@ -89,7 +93,11 @@ export type NewMemberKind =
   | "crawlSpace"
   | "beamBearing"
   | "angleBrace"
-  | "connection";
+  | "connection"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -136,6 +144,10 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   beamBearing: "Steel beam bearing plate on concrete / CMU wall (BB)",
   angleBrace: "Single-angle tension brace + gusset (BR)",
   connection: "Steel connection — shear tab / knife plate / gusset / splice (CX)",
+  concreteBeam: "Reinforced concrete beam (CB)",
+  concreteColumn: "Reinforced concrete column (CC)",
+  concreteSlab: "Reinforced concrete one-way slab (S)",
+  slabOnGrade: "Slab on grade (SG)",
 };
 
 let counter = 0;
@@ -903,6 +915,75 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         member: { name: "beam web", t: 0.25, plies: 1, Fu: 65, le: 1.5 },
         weld: { w: 0.25, L: 18, FEXX: 70, theta: 0 },
       } satisfies ConnectionSpec;
+    case "concreteBeam":
+      return {
+        kind: "concreteBeam",
+        ...base,
+        b: 12,
+        h: 18,
+        spans: [16],
+        cover: 1.5,
+        fc: 4000,
+        support: 12,
+        bottom: { size: "#6", count: 3 },
+        top: { size: "#5", count: 2 },
+        stirrup: { size: "#3", end: 7, rest: 7 },
+        area: [],
+        walls: [],
+        extra: [],
+        deflection: { preset: "floor" },
+        sustained: 0.25,
+        selfWeight: true,
+      } satisfies ConcreteBeamSpec;
+    case "concreteSlab":
+      return {
+        kind: "concreteSlab",
+        ...base,
+        h: 6,
+        spans: [12],
+        cover: 0.75,
+        fc: 4000,
+        support: 8,
+        bottom: { size: "#4", spacing: 12 },
+        top: { size: "#4", spacing: 12 },
+        temp: { size: "#4", spacing: 12 },
+        dead: { psf: 15 },
+        live: { use: "living" },
+        extra: [],
+        deflection: { preset: "floor" },
+        sustained: 0.25,
+        selfWeight: true,
+      } satisfies ConcreteSlabSpec;
+    case "concreteColumn":
+      return {
+        kind: "concreteColumn",
+        ...base,
+        b: 12,
+        h: 12,
+        bars: { size: "#6", nb: 2, nh: 2 },
+        ties: { size: "#3", spacing: 12 },
+        cover: 1.5,
+        fc: 4000,
+        height: 9,
+        K: 1,
+        ex: 0,
+        ey: 0,
+        extra: [],
+        selfWeight: true,
+      } satisfies ConcreteColumnSpec;
+    case "slabOnGrade":
+      return {
+        kind: "slabOnGrade",
+        ...base,
+        h: 4,
+        bars: { size: "#4", spacing: 18 },
+        fc: 3000,
+        k: 100,
+        live: { use: "living" },
+        joints: 12,
+        base: "4 in. of clean gravel",
+        vapor: "15 mil vapor retarder",
+      } satisfies SlabOnGradeSpec;
   }
 }
 
@@ -946,10 +1027,12 @@ export function supportCount(m: MemberSpec): number {
     case "connection":
     case "cfsOpening":
     case "handCalc":
+    case "slabOnGrade":
       return 0;
     case "beamBearing":
       return 1;
     case "cfsWall":
+    case "concreteColumn":
       return 1;
     case "steelColumn":
       return 2;
@@ -976,6 +1059,7 @@ export function supportLabels(m: MemberSpec): string[] {
     case "wall":
       return ["Base (line)", ...m.packs.map((k) => k.label || `Stud pack at ${k.x} ft`)];
     case "post":
+    case "concreteColumn":
       return ["Base"];
     case "shearWall":
       return ["Base (line, gravity)"];

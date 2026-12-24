@@ -464,6 +464,7 @@ const REPETITIVE = new Set([
   "purlin",
   "masonryWall",
   "ledger",
+  "concreteSlab",
 ]);
 
 /**
@@ -503,7 +504,7 @@ function parseLinks(
         if (i < 0) return { error: `${mk}: support "${rest}" — use ${names.join(", ")}` };
         sup = i;
       }
-    } else if (n > 1 && !["post", "steelColumn", "basePlate"].includes(src.kind))
+    } else if (n > 1 && !["post", "steelColumn", "basePlate", "concreteColumn"].includes(src.kind))
       return { error: `${mk}: say which support (${names.join(", ")}), e.g. "${mk} ${names[n - 1]}"` };
     if (sup < 0 || sup >= n) return { error: `${mk}: support "${rest}" — ${mk} has ${names.join(", ")}` };
     let x: number | undefined;
@@ -514,7 +515,7 @@ function parseLinks(
     }
     const point =
       x !== undefined ||
-      ["post", "steelColumn", "basePlate"].includes(target.kind) ||
+      ["post", "steelColumn", "basePlate", "concreteColumn"].includes(target.kind) ||
       (target.kind === "footing" && target.type === "pad");
     if (!point && !REPETITIVE.has(src.kind) && !(src.kind === "steelColumn" && sup === 0))
       return { error: `${mk} is a ${src.kind} — give the position on ${target.mark}: "${mk} ${names[sup]} at 6 ft"` };

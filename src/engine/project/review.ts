@@ -91,6 +91,24 @@ export function targetFields(m: MemberSpec): TargetField[] {
       return [...common, { field: "h", label: "Wall height (ft)", numeric: true }];
     case "steelBeam":
       return [...common, ...spans(m.spans.length), { field: "shape", label: "Steel shape", numeric: false }];
+    case "concreteBeam":
+      return [
+        ...common,
+        ...spans(m.spans.length),
+        { field: "b", label: "Width (in)", numeric: true },
+        { field: "h", label: "Depth (in)", numeric: true },
+      ];
+    case "concreteSlab":
+      return [...common, ...spans(m.spans.length), { field: "h", label: "Slab thickness (in)", numeric: true }];
+    case "slabOnGrade":
+      return [...common, { field: "h", label: "Slab thickness (in)", numeric: true }];
+    case "concreteColumn":
+      return [
+        ...common,
+        { field: "height", label: "Column height (ft)", numeric: true },
+        { field: "b", label: "Width b (in)", numeric: true },
+        { field: "h", label: "Depth h (in)", numeric: true },
+      ];
     case "steelColumn":
       return [
         ...common,

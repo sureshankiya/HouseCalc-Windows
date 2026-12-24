@@ -47,6 +47,8 @@ export interface GeneratedNotes {
 
 const results = (d: ProjectDesign) => [...d.outcomes.values()].map((o) => o.result).filter((r): r is AnyResult => !!r);
 
+const CONCRETE = ["concreteBeam", "concreteColumn", "concreteSlab", "slabOnGrade"] as const;
+
 export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
   const c = getCycle(p.cycleId);
   const rs = results(d);
@@ -64,7 +66,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
   sections.push({
     title: "Codes and design criteria",
     notes: [
-      `Codes: ${c.building}; ${c.residential}; ${c.asce7}; ANSI/AWC ${c.nds} with ${c.ndsSupplement}; ${c.sdpws}${has("footing", "masonryWall", "holdownFooting", "tieIn", "basePlate", "retainingWall", "beamBearing") ? `; ${c.aci318}` : ""}${of("masonryWall").some((r) => r.input.material === "cmu") || of("retainingWall").some((r) => r.input.stem.material === "cmu") ? `; ${c.tms402}` : ""}${has("guardPost") ? `; ${c.aisc360} (bolts)` : ""}${has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing", "steelConnection") ? `; ${c.aisc360}` : ""}.`,
+      `Codes: ${c.building}; ${c.residential}; ${c.asce7}; ANSI/AWC ${c.nds} with ${c.ndsSupplement}; ${c.sdpws}${has("footing", "masonryWall", "holdownFooting", "tieIn", "basePlate", "retainingWall", "beamBearing", ...CONCRETE) ? `; ${c.aci318}` : ""}${of("masonryWall").some((r) => r.input.material === "cmu") || of("retainingWall").some((r) => r.input.stem.material === "cmu") ? `; ${c.tms402}` : ""}${has("guardPost") ? `; ${c.aisc360} (bolts)` : ""}${has("steelBeam", "steelColumn", "basePlate", "steelTruss", "beamBearing", "steelConnection") ? `; ${c.aisc360}` : ""}.`,
       `Risk Category ${crit.riskCategory}. Roof live load ${fmt(crit.roofLive.L0, 0)} psf${crit.roofLive.reduce ? " (reduced per ASCE 7 §4.8 where permitted)" : ""}; ground snow load p_g = ${fmt(crit.snow.pg, 0)} psf.`,
       `Wind: V = ${fmt(crit.wind.V, 0)} mph (ultimate), Exposure ${crit.wind.exposure}, K_zt = ${fmt(crit.wind.Kzt, 2)}.`,
       `Seismic: S_DS = ${fmt(crit.seismic.SDS, 3)}, S_D1 = ${fmt(crit.seismic.SD1, 3)}, Site Class ${crit.seismic.siteClass}, Seismic Design Category ${crit.seismic.SDC}${d.lateral ? `; ${d.lateral.system.label}, R = ${fmt(d.lateral.system.R, 1)}, Ω0 = ${fmt(d.lateral.system.Omega0, 1)}, C_d = ${fmt(d.lateral.system.Cd, 1)}` : ""}.`,
@@ -73,7 +75,9 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
     ],
   });
 
-  if (has("footing", "holdownFooting", "masonryWall", "tieIn", "basePlate", "retainingWall", "beamBearing")) {
+  if (
+    has("footing", "holdownFooting", "masonryWall", "tieIn", "basePlate", "retainingWall", "beamBearing", ...CONCRETE)
+  ) {
     const conc = of("masonryWall").filter((r) => r.input.material === "concrete");
     sections.push({
       title: "Foundations and concrete",
@@ -91,7 +95,31 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
     });
   }
 
-  if (p.slab) {
+  const frame = [...of("concreteBeam"), ...of("concreteColumn"), ...of("concreteSlab")];
+  if (frame.length)
+    sections.push({
+      title: "Reinforced concrete framing",
+      notes: [
+        `Concrete beams, columns and slabs (${frame.map((r) => r.mark).join(", ")}): sizes, f'c, bars, stirrups, ties and cover per the concrete schedules; bars ASTM A615 Grade ${fmt(crit.concrete.fy / 1000, 0)}, held on chairs and spacers and tied before concrete is placed.`,
+        "Beam bars run the full length of the beam and end in standard 90-degree hooks at the far face of the end supports (ACI 318 25.3.1); lap splices are Class B: bottom bars over the supports, top bars at midspan.",
+        "Closed stirrups and column ties have 135-degree hooks (ACI 318 25.3.2, 25.7.2.3); the first stirrup is 2 in. from the face of the support, the first tie not more than half the tie spacing above the footing or slab.",
+        "Column dowels match the size and number of the vertical bars and lap them above the footing. Slab bars extend at least 6 in. into the supports.",
+        "Formwork and shores stay in place until the concrete reaches 75 % of f'c; reshore where construction loads are carried. No openings, sleeves or conduits through beams, columns or slabs unless shown.",
+      ],
+    });
+  const sgs = of("slabOnGrade");
+  if (sgs.length)
+    sections.push({
+      title: "Slab on grade",
+      notes: [
+        ...sgs.map(
+          (r) =>
+            `${r.mark}: ${fmt(r.input.h, 1)} in. concrete, f'c = ${fmt(r.input.fc, 0)} psi, ${r.input.bars.size} at ${fmt(r.input.bars.spacing, 0)} in. o.c. each way at mid-depth on chairs, over ${r.input.vapor} (joints lapped 6 in. and taped) over ${r.input.base}; control joints at ${fmt(r.input.joints, 0)} ft o.c. each way, cut to one quarter of the thickness as soon as the concrete allows.`,
+        ),
+        "Isolation joints at columns, walls and footings; subgrade compacted and proof-rolled before the base is placed.",
+      ],
+    });
+  else if (p.slab) {
     const s = p.slab;
     sections.push({
       title: "Slab on grade",
@@ -275,12 +303,12 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
 
   // special inspections (IBC Ch. 17)
   const inspections: InspectionRow[] = [];
-  if (has("footing", "holdownFooting", "masonryWall", "retainingWall"))
+  if (has("footing", "holdownFooting", "masonryWall", "retainingWall", ...CONCRETE))
     inspections.push({
       item: "Concrete: reinforcement placement, anchor bolts / hold-down anchors before placement, concrete sampling",
       basis: "IBC 1705.3 and Table 1705.3 (exceptions for light-frame footings per 1705.3 to be confirmed)",
       type: "Periodic",
-      members: marks(["footing", "holdownFooting", "masonryWall", "retainingWall"]),
+      members: marks(["footing", "holdownFooting", "masonryWall", "retainingWall", ...CONCRETE]),
     });
   if (rws.length)
     inspections.push({

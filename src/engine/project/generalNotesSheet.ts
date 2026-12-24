@@ -157,6 +157,10 @@ export function generalNotesSheet(
     "retainingWall",
     "shearWall",
     "beamBearing",
+    "concreteBeam",
+    "concreteColumn",
+    "concreteSlab",
+    "slabOnGrade",
   );
   const steel = has("steelBeam", "steelColumn", "basePlate", "steelTruss", "guardPost", "beamBearing");
   const cmu = rs.some(

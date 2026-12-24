@@ -18,6 +18,7 @@ import {
 } from "../sheets/Phase5Sheets";
 import { ConnectionSheet } from "../sheets/ConnectionSheets";
 import { metaFor } from "../sheets/common";
+import { ConcreteColumnSheet, ConcreteFlexuralSheet } from "../sheets/ConcreteSheets";
 import { CalcSheet } from "../sheets/CalcSheet";
 import { IJoistSheet } from "../sheets/IJoistSheet";
 import {
@@ -273,7 +274,13 @@ function SheetSwitch({
         case "beamBearing":
         case "angleBrace":
         case "connection":
+        case "slabOnGrade":
           return <CalcSheet {...common} r={r} />;
+        case "concreteBeam":
+        case "concreteSlab":
+          return <ConcreteFlexuralSheet {...common} r={r} />;
+        case "concreteColumn":
+          return <ConcreteColumnSheet {...common} r={r} />;
         default:
           return (
             <WoodMemberSheet
