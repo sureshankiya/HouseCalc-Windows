@@ -1,9 +1,9 @@
 /**
  * W-# — wood stud bearing walls (StudCalc port, corrected).
  *
- * A non-bearing wall (partition) carries its own weight and the 5 psf interior lateral
- * load of IBC §1607.16, a live load (C_D = 1.0), checked for bending and for the
- * deflection limit in place of the wind.
+ * An interior wall (no wind) carries the 5 psf lateral load of IBC §1607.16, a live load
+ * (C_D = 1.0), with its gravity load, checked for bending and for the deflection limit in
+ * place of the wind. A non-bearing wall (partition) carries its own weight only.
  *
  * Loads along the wall come from tributary areas, walls above, entered line /
  * point loads and load-path links (repetitive members as line loads, beams and
@@ -171,7 +171,7 @@ export interface WallResult extends MemberResultBase {
     zone: 4 | 5;
     GCp?: { pos: number; neg: number };
   };
-  /** interior lateral load of a non-bearing wall, psf */
+  /** interior lateral load of a wall without wind, psf */
   interior?: number;
   segments: WallSegment[];
   typical: StudCheck;
@@ -289,7 +289,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   let pWind = 0;
   const zone = wl.wind.zone ?? 4;
   const A = studLength * Math.max(s, studLength / 3);
-  const interior = wl.nonBearing ? INTERIOR_LATERAL : undefined;
+  const interior = wl.nonBearing || wl.wind.mode === "none" ? INTERIOR_LATERAL : undefined;
   if (interior) {
     lines.push({
       type: "L",

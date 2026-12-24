@@ -81,6 +81,8 @@ export interface HoldownAnchor {
   plate: number;
   cracked: boolean;
   omega: boolean;
+  /** hooked vertical bars beside the anchor, in place of concrete breakout (ACI 318-19 17.5.2.1) */
+  reinf?: { bar: string; n: number; s: number; clrTop: number };
 }
 
 export interface ContinuousRod {
@@ -835,6 +837,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       Abrg: Math.max(0.01, a.plate * a.plate - (Math.PI * (a.d + 1 / 16) ** 2) / 4),
       fc: ctx.concrete?.fc ?? 2500,
       cracked: a.cracked,
+      reinf: a.reinf && { ...a.reinf, fy: ctx.concrete?.fy ?? 60000 },
       seismic: seismicSDC && Tu_s >= Tu_w,
     });
     hdAnchor = { Tu, basis, t, ratio: Tu / t.phiNn };

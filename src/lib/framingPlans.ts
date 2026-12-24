@@ -9,13 +9,15 @@
  * then per level a WALL LAYOUT PLAN (walls, shear walls, posts standing on it) and the FRAMING PLAN of
  * the level above (beams, joists, rafters, trusses on it; walls and posts below dashed).
  */
+import { fmtInFraction } from "@/engine/core/fmt";
 import { steelShape } from "@/engine/data/steel";
-import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
+import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
+import { up } from "./detailKit";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
 import { AREAS, BEAMS, isTruss, ON_GRADE, POSTS, ROOF, STANDING } from "./kinds";
 import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
 import { locations, type P2 } from "./modelEdit";
-import { placeTags, Recorder, type Rect, type TagAsk } from "./noteLayout";
+import { placeTags, Recorder, segBox, segGap, type Rect, type TagAsk } from "./noteLayout";
 import { arialWidth, clearMid, ftIn, sectionMarker } from "./penTools";
 import { rafterLines, roofShapes, type RoofCell } from "./roof";
 
@@ -38,6 +40,8 @@ export interface PlanSheet {
   notes: DxfNotes;
   /** marks drawn on the sheet that do not pass the calculations */
   failing: string[];
+  /** shear walls with hold-downs: anchored in the foundation shown, or standing on the level shown */
+  holds: Loc[];
 }
 
 /** a section line on plan, and the sheet its section is on */
@@ -124,44 +128,145 @@ export function describe(m: MemberSpec): string {
   }
 }
 
-export const upper = (s: string) => s.replace(/ o\.c\./g, " O.C.").toUpperCase();
-
 /** size as scheduled: footings as width x length x depth, the others as tagged */
 export function sizeText(m: MemberSpec): string {
   if (m.kind === "holdownFooting") return `${ftIn(m.B)} W X ${m.h}" D`;
-  if (m.kind !== "footing") return upper(sizeTag(m));
+  if (m.kind !== "footing") return up(sizeTag(m));
   return m.type === "pad" ? `${ftIn(m.B)} X ${ftIn(m.L ?? m.B)} X ${m.h}" D` : `${ftIn(m.B)} W X ${m.h}" D`;
 }
+
+/** size as scheduled, a shear wall by its sheathing */
+const sizeOf = (m: MemberSpec, r: AnyResult | undefined) =>
+  r?.kind === "shearWall" ? up(r.sides.map((x) => x.row.label).join(" + ")) : sizeText(m);
 
 /** rows alike but for the mark (description, size, remarks) as one row: the marks listed, quantities added */
 function mergeRows(rows: string[][]): string[][] {
   const out = new Map<string, string[]>();
   for (const r of rows) {
-    const key = [r[1], r[2], r[4]].join("|");
+    // a header schedule lists every mark
+    const key = r[1] === "HEADER" ? r[0] : [r[1], r[2], r[4]].join("|");
     const o = out.get(key);
     if (o) {
       o[0] = `${o[0]}, ${r[0]}`;
-      o[3] = String(Number(o[3]) + Number(r[3]));
+      o[3] = o[3] === PER_PLAN ? PER_PLAN : String(Number(o[3]) + Number(r[3]));
     } else out.set(key, [...r]);
   }
   return [...out.values()];
 }
 
-/** what the design callout adds to the size (after its first comma): rebar, stud length, span ... */
-function remarks(m: MemberSpec, callout?: string): string {
-  const rest = callout?.split(", ").slice(1).join(", ");
-  if (rest) return upper(rest);
-  if (m.kind === "footing" && m.rebar)
-    return `${m.rebar.count ? `(${m.rebar.count}) ` : ""}${m.rebar.size}${m.rebar.spacing ? ` @ ${m.rebar.spacing}" O.C.` : ""}`.toUpperCase();
-  return "-";
+/** quantity of repetitive members: as many as the area takes at the spacing */
+const PER_PLAN = "PER PLAN";
+
+/** what the size leaves open: spans, bearing, heights, bars, plates, nailing, hold-downs; elevations on a foundation plan */
+function remarks(m: MemberSpec, r: AnyResult | undefined, z?: number): string {
+  const spans = (x: { spans: number[]; leftCantilever?: number; rightCantilever?: number }) =>
+    `SPAN ${x.spans.map(ftIn).join(" + ")}${
+      x.leftCantilever || x.rightCantilever
+        ? `, ${[x.leftCantilever, x.rightCantilever].flatMap((c) => (c ? [ftIn(c)] : [])).join(" / ")} CANT.`
+        : ""
+    }`;
+  const bearing = (lb: number[]) => `${fmtInFraction(Math.min(...lb))}" MIN. BEARING`;
+  const el = (name: string, v: number) => (z === undefined ? [] : [`${name} EL. ${ftIn(v)}`]);
+  // the callout after the size: its first comma
+  const rest = r?.callout
+    .split(", ")
+    .slice(1)
+    .join(", ")
+    .replace(/^(\d+) #/, "($1) #");
+  const out = ((): string[] => {
+    switch (m.kind) {
+      case "beam":
+        return [spans(m), bearing(m.bearing)];
+      case "steelBeam":
+        return [spans(m), bearing(m.bearing.map((b) => b.lb))];
+      case "purlin":
+        return [spans(m)];
+      case "joist":
+      case "ijoist":
+      case "ceilingJoist":
+        return [spans(m), bearing(m.bearing)];
+      case "rafter":
+        return [`${m.rise}:12 SLOPE`, `${ftIn(m.run)} RUN`, ...(m.overhang ? [`${ftIn(m.overhang)} OVERHANG`] : [])];
+      case "post":
+      case "steelColumn":
+      case "cfsWall":
+        return [`${ftIn(m.height)} HIGH`];
+      case "wall": {
+        const pl = m.plan;
+        const back = !!pl && ((pl.x2 ?? pl.x1) - pl.x1 || (pl.y2 ?? pl.y1) - pl.y1) < 0;
+        return [
+          `${ftIn(m.plateHeight)} PLATE HEIGHT`,
+          `(${m.topPlates}) TOP, (${m.bottomPlates}) BOTTOM PLATES`,
+          ...[...new Set(m.packs.map((k) => k.studs))].map(
+            (n) =>
+              `(${n}) STUD PACKS AT ${m.packs
+                .filter((k) => k.studs === n)
+                .map((k) => (back ? m.length - k.x : k.x))
+                .sort((a, b) => a - b)
+                .map(ftIn)
+                .join(", ")}`,
+          ),
+        ];
+      }
+      case "shearWall":
+        if (r?.kind !== "shearWall") return [];
+        return [
+          `${ftIn(m.b)} X ${ftIn(m.h)}`,
+          ...r.sides.map((x) => `${x.row.nail} @ ${x.spacing}" EDGE, 12" FIELD`),
+          ...(r.holdown ? [`${r.holdown.item.model} EACH END`] : []),
+          m.sill.type === "framing"
+            ? "SOLE PLATE PER TRANSFER DETAIL"
+            : `${m.sill.type === "cast-in" ? `${fmtInFraction(m.sill.d)}" ANCHOR BOLTS` : (m.sill.label ?? "ANCHORS")} @ ${m.sill.spacing}" O.C.`,
+        ];
+      case "footing":
+        return [
+          rest ||
+            (m.rebar
+              ? `${m.rebar.count ? `(${m.rebar.count}) ` : ""}${m.rebar.size}${m.rebar.spacing ? ` @ ${m.rebar.spacing}" O.C.` : ""}`
+              : ""),
+          ...el("T.O.F.", z ?? 0),
+        ];
+      case "holdownFooting":
+        return [rest ?? "", ...el("T.O.F.", z ?? 0)];
+      case "masonryWall":
+        return [rest ?? "", ...el("T.O.W.", (z ?? 0) + m.h)];
+      case "retainingWall": {
+        const f = m.footing;
+        return [
+          r?.kind === "retainingWall" ? r.stem.callout.split(", ").slice(1).join(", ") : "",
+          `FTG. ${ftIn(f.toe + m.stem.t / 12 + f.heel)} W X ${fmtInFraction(f.h)}" D (TOE ${ftIn(f.toe)}, HEEL ${ftIn(f.heel)})`,
+          `${f.bottom.size} @ ${f.bottom.spacing}" BOTTOM, ${f.top.size} @ ${f.top.spacing}" TOP, (${f.longitudinal.count}) ${f.longitudinal.size} LONGIT.`,
+          ...el("T.O.F.", z ?? 0),
+        ];
+      }
+      case "crawlSpace":
+        return [r?.callout ?? ""];
+      case "concreteBeam":
+      case "concreteSlab":
+        return [spans(m), rest ?? ""];
+      case "concreteColumn":
+        return [`${ftIn(m.height)} HIGH`, rest ?? ""];
+      case "slabOnGrade":
+        return [`SAWCUT JOINTS PER PLAN`, ...el("T.O.S.", z ?? 0)];
+      // the size says it all
+      case "ledger":
+        return [];
+      default:
+        return [rest ?? ""];
+    }
+  })();
+  return up(out.filter(Boolean).join("; ")) || "-";
 }
 
 /** the plan sheets of the project, bottom up; none when nothing is placed on plan */
 export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   const model = buildModel3D(p, d);
   if (!model) return [];
-  // shortcut: several structures are drawn level by level in structure order, on shared sheets per level index
-  const levels = p.structures.flatMap((st) => [...st.levels].sort((a, b) => a.number - b.number));
+  // structure after structure, each bottom up
+  const levels = p.structures.flatMap((st) => {
+    const own = [...st.levels].sort((a, b) => a.number - b.number);
+    return own.map((l, i) => ({ ...l, st, low: i === 0, top: i === own.length - 1 }));
+  });
   if (!levels.length) return [];
   const idx = new Map(levels.map((l, i) => [l.id, i]));
   const n = levels.length;
@@ -185,27 +290,30 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     return Math.min(n - 1, Math.max(0, zs.indexOf(z)));
   };
 
+  const zOf = (i: number) => model.datums.find((x) => x.id === levels[i].id)?.z;
   const fnd: Loc[] = [];
   const walls: Loc[][] = levels.map(() => []);
   const framing: Loc[][] = levels.map(() => []);
   for (const l of locs) {
     const i = idx.get(l.m.levelId) ?? 0;
-    if (l.m.kind === "masonryWall" && i === 0) {
+    const { low, top } = levels[i] ?? levels[0];
+    if (l.m.kind === "masonryWall" && low) {
       fnd.push(l);
-      if (l.m.h >= STORY) walls[0].push(l);
+      if (l.m.h >= STORY) walls[i].push(l);
     } else if (FOUNDATION.has(l.m.kind)) fnd.push(l);
     else if (IN_WALLS.has(l.m.kind)) walls[i].push(l);
     // crawl-space posts (base below the first floor): foundation plan only
-    else if (POSTS.has(l.m.kind) && i === 0 && l.z < 0) fnd.push(l);
+    else if (POSTS.has(l.m.kind) && low && l.z < (zOf(i) ?? 0)) fnd.push(l);
     else if (STANDING.has(l.m.kind)) {
-      walls[i].push(l);
-      if (i === 0 && POSTS.has(l.m.kind)) fnd.push(l);
+      // posts on the top plates hold up the ridge: on the plan of the roof
+      if (top && !low && POSTS.has(l.m.kind)) framing[i].push(l);
+      else walls[i].push(l);
+      if (low && POSTS.has(l.m.kind)) fnd.push(l);
     }
     // headers on the framing plan of the floor or roof they carry (walls of their story drawn below it)
-    else if (l.m.kind === "beam" && l.m.role === "header") framing[Math.min(i + 1, n - 1)].push(l);
+    else if (l.m.kind === "beam" && l.m.role === "header") framing[top ? i : i + 1].push(l);
     // a framed first floor (over a crawl space): its own framing plan
-    else if (i === 0 && (AREAS.has(l.m.kind) || BEAMS.has(l.m.kind))) framing[0].push(l);
-    else if (i === 0) fnd.push(l);
+    else if (low && !AREAS.has(l.m.kind) && !BEAMS.has(l.m.kind)) fnd.push(l);
     else framing[i].push(l);
   }
   // wall lines taken from the drawn walls are not walls of their own
@@ -215,10 +323,35 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   const grids = model.grids.map((g) => ({ name: g.name, a: g.a as P2, b: g.b as P2 }));
   const check = (id: string) => {
     const o = d?.outcomes.get(id);
-    return { fail: !!o && (!!o.error || (!!o.result && !o.result.pass)), callout: o?.result?.callout };
+    return { fail: !!o && (!!o.error || (!!o.result && !o.result.pass)), result: o?.result };
   };
   const levelsWithWalls = walls.filter((w, i) => w.length || latLines[i].length).length;
   const crit = p.criteria;
+
+  /** the grid lines a sheet is set out on: something on it ends on them */
+  const gridsOf = (items: Loc[], lines: ModelWall[]) => {
+    const pts = [
+      ...items.flatMap((l) => (AREAS.has(l.m.kind) ? areaCorners(areaBox(l.m.plan, l.a, l.b)) : [l.a, l.b])),
+      ...lines.flatMap((w): P2[] => [[w.x0, w.y0], w.dir === "X" ? [w.x0 + w.length, w.y0] : [w.x0, w.y0 + w.length]]),
+    ];
+    return grids.filter((g) => {
+      const L = len(sub(g.b, g.a)) || 1;
+      return pts.some(
+        (q) => Math.abs((q[0] - g.a[0]) * (g.b[1] - g.a[1]) - (q[1] - g.a[1]) * (g.b[0] - g.a[0])) / L < 1,
+      );
+    });
+  };
+  /** shear walls whose hold-downs show on a sheet */
+  const held = (keep: (m: Extract<MemberSpec, { kind: "shearWall" }>, i: number) => boolean) =>
+    locs.filter((l) => {
+      const r = d?.outcomes.get(l.m.id)?.result;
+      return (
+        l.m.kind === "shearWall" &&
+        r?.kind === "shearWall" &&
+        !!(r.holdown || r.rod) &&
+        keep(l.m, idx.get(l.m.levelId) ?? 0)
+      );
+    });
 
   const sheets: PlanSheet[] = [];
   const add = (
@@ -226,7 +359,7 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     kind: PlanSheet["kind"],
     title: string,
     items: Loc[],
-    o: { below?: Loc[]; walls?: ModelWall[]; shear?: ModelWall[]; belowWalls?: ModelWall[] } = {},
+    o: { below?: Loc[]; walls?: ModelWall[]; shear?: ModelWall[]; belowWalls?: ModelWall[]; holds?: Loc[] } = {},
   ) => {
     const shear = o.shear ?? [];
     if (!items.length && !(o.walls?.length || shear.length)) return;
@@ -236,19 +369,25 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     for (const l of items) {
       const r = rows.get(l.m.id);
       if (r) {
-        r[3] = String(Number(r[3]) + 1);
+        if (r[3] !== PER_PLAN) r[3] = String(Number(r[3]) + 1);
         continue;
       }
       const c = check(l.m.id);
       if (c.fail) failing.add(l.m.mark);
-      rows.set(l.m.id, [l.m.mark, describe(l.m), sizeText(l.m), "1", remarks(l.m, c.callout)]);
+      rows.set(l.m.id, [
+        l.m.mark,
+        describe(l.m),
+        sizeOf(l.m, c.result),
+        AREAS.has(l.m.kind) ? PER_PLAN : "1",
+        remarks(l.m, c.result, kind === "foundation" ? l.z : undefined),
+      ]);
     }
     for (const w of shear) {
       const m = p.members.find((x) => x.id === w.memberId);
       if (!m || rows.has(m.id)) continue;
       const c = check(m.id);
       if (c.fail) failing.add(m.mark);
-      rows.set(m.id, [m.mark, "SHEAR WALL", sizeText(m), "1", remarks(m, c.callout)]);
+      rows.set(m.id, [m.mark, "SHEAR WALL", sizeOf(m, c.result), "1", remarks(m, c.result)]);
     }
     const head = [
       "TYPE MARK",
@@ -265,7 +404,14 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
       shear.length > 0,
       crit,
       items.some((l) => ROOF.has(l.m.kind)),
+      items.some((l) => l.m.status !== "new"),
     );
+    if (kind === "foundation") {
+      const zero = model.datums.find((x) => Math.abs(x.z) < 0.01);
+      lines.push(
+        `ELEVATIONS ARE FROM ${zero ? `THE ${levelName(zero.name)} LEVEL` : "THE DATUM OF THE MODEL"} = 0'-0"; T.O.S. = TOP OF SLAB, T.O.F. = TOP OF FOOTING, T.O.W. = TOP OF WALL.`,
+      );
+    }
     if (failing.size)
       lines.unshift(
         `NOT FOR CONSTRUCTION: ${[...failing].join(", ")} DO NOT PASS THE CALCULATIONS. REVISE THE MEMBERS AND REISSUE THIS SHEET.`,
@@ -279,7 +425,8 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
       walls: o.walls ?? [],
       shear,
       belowWalls: o.belowWalls ?? [],
-      grids,
+      grids: gridsOf([...items, ...(o.below ?? [])], [...(o.walls ?? []), ...shear, ...(o.belowWalls ?? [])]),
+      holds: o.holds ?? [],
       schedule: { title: scheduleTitle, head, rows: mergeRows([...rows.values()]) },
       notes: {
         title: kind === "foundation" ? "FOUNDATION NOTES" : kind === "walls" ? "WALL FRAMING NOTES" : "FRAMING NOTES",
@@ -289,27 +436,49 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     });
   };
 
-  add("foundation", "foundation", "FOUNDATION PLAN", fnd);
+  add("foundation", "foundation", "FOUNDATION PLAN", fnd, {
+    holds: held((m, i) => !!m.holdownAnchor || levels[i].low),
+  });
   levels.forEach((lv, i) => {
     const name = levelName(lv.name);
-    if (i === 0) add(`framing:${lv.id}`, "framing", `${name} FRAMING PLAN`, framing[0], { below: fnd });
-    if (i > 0) {
-      const roof = i === n - 1 || framing[i].some((l) => ROOF.has(l.m.kind));
-      add(`framing:${lv.id}`, "framing", roof ? "ROOF FRAMING PLAN" : `${name} FRAMING PLAN`, framing[i], {
-        below: walls[i - 1],
+    if (lv.low)
+      add(`framing:${lv.id}`, "framing", `${name} FRAMING PLAN`, framing[i], {
+        below: fnd.filter((l) => levels[idx.get(l.m.levelId) ?? 0].st === lv.st),
+      });
+    else {
+      const roof = framing[i].some((l) => ROOF.has(l.m.kind));
+      const floor = framing[i].some((l) => AREAS.has(l.m.kind) && !ROOF.has(l.m.kind) && l.m.kind !== "ceilingJoist");
+      const several = levels.filter((x, j) => x.top && framing[j].some((l) => ROOF.has(l.m.kind))).length > 1;
+      const st = levelName(lv.st.name);
+      const title = floor
+        ? `${name}${roof ? " AND LOW ROOF" : ""} FRAMING PLAN`
+        : roof || lv.top
+          ? `${several ? `${st} ` : ""}ROOF FRAMING PLAN`
+          : `${name} FRAMING PLAN`;
+      // on the crawl space or basement walls of its structure
+      const base = levels[i - 1].low
+        ? fnd.filter((l) => l.m.kind === "masonryWall" && l.m.levelId === levels[i - 1].id)
+        : [];
+      add(`framing:${lv.id}`, "framing", title, framing[i], {
+        below: [...new Set([...walls[i - 1], ...base])],
         belowWalls: [...latLines[i - 1], ...latShear[i - 1]],
       });
     }
     // the lowest level's posts alone are on the foundation plan
     const own = walls[i];
-    if (i === 0 && !latLines[0].length && own.every((l) => POSTS.has(l.m.kind))) return;
+    if (lv.low && !latLines[i].length && own.every((l) => POSTS.has(l.m.kind))) return;
     add(`walls:${lv.id}`, "walls", levelsWithWalls > 1 ? `${name} WALL LAYOUT PLAN` : "WALL LAYOUT PLAN", own, {
       walls: latLines[i],
       shear: latShear[i],
+      holds: held((_, j) => j === i),
     });
   });
   return sheets;
 }
+
+/** framing of sawn lumber or engineered wood */
+const woody = (l: Loc) =>
+  ["beam", "joist", "ijoist", "rafter", "ceilingJoist", "truss", "woodTruss", "ledger"].includes(l.m.kind);
 
 function notesFor(
   kind: PlanSheet["kind"],
@@ -317,11 +486,15 @@ function notesFor(
   lateralShear: boolean,
   c: Project["criteria"],
   roof: boolean,
+  existing: boolean,
 ): string[] {
   const has = (k: string) => items.some((l) => l.m.kind === k);
+  const wood = items.some(woody);
+  const steel = ["steelBeam", "steelColumn", "steelTruss", "purlin", "angleBrace"].some(has);
+  const STEEL = "STRUCTURAL STEEL: BOLTS, WELDS, PLATES AND ANCHORS PER DETAIL.";
   const common = [
-    "VERIFY ALL EXISTING CONDITIONS AND DIMENSIONS PRIOR TO CONSTRUCTION. NOTIFY THE ENGINEER OF ANY DISCREPANCY.",
-    "MEMBERS TAGGED WITH THE SAME MARK ARE TYPICAL; SEE SCHEDULE FOR SIZE AND THE CALCULATIONS FOR DESIGN.",
+    `CHECK ALL ${existing ? "EXISTING CONDITIONS AND " : ""}DIMENSIONS PRIOR TO CONSTRUCTION. NOTIFY THE ENGINEER OF ANY DISCREPANCY.`,
+    "MEMBERS TAGGED WITH THE SAME MARK ARE TYPICAL; SEE SCHEDULE FOR SIZE, BEARING AND THE DETAIL (NUMBER / SHEET).",
   ];
   if (kind === "foundation")
     return [
@@ -335,28 +508,49 @@ function notesFor(
         ? `BOTTOM OF EXTERIOR FOOTINGS NOT LESS THAN ${c.soil.frostDepth}" BELOW FINISHED GRADE (FROST DEPTH).`
         : 'BOTTOM OF EXTERIOR FOOTINGS NOT LESS THAN 12" BELOW UNDISTURBED GRADE U.N.O.',
       ...(items.some((l) => POSTS.has(l.m.kind))
-        ? ["POSTS ON FOOTINGS: POST BASE CONNECTOR PER HARDWARE SCHEDULE, CENTERED ON THE FOOTING U.N.O."]
+        ? ["POSTS ON FOOTINGS: POST BASE CONNECTOR PER CONNECTION SCHEDULE, CENTERED ON THE FOOTING U.N.O."]
         : []),
     ];
   if (kind === "walls")
     return [
       ...common,
-      'STUD SIZE, GRADE AND SPACING PER WALL SCHEDULE. DOUBLE TOP PLATE AT ALL BEARING WALLS, SPLICES STAGGERED 48" MIN.',
-      "PRESSURE-TREATED BOTTOM PLATE WHERE IN CONTACT WITH CONCRETE.",
-      ...(has("shearWall") || lateralShear
+      ...(has("wall") || has("shearWall") || lateralShear
         ? [
-            "SHEAR WALLS (FILLED, TAGGED) PER SHEAR WALL SCHEDULE: SHEATHING, EDGE NAILING, HOLD-DOWNS AND SILL ANCHORAGE.",
+            'STUD SIZE, GRADE AND SPACING PER WALL SCHEDULE. DOUBLE TOP PLATE AT ALL BEARING WALLS, SPLICES STAGGERED 48" MIN.',
+            "PRESSURE-TREATED BOTTOM PLATE WHERE IN CONTACT WITH CONCRETE.",
           ]
         : []),
-      ...(has("post") ? ["POSTS: FULL BEARING TOP AND BOTTOM, CONNECTOR PER HARDWARE SCHEDULE."] : []),
-      "FIELD-VERIFY WALL HEIGHT AND LENGTH AGAINST THE AS-BUILT CONDITION; NOTIFY THE ENGINEER IF DIFFERENT.",
+      ...(items.some((l) => l.m.kind === "wall" && l.m.packs.length > 0)
+        ? ["STUD PACKS ARE MEASURED FROM THE LEFT OR BOTTOM END OF THE WALL ON THE PLAN."]
+        : []),
+      ...(has("masonryWall") ? ["CONCRETE AND MASONRY WALLS: BARS, LAPS AND GROUT PER SCHEDULE AND DETAIL."] : []),
+      ...(has("shearWall") || lateralShear
+        ? ["SHEAR WALLS (FILLED, TAGGED): SHEATHING, EDGE NAILING, HOLD-DOWN EACH END AND SILL ANCHORAGE PER SCHEDULE."]
+        : []),
+      ...(steel ? [STEEL] : []),
+      ...(has("post") ? ["POSTS: FULL BEARING TOP AND BOTTOM, CONNECTOR PER CONNECTION SCHEDULE."] : []),
+      ...(existing
+        ? ["FIELD-VERIFY WALL HEIGHT AND LENGTH AGAINST THE AS-BUILT CONDITION; NOTIFY THE ENGINEER IF DIFFERENT."]
+        : []),
     ];
   return [
     ...common,
     "SPAN ARROWS SHOW THE SPAN DIRECTION OF REPETITIVE MEMBERS; MEMBERS AT THE SPACING CALLED OUT.",
-    "PROVIDE SOLID BLOCKING AT ALL BEARING POINTS AND OVER BEAMS AND WALLS BELOW.",
-    "BEAMS AND HEADERS: FULL BEARING ON POSTS OR STUDS BELOW; CONNECTORS PER HARDWARE SCHEDULE.",
-    ...(roof ? ["PROVIDE HURRICANE TIES AT EACH RAFTER / TRUSS-TO-WALL CONNECTION PER HARDWARE SCHEDULE."] : []),
+    ...(wood
+      ? [
+          "PROVIDE SOLID BLOCKING AT ALL BEARING POINTS AND OVER BEAMS AND WALLS BELOW.",
+          "BEAMS AND HEADERS: FULL BEARING ON POSTS OR STUDS BELOW; CONNECTORS PER CONNECTION SCHEDULE.",
+        ]
+      : []),
+    ...(steel ? [STEEL] : []),
+    ...(has("concreteBeam") || has("concreteSlab")
+      ? [
+          "CONCRETE BEAMS AND SLABS: BAR SIZE, SPACING, HOOKS, LAPS AND COVER PER SCHEDULE AND DETAIL. CAST MONOLITHICALLY U.N.O.",
+        ]
+      : []),
+    ...(roof && wood
+      ? ["PROVIDE HURRICANE TIES AT EACH RAFTER / TRUSS-TO-WALL CONNECTION PER CONNECTION SCHEDULE."]
+      : []),
     ...(items.some((l) => isTruss(l.m) && l.m.kind !== "steelTruss")
       ? [
           "TRUSSES DESIGNED BY THE MANUFACTURER; SUBMIT SIGNED TRUSS CALCULATIONS AND LAYOUT TO THE ENGINEER FOR REVIEW.",
@@ -377,8 +571,7 @@ const SCALES: Array<[number, string]> = [
   [0.0625, '1/16" = 1\'-0"'],
   [0.03125, '1/32" = 1\'-0"'],
 ];
-const TW = 0.8; // advance per character, × text height
-const tw = (s: string, h: number) => s.length * TW * h;
+const tw = arialWidth;
 /** plotted text heights, in: tags and labels 3/32", dimensions 1/8" */
 const TAG_H = 3 / 32;
 const DIM_H = 1 / 8;
@@ -435,6 +628,9 @@ export function drawPlan(
   cuts: PlanCut[] = [],
 ): string {
   const w = new Recorder(pen);
+  const v = new Marked(w);
+  // the sections through what the sheet shows
+  const cut = cuts.filter((c) => segBox(c.a, c.b, extents(s)));
   const [ex0, ey0, ex1, ey1] = extents(s);
   const vert = s.grids.filter((g) => Math.abs(g.a[0] - g.b[0]) < 1e-6);
   const horiz = s.grids.filter((g) => Math.abs(g.a[1] - g.b[1]) < 1e-6);
@@ -464,11 +660,11 @@ export function drawPlan(
     ...s.shear.map((l) => tagSize(l.label, "hex")[0]),
   ];
   // and leaves room for the section markers
-  const D0 = (tags.length ? Math.max(...tags) + 0.6 : 0.35) + (cuts.length ? 0.6 : 0);
+  const D0 = (tags.length ? Math.max(...tags) + 0.6 : 0.35) + (cut.length ? 0.6 : 0);
   const mTop = D0 + rowsX * DIM + (vert.length ? 0.35 + 2 * BUB : 0);
   const mLeft = D0 + rowsY * DIM + (horiz.length ? 0.35 + 2 * BUB : 0);
   const mBottom = D0 + 0.7;
-  const mRight = cuts.length ? 1.2 : 0.6;
+  const mRight = cut.length ? 1.2 : 0.6;
   const aw = area.x1 - area.x0 - mLeft - mRight - 1.2; // north arrow
   const ah = area.y1 - area.y0 - mTop - mBottom;
   const W = Math.max(x1 - x0, 1);
@@ -489,13 +685,13 @@ export function drawPlan(
   const leftBub = px0 - (D0 + (rowsY - 1) * DIM + 0.35 + BUB);
   for (const g of vert) {
     const [x] = P(g.a[0], 0);
-    w.line(G, x, py0 - 0.3, x, topBub - BUB);
+    v.line(G, x, py0 - 0.3, x, topBub - BUB);
     w.circle(S, x, topBub, BUB);
     w.text(S, x, topBub, 0.15, g.name, { center: true, style: "HC-TITLE" });
   }
   for (const g of horiz) {
     const [, y] = P(0, g.a[1]);
-    w.line(G, px1 + 0.3, y, leftBub + BUB, y);
+    v.line(G, px1 + 0.3, y, leftBub + BUB, y);
     w.circle(S, leftBub, y, BUB);
     w.text(S, leftBub, y, 0.15, g.name, { center: true, style: "HC-TITLE" });
   }
@@ -548,20 +744,22 @@ export function drawPlan(
   } else vdim([ey0, ey1], px0 - D0, P(ex0, 0)[0]);
 
   // members
-  const v = new Marked(w);
   for (const l of s.belowWalls) drawLateral(v, l, P, mid, true);
   for (const l of s.below) drawMember(v, l, P, k, mid, true);
   for (const l of s.walls) drawLateral(v, l, P, mid, false);
   for (const l of s.shear) drawLateral(v, l, P, mid, false);
+  v.roof = s.items.some((l) => ROOF.has(l.m.kind));
   // areas first so beams, posts and tags draw over the repetitive members
   const layer = (l: Loc) => (ON_GRADE.has(l.m.kind) ? 0 : AREAS.has(l.m.kind) ? 1 : 2);
   const order = [...s.items].sort((a, b) => layer(a) - layer(b));
   const lintels = s.items.filter((l) => l.m.kind === "lintel" || l.m.kind === "cfsOpening");
   for (const l of order) drawMember(v, l, P, k, mid, false, markOf(l), lintels);
   // the section markers first: the tags keep clear of them
-  drawCuts(v, w, cuts, P, [ex0, ey0, ex1, ey1], k);
-  placeTags(w, [area.x0, area.y0, area.x1, area.y1], v.tags, "S-ANNO-SYMB");
+  for (const l of s.holds) drawHoldowns(v, l, P, k, mid);
+  drawCuts(v, w, cut, P, [ex0, ey0, ex1, ey1], k);
+  placeTags(w, [area.x0, area.y0, area.x1, area.y1], v.tags, "S-ANNO-SYMB", v.softLines());
   v.place();
+  v.flush();
 
   // north arrow (plan north = +Y) at the top left of the area
   const na: P2 = [area.x0 + 0.6, area.y1 - 0.7];
@@ -589,7 +787,7 @@ export function drawPlan(
 type Map2 = (x: number, y: number) => P2;
 
 /** a section line at each of its ends: a stub of the cut and the marker, moved out along the line until it is clear */
-function drawCuts(w: Pen, on: Recorder, cuts: PlanCut[], P: Map2, [x0, y0, x1, y1]: Rect, k: number) {
+function drawCuts(w: Marked, on: Recorder, cuts: PlanCut[], P: Map2, [x0, y0, x1, y1]: Rect, k: number) {
   for (const { name, a, b, sheet } of cuts) {
     const L = len(sub(b, a));
     const u: P2 = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
@@ -614,7 +812,8 @@ function drawCuts(w: Pen, on: Recorder, cuts: PlanCut[], P: Map2, [x0, y0, x1, y
       const end = P(a[0] + u[0] * s, a[1] + u[1] * s);
       const at = (d: number): P2 => [end[0] + u[0] * side * d, end[1] + u[1] * side * d];
       let d = 0.2;
-      while (d < 3 && !on.clear(at(d), 0.34)) d += 0.05;
+      const clear = (c: P2) => on.clear(c, 0.34) && !w.softLines("S-GRID").some(([p, q]) => segGap(p, q, c, c) < 0.24);
+      while (d < 3 && !clear(at(d))) d += 0.05;
       if (d >= 3) d = 0.2;
       sectionMarker(w, at(d), look, name, sheet);
       w.pline("S-SECT-LINE", [at(d - 0.2), at(-0.6)], 0.02);
@@ -664,13 +863,15 @@ export function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
     ];
     q.forEach((p, i) => w.line(S, ...p, ...q[(i + 1) % q.length]));
   }
-  w.text("S-ANNO-TEXT", at[0], at[1], TAG_H, text, { center: true });
+  w.text("S-ANNO-TEXT", at[0], at[1], TAG_H, text, { center: true, style: "HC-NOTE" });
 }
 
 /** layers whose lines a callout keeps clear of (not the repetitive members, hidden lines and grids) */
 const CLEAR_OF = new Set(["S-SECT-LINE", "S-BEAM", "S-ANNO-SYMB", "S-WALL", "S-FNDN", "S-COLS"]);
-/** true when the segment p → q runs through the box |x| ≤ hw, 0 ≤ y ≤ h set at o along the direction u */
-function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): boolean {
+/** lines that break where a text lies over them, drawn last: repetitive members, hidden lines, grids */
+const SOFT = new Set(["S-JOIS", "S-HIDN", "S-GRID"]);
+/** the part of the segment p → q (0 to 1) in the box |x| ≤ hw, 0 ≤ y ≤ h set at o along the direction u */
+function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): [number, number] | undefined {
   const own = (v: P2): P2 => [(v[0] - o[0]) * u[0] + (v[1] - o[1]) * u[1], (v[1] - o[1]) * u[0] - (v[0] - o[0]) * u[1]];
   const [a, b] = [own(p), own(q)];
   let [t0, t1] = [0, 1];
@@ -680,37 +881,47 @@ function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): boolean {
   ] as const) {
     const d = b[i] - a[i];
     if (Math.abs(d) < 1e-9) {
-      if (a[i] < lo || a[i] > hi) return false;
+      if (a[i] < lo || a[i] > hi) return undefined;
       continue;
     }
     const [s, e] = [(lo - a[i]) / d, (hi - a[i]) / d].sort((x, y) => x - y);
     t0 = Math.max(t0, s);
     t1 = Math.min(t1, e);
   }
-  return t0 < t1;
+  return t0 < t1 ? [t0, t1] : undefined;
 }
 
 /** passes the plan on to the pen, and places the callouts at the end, clear of its lines and of each other */
 class Marked implements Pen {
   private lines: [P2, P2][] = [];
+  private soft: { layer: string; p: P2; q: P2 }[] = [];
+  /** the texts the soft lines break at */
+  private masks: { o: P2; u: P2; hw: number; h: number }[] = [];
   private calls: { a: P2; b: P2; m: MemberSpec; off: number }[] = [];
   /** the tags beside walls and footings, placed once everything is drawn */
   tags: TagAsk[] = [];
+  /** whether the sheet shows a roof */
+  roof = false;
   constructor(private w: Pen) {}
   private keep(layer: string, p: P2, q: P2) {
     if (CLEAR_OF.has(layer)) this.lines.push([p, q]);
   }
   text: Pen["text"] = (...a) => {
     const [, x, y, h, s, o] = a;
-    // marks beside posts and in tags
+    // marks in tags
     const x0 = o?.center ? x - tw(s, h) / 2 : x;
-    this.lines.push([
-      [x0, y + (o?.center ? 0 : h / 2)],
-      [x0 + tw(s, h), y + (o?.center ? 0 : h / 2)],
-    ]);
+    this.mask([x0 + tw(s, h) / 2, o?.center ? y - h / 2 : y], [1, 0], tw(s, h) / 2, h);
+    this.block([x0, y - (o?.center ? h / 2 : 0)], [x0 + tw(s, h), y + (o?.center ? h / 2 : h)]);
     this.w.text(...a);
   };
-  solid: Pen["solid"] = (...a) => this.w.solid(...a);
+  /** a box the callouts keep clear of */
+  block(p: P2, q: P2) {
+    this.lines.push([p, q], [[p[0], q[1]], [q[0], p[1]]], [p, [q[0], p[1]]], [[p[0], q[1]], q]); // prettier-ignore
+  }
+  solid: Pen["solid"] = (layer, q) => {
+    if (layer === "S-ANNO-SYMB") q.forEach((p, i) => this.lines.push([p, q[(i + 1) % q.length]]));
+    this.w.solid(layer, q);
+  };
   circle: Pen["circle"] = (...a) => this.w.circle(...a);
   pline: Pen["pline"] = (layer, q, width) => {
     q.slice(1).forEach((p, i) => this.keep(layer, q[i], p));
@@ -723,8 +934,30 @@ class Marked implements Pen {
   };
   line: Pen["line"] = (layer, x1, y1, x2, y2) => {
     this.keep(layer, [x1, y1], [x2, y2]);
-    this.w.line(layer, x1, y1, x2, y2);
+    if (SOFT.has(layer)) this.soft.push({ layer, p: [x1, y1], q: [x2, y2] });
+    else this.w.line(layer, x1, y1, x2, y2);
   };
+  softLines(layer?: string) {
+    return this.soft.filter((l) => !layer || l.layer === layer).map((l): [P2, P2] => [l.p, l.q]);
+  }
+  /** a text h high from o up, hw to both sides along u */
+  mask(o: P2, u: P2, hw: number, h: number) {
+    const g = 0.03;
+    this.masks.push({ o: [o[0] + u[1] * g, o[1] - u[0] * g], u, hw: hw + g, h: h + 2 * g });
+  }
+  /** the soft lines, broken at the texts */
+  flush() {
+    for (const { layer, p, q } of this.soft) {
+      const gaps = this.masks.flatMap((k) => through(p, q, k.o, k.u, k.hw, k.h) ?? []);
+      const at = (t: number): P2 => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+      let t = 0;
+      const cuts = gaps.flatMap((_, i) => (i % 2 ? [] : [[gaps[i], gaps[i + 1]]])).sort((a, b) => a[0] - b[0]);
+      for (const [t0, t1] of [...cuts, [1, 1]]) {
+        if (t0 > t) this.w.line(layer, ...at(t), ...at(t0));
+        t = Math.max(t, t1);
+      }
+    }
+  }
   /** the callout of a member along a → b (paper): mark and size, `off` clear of the line */
   callout(m: MemberSpec, a: P2, b: P2, off: number) {
     this.calls.push({ m, a, b, off });
@@ -745,24 +978,36 @@ class Marked implements Pen {
         const hw = tw(text, h) / 2;
         const slack = Math.max(0, L / 2 - hw - 0.05);
         let best: { at: P2; hits: number; hw: number; text: string } | undefined;
-        for (const up of [off, -off - h])
+        for (const up of [off, -off - h, off + 0.1, -off - h - 0.1])
           for (const f of [0, 0.2, -0.2, 0.4, -0.4, 0.6, -0.6, 0.8, -0.8, 1, -1]) {
             const s = f * slack;
             const at: P2 = [(a[0] + b[0]) / 2 + u[0] * s - u[1] * up, (a[1] + b[1]) / 2 + u[1] * s + u[0] * up];
-            const hits = this.lines.filter(([p, q]) => through(p, q, at, u, hw, h)).length;
+            const over = (p: P2, q: P2) => !!through(p, q, at, u, hw + 0.02, h);
+            // a line that breaks at the text counts little, least the repetitive members
+            const hits =
+              this.lines.filter(([p, q]) => over(p, q)).length +
+              this.soft.reduce((n, l) => n + (over(l.p, l.q) ? (l.layer === "S-JOIS" ? 0.01 : 0.15) : 0), 0);
             if (!best || hits < best.hits) best = { at, hits, hw, text };
           }
         return best!;
       };
-      const full = `${m.mark}: ${upper(sizeTag(m))}`;
+      const full = `${m.mark}: ${up(sizeTag(m))}`;
       const long = tw(full, h) <= 0.9 * L ? spot(full) : undefined;
-      const short = long?.hits === 0 ? undefined : spot(m.mark);
+      const short = long && long.hits < 1 ? undefined : spot(m.mark);
       const c = long && (!short || long.hits <= short.hits) ? long : short!;
       const corner = (x: number, y: number): P2 => [c.at[0] + u[0] * x - u[1] * y, c.at[1] + u[1] * x + u[0] * y];
       this.lines.push([corner(-c.hw, 0), corner(c.hw, h)], [corner(-c.hw, h), corner(c.hw, 0)]);
-      this.w.text("S-ANNO-TEXT", c.at[0], c.at[1], h, c.text, { ha: 1, rot: ang || undefined });
+      this.mask(c.at, u, c.hw, h);
+      this.w.text("S-ANNO-TEXT", c.at[0], c.at[1], h, c.text, { ha: 1, rot: ang || undefined, style: "HC-NOTE" });
     }
   }
+}
+
+/** a tag, the lines behind it broken */
+function tagOver(w: Marked, at: P2, text: string, shape: "box" | "hex") {
+  const [hw, hh] = tagSize(text, shape);
+  w.mask([at[0], at[1] - hh], [1, 0], hw, 2 * hh);
+  tag(w, at, text, shape);
 }
 
 /**
@@ -802,7 +1047,7 @@ function tagBeside(
       }),
     ),
   );
-  w.tags.push({ half: [hw, hh], spots, draw: (at) => tag(w, at, text, shape) });
+  w.tags.push({ half: [hw, hh], spots, draw: (at) => tagOver(w, at, text, shape) });
 }
 
 function drawLateral(w: Marked, l: ModelWall, P: Map2, mid: P2, hidden: boolean) {
@@ -876,7 +1121,7 @@ function drawMember(
             [(p0[0] + p1[0]) / 2, p0[1] - 0.1 - hh],
             [(p0[0] + p1[0]) / 2, p1[1] + 0.1 + hh],
           ].map((at) => ({ at: at as P2 })),
-          draw: (at) => tag(w, at, mark, "box"),
+          draw: (at) => tagOver(w, at, mark, "box"),
         });
     } else {
       band(w, L ?? "S-FNDN", P, l.a, l.b, m.B);
@@ -887,6 +1132,14 @@ function drawMember(
   if (m.kind === "masonryWall" || m.kind === "retainingWall") {
     const t = (m.kind === "masonryWall" ? m.t : m.stem.t) / 12;
     const gaps = hidden ? [] : gapsIn(l, openings);
+    if (m.kind === "retainingWall") {
+      // its footing: the heel under the soil, left of the line
+      const off = (m.footing.heel - m.footing.toe) / 2;
+      const d = len(sub(l.b, l.a)) || 1;
+      const n: P2 = [(-(l.b[1] - l.a[1]) / d) * off, ((l.b[0] - l.a[0]) / d) * off];
+      const wide = m.footing.toe + t + m.footing.heel;
+      band(w, L ?? "S-FNDN", P, [l.a[0] + n[0], l.a[1] + n[1]], [l.b[0] + n[0], l.b[1] + n[1]], wide);
+    }
     band(w, L ?? "S-WALL", P, l.a, l.b, t, gaps);
     if (!hidden) {
       const cmu = (m.kind === "masonryWall" ? m.material : m.stem.material) === "cmu";
@@ -936,6 +1189,7 @@ function drawMember(
     const [x, y] = P(...l.a);
     const layer = L ?? "S-COLS";
     w.rect(layer, x - hb, y - hd, x + hb, y + hd);
+    w.block([x - hb - 0.03, y - hd - 0.03], [x + hb + 0.03, y + hd + 0.03]);
     if ((m.kind === "steelColumn" || m.kind === "concreteColumn") && !hidden)
       w.solid(layer, [
         [x - hb, y - hd],
@@ -947,11 +1201,12 @@ function drawMember(
       w.line(layer, x - hb, y - hd, x + hb, y + hd);
       w.line(layer, x - hb, y + hd, x + hb, y - hd);
     }
-    if (!hidden) w.text("S-ANNO-TEXT", x + hb + 0.05, y + hd + 0.04, TAG_H, mark);
+    if (!hidden && mark) markBeside(w, [x, y], hb, hd, mark);
     return;
   }
   if (AREAS.has(m.kind)) {
-    drawArea(w, l, P, hidden);
+    // under the rafters: only their span arrow and size
+    drawArea(w, l, P, hidden, m.kind === "ceilingJoist" && w.roof);
     return;
   }
   if (ON_GRADE.has(m.kind)) {
@@ -978,13 +1233,51 @@ function drawMember(
   const b = P(...l.b);
   if (len(sub(b, a)) < 1e-6) {
     w.circle(L ?? "S-BEAM", a[0], a[1], 0.05);
-    if (!hidden) w.text("S-ANNO-TEXT", a[0] + 0.08, a[1] + 0.04, TAG_H, mark);
+    if (!hidden && mark) markBeside(w, a, 0.05, 0.05, mark);
     return;
   }
   if (hidden) w.line("S-HIDN", ...a, ...b);
   else {
     w.pline("S-BEAM", [a, b], 0.035);
-    w.callout(m, a, b, 0.06);
+    // a header's size clear of the wall it is in
+    w.callout(m, a, b, "role" in m && m.role === "header" ? 0.23 * k + 0.05 : 0.06);
+  }
+}
+
+/** the mark of a post or point beside it, half size hb × hd: at a corner, else beside a face */
+function markBeside(w: Marked, [x, y]: P2, hb: number, hd: number, mark: string) {
+  const [hw, hh] = [tw(mark, TAG_H) / 2, TAG_H / 2];
+  const [ax, ay] = [hb + 0.05 + hw, hd + 0.04 + hh];
+  const spots = [0, 0.1, 0.2].flatMap((e): P2[] => [
+    [x + ax + e, y + ay + e],
+    [x - ax - e, y + ay + e],
+    [x + ax + e, y - ay - e],
+    [x - ax - e, y - ay - e],
+    [x + ax + 0.05 + e, y],
+    [x - ax - 0.05 - e, y],
+    [x, y + ay + 0.05 + e],
+    [x, y - ay - 0.05 - e],
+  ]);
+  w.tags.push({
+    half: [Math.max(0.01, hw - 0.03), Math.max(0.01, hh - 0.02)],
+    spots: spots.map((at) => ({ at })),
+    draw: (at) => w.text("S-ANNO-TEXT", at[0], at[1], TAG_H, mark, { center: true, style: "HC-NOTE" }),
+  });
+}
+
+/** hold-downs of a shear wall: a solid triangle on its face at each end, on the side toward the plan centre */
+function drawHoldowns(w: Marked, l: Loc, P: Map2, k: number, mid: P2) {
+  const L = len(sub(l.b, l.a));
+  if (L < 1e-6) return;
+  const u: P2 = [(l.b[0] - l.a[0]) / L, (l.b[1] - l.a[1]) / L];
+  const c: P2 = [(l.a[0] + l.b[0]) / 2, (l.a[1] + l.b[1]) / 2];
+  const side = (mid[0] - c[0]) * -u[1] + (mid[1] - c[1]) * u[0] >= 0 ? 1 : -1;
+  const n: P2 = [-u[1] * side, u[0] * side];
+  const face = Math.max(0.25 * k, 0.04);
+  for (const s of [Math.min(0.4, L / 4), L - Math.min(0.4, L / 4)]) {
+    const o = P(l.a[0] + u[0] * s, l.a[1] + u[1] * s);
+    const at = (x: number, y: number): P2 => [o[0] + u[0] * x + n[0] * (face + y), o[1] + u[1] * x + n[1] * (face + y)];
+    w.solid("S-ANNO-SYMB", [at(0, 0), at(-0.05, 0.1), at(0.05, 0.1)]);
   }
 }
 
@@ -1010,17 +1303,20 @@ function drawOnGrade(w: Marked, l: Loc, P: Map2) {
 }
 
 /** a framing area: outline, the members at their spacing, ridge / hips of a roof, span arrow with the callout */
-function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
+function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean, bare = false) {
   const m = l.m;
   const box = areaBox(m.plan, l.a, l.b);
   const [s0, s1] = box.s;
   const [c0, c1] = box.c;
   const at = (s: number, c: number) => P(...box.at(s, c));
   const J = hidden ? "S-HIDN" : "S-JOIS";
-  const spacing = ("spacing" in m && typeof m.spacing === "number" ? m.spacing : 24) / 12;
+  // purlins and steel trusses are spaced in feet
+  const feet = m.kind === "purlin" || m.kind === "steelTruss";
+  const spacing = ("spacing" in m && typeof m.spacing === "number" && m.spacing > 0 ? m.spacing : 24) / (feet ? 1 : 12);
   // members run in the span direction, spaced across it
   let step = spacing;
   while ((c1 - c0) / step > 300) step *= 2;
+  const lined = !l.cells && m.kind !== "concreteSlab" && c1 - c0 > 2 * step;
   if (l.cells) {
     // a hip roof or one joined to another: the edges of its slopes, then the rafters of each
     const seen = new Set<string>();
@@ -1044,7 +1340,7 @@ function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
   } else {
     const q = areaCorners(box).map((v) => P(...v));
     q.forEach((v, i) => w.line(J, ...v, ...q[(i + 1) % 4]));
-    if (!hidden && m.kind !== "concreteSlab")
+    if (!hidden && !bare && m.kind !== "concreteSlab")
       for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
   }
   if (hidden) return;
@@ -1052,7 +1348,8 @@ function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
   const ridge = ROOF.has(m.kind) && (m.plan?.rise ?? 0) > 0 && m.plan?.roof !== "shed";
   if (ridge && !l.cells) w.pline("S-BEAM", [at((s0 + s1) / 2, c0), at((s0 + s1) / 2, c1)], 0.02);
   // span arrow through the area, the callout along it; off the middle: a third of the way across
-  const cc = c0 + (c1 - c0) * 0.35;
+  // on one of the members, its callout in the bay beside it
+  const cc = lined ? c0 + step * Math.max(1, Math.round(((c1 - c0) * 0.35) / step)) : c0 + (c1 - c0) * 0.35;
   const [a, b] = [at(s0, cc), at(s1, cc)];
   const A = "S-ANNO-SYMB";
   const Lp = len(sub(b, a)) || 1;
@@ -1069,7 +1366,8 @@ function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
     ]);
   head(ea, 1);
   head(eb, -1);
-  w.callout(m, ea, eb, 0.07);
+  const bay = len(sub(at(s0, c0 + step), at(s0, c0)));
+  w.callout(m, ea, eb, lined && bay > TAG_H + 0.08 ? Math.min((bay - TAG_H) / 2, 0.12) : 0.07);
 }
 
 /** the symbols used on the sheet, boxed under the notes (as the engineer's WALL LEGEND); returns the bottom y */
@@ -1106,6 +1404,13 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
       [x0 + 0.42, yc + 0.06],
       [x0 + 0.3, yc + 0.06],
     ]);
+  const beamSym: Sym = (x0, yc) => w.pline("S-BEAM", [[x0, yc], [x0 + 0.7, yc]], 0.035); // prettier-ignore
+  const holdSym: Sym = (x0, yc) =>
+    w.solid(S, [
+      [x0 + 0.36, yc - 0.05],
+      [x0 + 0.31, yc + 0.05],
+      [x0 + 0.41, yc + 0.05],
+    ]);
   const material = (l: Loc) =>
     l.m.kind === "masonryWall" ? l.m.material : l.m.kind === "retainingWall" ? l.m.stem.material : undefined;
   const foundationWalls = () => {
@@ -1124,32 +1429,25 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
     if (has("steelColumn", "concreteColumn")) rows.push([solidSym, "STEEL / CONCRETE COLUMN ON FOOTING"]);
     if (s.items.some((l) => l.m.kind === "slabOnGrade" && l.m.joints > 0))
       rows.push([(x0, yc) => w.line("S-HIDN", x0, yc, x0 + 0.7, yc), "EDGE OR CONTROL JOINT OF SLAB ON GRADE"]);
+    if (s.holds.length) rows.push([holdSym, "HOLD-DOWN ANCHOR OF THE SHEAR WALL ABOVE"]);
   } else if (s.kind === "walls") {
-    if (has("shearWall") || s.shear.length) rows.push([bandSym("S-WALL", true), "SHEAR WALL, SEE SHEAR WALL SCHEDULE"]);
-    if (s.items.some((l) => (l.m.kind === "wall" && !l.m.nonBearing) || l.m.kind === "cfsWall"))
-      rows.push([bandSym("S-WALL", false, 1), "BEARING STUD WALL, SEE WALL SCHEDULE"]);
+    if (has("shearWall") || s.shear.length) rows.push([bandSym("S-WALL", true), "SHEAR WALL, SEE SCHEDULE"]);
+    if (s.items.some((l) => l.m.kind === "wall" && !l.m.nonBearing))
+      rows.push([bandSym("S-WALL", false, 1), "BEARING STUD WALL, SEE SCHEDULE"]);
+    if (has("cfsWall")) rows.push([bandSym("S-WALL", false, 1), "STEEL STUD WALL, SEE SCHEDULE"]);
     if (s.items.some((l) => l.m.kind === "wall" && l.m.nonBearing) || s.walls.length)
       rows.push([bandSym("S-WALL"), s.walls.length ? "STUD WALL" : "NON-BEARING STUD WALL"]);
     foundationWalls();
     if (has("post")) rows.push([postSym, "WOOD POST"]);
     if (has("steelColumn", "concreteColumn")) rows.push([solidSym, "STEEL / CONCRETE COLUMN"]);
+    if (has("angleBrace")) rows.push([beamSym, "VERTICAL BRACING, MARK: SIZE"]);
     if (has("lintel", "cfsOpening")) rows.push([bandSym("S-HIDN"), "LINTEL / HEADER OVER OPENING"]);
+    if (s.holds.length) rows.push([holdSym, "HOLD-DOWN, SEE SCHEDULE"]);
   } else {
     if (has("concreteBeam")) rows.push([bandSym("S-BEAM"), "CONCRETE BEAM, MARK: SIZE"]);
     if (has("guardPost")) rows.push([postSym, "GUARD POST"]);
     if (has("beam", "steelBeam", "ledger"))
-      rows.push([
-        (x0, yc) =>
-          w.pline(
-            "S-BEAM",
-            [
-              [x0, yc],
-              [x0 + 0.7, yc],
-            ],
-            0.035,
-          ),
-        "BEAM / HEADER / LEDGER, MARK: SIZE",
-      ]);
+      rows.push([beamSym, `${s.items.some((l) => woody(l)) ? "BEAM / HEADER / LEDGER" : "BEAM"}, MARK: SIZE`]);
     if (s.items.some((l) => AREAS.has(l.m.kind)))
       rows.push([
         (x0, yc) => {

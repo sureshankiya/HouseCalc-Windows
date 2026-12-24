@@ -96,13 +96,17 @@ describe("a masonry or concrete wall on a strip footing on soil springs", () => 
     const s = f.soil!.strips.find((x) => x.mark === "F-4")!;
     const wall = s.walls.find((w) => w.mark === "CW-4")!;
     expect(wall.bending.demand).toBeGreaterThan(10 * Math.max(s.bottom.demand, s.top.demand));
-    // the horizontal bars over the height of the wall, A_s f_y (H − a) / 2
-    const m = byMark("CW-4") as Extract<MemberSpec, { kind: "masonryWall" }>;
-    const H = m.h * 12;
-    const T = (2 * 0.2 * H * m.fy) / m.horizontal.spacing;
-    const a = T / (0.8 * m.cmu!.fm * m.t);
-    expect(m.horizontal).toMatchObject({ size: "#4", count: 2 });
-    expect(wall.bending.capacity).toBeCloseTo((0.9 * T * (H - a)) / 24, 3);
+    // the horizontal bars over the height of the wall, A_s f_y (H − a) / 2: concrete, and CMU at the garage
+    const strips = f.soil!.strips.flatMap((x) => x.walls);
+    const cmu = strips.find((w) => (byMark(w.mark) as Extract<MemberSpec, { kind: "masonryWall" }>).cmu)!;
+    for (const w of [wall, cmu]) {
+      const m = byMark(w.mark) as Extract<MemberSpec, { kind: "masonryWall" }>;
+      const H = m.h * 12;
+      const As = ({ "#4": 0.2, "#5": 0.31 }[m.horizontal.size] ?? NaN) * m.horizontal.count;
+      const T = (As * H * m.fy) / m.horizontal.spacing;
+      const a = T / ((m.cmu ? 0.8 * m.cmu.fm : 0.85 * m.concrete!.fc) * m.t);
+      expect(w.bending.capacity).toBeCloseTo((0.9 * T * (H - a)) / 24, 3);
+    }
   });
 
   it("a point load that came down the wall spreads into the footing over the length of wall it reached", () => {

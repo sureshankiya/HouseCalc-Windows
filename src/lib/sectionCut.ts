@@ -7,15 +7,17 @@
  * with the first point on the left: a line drawn from left to right on plan looks up the sheet.
  */
 import type { SectionLine } from "@/engine/project/schema";
-import { POSTS } from "./kinds";
+import { POSTS, TRUSSES } from "./kinds";
 import type { Mat, Model3D, ModelMember, Stick, Vec } from "./model3d";
 import type { P2 } from "./modelEdit";
 
 /** how far behind the plane is drawn, ft: one repeat of joists, studs or rafters at up to 24 in. o.c. */
 export const VIEW_DEPTH = 2.5;
-/** posts, columns and their pads are drawn as far as they can be seen: they carry the beams the section cuts */
+/** posts, columns and their pads are drawn a bay deep: they carry the beams the section cuts; trusses to their webs */
+const BAY = 12;
 const isPost = (m: ModelMember) =>
   POSTS.has(m.kind) ||
+  TRUSSES.has(m.kind) ||
   (m.kind === "footing" &&
     Math.abs(m.physical[0].b[2] - m.physical[0].a[2]) >
       Math.abs(m.physical[0].b[0] - m.physical[0].a[0]) + Math.abs(m.physical[0].b[1] - m.physical[0].a[1]));
@@ -217,7 +219,7 @@ export function cutModel(model: Model3D, line: Pick<SectionLine, "x1" | "y1" | "
       const span = (k: number): P2 => [Math.min(...v.map((x) => x[k])), Math.max(...v.map((x) => x[k]))];
       const [s, t] = [span(0), span(2)];
       const far = isPost(m) || b.mat === "sheathing" || b.mat === "gypsum"; // the panels of far walls hide posts
-      if (t[1] < -EPS || (t[0] > VIEW_DEPTH && !far) || s[1] < 0 || s[0] > length) {
+      if (t[1] < -EPS || (t[0] > (isPost(m) ? BAY : VIEW_DEPTH) && (isPost(m) || !far)) || s[1] < 0 || s[0] > length) {
         // bars of a pad behind or in front of the plane still run through its section
         if (b.mat !== "rebar" || s[1] < 0 || s[0] > length) continue;
       }
@@ -312,7 +314,7 @@ export function cutModel(model: Model3D, line: Pick<SectionLine, "x1" | "y1" | "
           [0, 1, 2].some((x) => x !== k && faces[x] !== 0 && CORNERS[i][x] === faces[x]) ? [[i, j] as P2] : [],
         ),
         // a roof is drawn up to its ridge
-        depth: isPost(b.m) || (b.mat === "sheathing" && Math.abs(b.slope) > 0.01) ? Infinity : VIEW_DEPTH,
+        depth: isPost(b.m) ? BAY : b.mat === "sheathing" && Math.abs(b.slope) > 0.01 ? Infinity : VIEW_DEPTH,
         hides: (p, q) => hiddenBy(p, q, b),
       };
     });

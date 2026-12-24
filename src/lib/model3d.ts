@@ -17,6 +17,7 @@
  * Coordinates in ft: X east, Y north, Z up.
  */
 
+import { fmtInFraction } from "@/engine/core/fmt";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
 import type { ProjectDesign } from "@/engine/project/design";
@@ -299,8 +300,8 @@ export function sizeTag(m: MemberSpec): string {
     mat.kind === "sawn"
       ? `${mat.plies > 1 ? `(${mat.plies}) ` : ""}${mat.size} ${mat.species} ${mat.grade}`
       : mat.kind === "glulam"
-        ? `${fr(mat.b)}x${fr(mat.d)} GLB ${mat.combo}`
-        : `${mat.plies}-ply ${fr(mat.plyWidth)}x${fr(mat.d)} ${mat.product}`;
+        ? `${fmtInFraction(mat.b)}x${fmtInFraction(mat.d)} GLB ${mat.combo}`
+        : `${mat.plies > 1 ? `(${mat.plies}) ` : ""}${fmtInFraction(mat.plyWidth)}x${fmtInFraction(mat.d)} ${mat.product}`;
   switch (m.kind) {
     case "joist":
     case "rafter":
@@ -326,9 +327,9 @@ export function sizeTag(m: MemberSpec): string {
     case "holdownFooting":
       return `${fr(m.B)}' wide x ${m.h}" strip`;
     case "masonryWall":
-      return `${m.t}" ${m.material === "cmu" ? "CMU" : "concrete"} wall`;
+      return m.material === "cmu" ? `${Math.ceil(m.t)}" CMU wall` : `${fmtInFraction(m.t)}" concrete wall`;
     case "retainingWall":
-      return `${m.stem.t}" ${m.stem.material === "cmu" ? "CMU" : "concrete"} stem, H = ${fr(m.Hr)}'`;
+      return `${m.stem.material === "cmu" ? `${Math.ceil(m.stem.t)}" CMU` : `${fmtInFraction(m.stem.t)}" concrete`} stem, H = ${fr(m.Hr)}'`;
     case "concreteBeam":
       return `${fr(m.b)}x${fr(m.h)} conc. (${m.bottom.count}) ${m.bottom.size} bot., (${m.top.count}) ${m.top.size} top`;
     case "concreteColumn":
@@ -346,7 +347,7 @@ export function sizeTag(m: MemberSpec): string {
     case "steelTruss":
       return `Steel truss @ ${fr(m.spacing)}' o.c.`;
     case "ledger":
-      return `${m.ledger.size} ${m.ledger.species} ${m.ledger.grade} ledger, ${fr(m.fastener.D)}" ${m.fastener.type === "bolt" ? "bolts" : "lags"} @ ${m.fastener.spacing}" o.c.`;
+      return `${m.ledger.size} ${m.ledger.species} ${m.ledger.grade} ledger, ${fmtInFraction(m.fastener.D)}" ${m.fastener.type === "bolt" ? "bolts" : "lags"} @ ${m.fastener.spacing}" o.c.`;
     case "lintel":
       return `${fr(m.b)}x${fr(m.h)} conc. lintel, (${m.bars.count}) ${m.bars.size}`;
     case "guardPost":

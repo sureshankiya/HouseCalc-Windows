@@ -21,7 +21,13 @@ const meet = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && 
 export class Recorder implements Pen {
   lines: [P2, P2][] = [];
   texts: Rect[] = [];
+  /** hatched parts, drawn past the recorder: no text there, a leader may run into them */
+  filled: Rect[] = [];
   constructor(private w: Pen) {}
+  /** nothing drawn in the box */
+  free(b: Rect) {
+    return ![...this.texts, ...this.filled].some((t) => meet(t, b)) && !this.lines.some(([p, q]) => segBox(p, q, b));
+  }
   /** nothing drawn within r of a point */
   clear([x, y]: P2, r: number) {
     return (
@@ -95,10 +101,12 @@ class Ink {
   private all: Int32Array;
   private words: Int32Array;
   private cells: Uint8Array;
+  private filled: Rect[];
   constructor(
     private area: Rect,
     r: Recorder,
   ) {
+    this.filled = r.filled;
     this.nx = Math.ceil((area[2] - area[0]) / CELL) + 1;
     this.ny = Math.ceil((area[3] - area[1]) / CELL) + 1;
     this.cells = new Uint8Array(this.nx * this.ny);
@@ -147,6 +155,9 @@ class Ink {
     return b[0] >= this.area[0] && b[1] >= this.area[1] && b[2] <= this.area[2] && b[3] <= this.area[3];
   }
   busy(b: Rect) {
+    return this.count(this.all, b) > 0 || this.filled.some((f) => meet(f, b));
+  }
+  inked(b: Rect) {
     return this.count(this.all, b) > 0;
   }
   worded(b: Rect) {
@@ -183,7 +194,14 @@ export interface TagAsk {
  * draws the tags, each at its first clear spot (its first spot when none is); one that finds none is placed
  * before the others in another try. The number without a clear spot.
  */
-export function placeTags(r: Recorder, area: Rect, asks: TagAsk[], layer: string): number {
+export function placeTags(
+  r: Recorder,
+  area: Rect,
+  asks: TagAsk[],
+  layer: string,
+  /** lines that break under a tag: it still goes clear of them where it can */
+  soft: [P2, P2][] = [],
+): number {
   const ink = new Ink(area, r);
   const box = ({ half }: TagAsk, at: P2): Rect => [at[0] - half[0], at[1] - half[1], at[0] + half[0], at[1] + half[1]];
   /** the edge of the tag toward the member */
@@ -198,8 +216,9 @@ export function placeTags(r: Recorder, area: Rect, asks: TagAsk[], layer: string
     const set: Rect[] = [];
     const legs: [P2, P2][] = [];
     for (const ask of order) {
-      const clear = (s: Spot, over = 0) => {
+      const clear = (s: Spot, over = 0, strict = false) => {
         const b = grow(box(ask, s.at), 0.06);
+        if (strict && soft.some(([p, q]) => segBox(p, q, b))) return false;
         if (!ink.inside(b) || ink.busy(b) || set.some((x) => meet(x, b)) || legs.some(([p, q]) => segBox(p, q, b)))
           return false;
         if (!s.to) return true;
@@ -213,7 +232,10 @@ export function placeTags(r: Recorder, area: Rect, asks: TagAsk[], layer: string
         );
       };
       // in a tight place a leader may cross a few lines
-      const s = ask.spots.find((x) => clear(x)) ?? ask.spots.find((x) => x.to && clear(x, 4));
+      const s =
+        ask.spots.find((x) => clear(x, 0, true)) ??
+        ask.spots.find((x) => clear(x)) ??
+        ask.spots.find((x) => x.to && clear(x, 4));
       if (!s) continue;
       got.set(ask, s);
       set.push(box(ask, s.at));
@@ -244,6 +266,8 @@ export interface NoteAsk {
   tips: { at: P2; out?: P2; last?: boolean }[];
 }
 interface Placed {
+  /** its number among the candidates of the drawing */
+  id: number;
   cost: number;
   tip: P2;
   bend: P2;
@@ -253,7 +277,7 @@ interface Placed {
 }
 
 const cross = (a: P2, b: P2, c: P2) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-const segGap = (p: P2, q: P2, a: P2, b: P2): number => {
+export const segGap = (p: P2, q: P2, a: P2, b: P2): number => {
   if (cross(p, q, a) * cross(p, q, b) < 0 && cross(a, b, p) * cross(a, b, q) < 0) return 0;
   const to = (v: P2, s: P2, e: P2) => {
     const d: P2 = [e[0] - s[0], e[1] - s[1]];
@@ -263,7 +287,7 @@ const segGap = (p: P2, q: P2, a: P2, b: P2): number => {
   };
   return Math.min(to(p, a, b), to(q, a, b), to(a, p, q), to(b, p, q));
 };
-const segBox = (p: P2, q: P2, b: Rect): boolean => {
+export const segBox = (p: P2, q: P2, b: Rect): boolean => {
   if ([p, q].some((v) => v[0] > b[0] && v[0] < b[2] && v[1] > b[1] && v[1] < b[3])) return true;
   const c: P2[] = [
     [b[0], b[1]],
@@ -302,7 +326,7 @@ function candidates(ink: Ink, ask: NoteAsk): Placed[] {
     if (ask.lines.length > 1 && segBox(at, bend, grow([box[0], box[1], box[2], end[1] - NOTE], 0.04))) return;
     const L = Math.hypot(bend[0] - at[0], bend[1] - at[1]);
     const from: P2 = [at[0] + ((bend[0] - at[0]) * 0.1) / L, at[1] + ((bend[1] - at[1]) * 0.1) / L];
-    if (shoulder && ink.busy([Math.min(bend[0], end[0]), bend[1] - 0.05, Math.max(bend[0], end[0]), bend[1] + 0.05]))
+    if (shoulder && ink.inked([Math.min(bend[0], end[0]), bend[1] - 0.05, Math.max(bend[0], end[0]), bend[1] + 0.05]))
       return;
     for (let f = 0; f <= 1.001; f += 0.1) {
       const v: P2 = [from[0] + (bend[0] - from[0]) * f, from[1] + (bend[1] - from[1]) * f];
@@ -310,8 +334,8 @@ function candidates(ink: Ink, ask: NoteAsk): Placed[] {
     }
     const { hits, run } = ink.along(from, bend);
     if (run > 0.18) return;
-    const cost = base + 0.7 * hits + 0.25 * shoulder + 0.4 * Math.abs(L - 0.6) + (ink.busy(grow(box, 0.2)) ? 0.5 : 0);
-    out.push({ cost, tip: at, bend, end, box });
+    const cost = base + 1.5 * hits + 0.25 * shoulder + 0.4 * Math.abs(L - 0.6) + (ink.busy(grow(box, 0.2)) ? 0.5 : 0);
+    out.push({ id: 0, cost, tip: at, bend, end, box });
   };
   ask.tips.forEach(({ at, out: n, last }, i) => {
     const base = 0.05 * i + (last ? 1 : 0);
@@ -345,6 +369,10 @@ function candidates(ink: Ink, ask: NoteAsk): Placed[] {
 export function placeNotes(r: Recorder, area: Rect, asks: NoteAsk[], layer: string): NoteAsk[] {
   const ink = new Ink(area, r);
   const all = asks.map((a) => candidates(ink, a));
+  const N = all.flat().map((c, i) => (c.id = i)).length;
+  /** 1 clash, 2 none; 0 not looked at yet */
+  const known = new Uint8Array(N * N);
+  const clashes = (a: Placed, b: Placed) => (known[a.id * N + b.id] ||= clash(a, b) ? 1 : 2) === 1;
   const MISS = 50;
   let best: (Placed | undefined)[] = [];
   let bestCost = Infinity;
@@ -355,14 +383,14 @@ export function placeNotes(r: Recorder, area: Rect, asks: NoteAsk[], layer: stri
     const keys = order.map((i) => ({ i, at: rnd() })).sort((a, b) => a.at - b.at);
     const seq = round ? keys.map((x) => x.i) : order;
     const got: (Placed | undefined)[] = asks.map(() => undefined);
-    const fits = (i: number, c: Placed) => got.every((g, j) => j === i || !g || !clash(g, c));
+    const fits = (i: number, c: Placed) => got.every((g, j) => j === i || !g || !clashes(g, c));
     const choose = (i: number) => (got[i] = all[i].find((c) => fits(i, c)));
     seq.forEach(choose);
     // a note without a place takes one from a note that has another
     for (const i of seq)
       if (!got[i])
         for (const c of all[i]) {
-          const out = got.flatMap((g, j) => (g && clash(g, c) ? [j] : []));
+          const out = got.flatMap((g, j) => (g && clashes(g, c) ? [j] : []));
           if (out.length !== 1) continue;
           const old = got[out[0]];
           got[i] = c;

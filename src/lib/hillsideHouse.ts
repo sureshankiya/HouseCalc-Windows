@@ -109,12 +109,15 @@ const STORY = ["main story", "upper story"];
 const LINES = [
   { name: "1", dir: "X", pos: 0 },
   { name: "1.5", dir: "X", pos: 14 },
+  { name: "1.8", dir: "X", pos: 24 },
   { name: "2", dir: "X", pos: 28 },
   { name: "3", dir: "X", pos: 44 },
+  { name: "4", dir: "X", pos: 54 },
+  { name: "5", dir: "X", pos: 78 },
   { name: "A", dir: "Y", pos: 0 },
   { name: "B", dir: "Y", pos: 24 },
   { name: "C", dir: "Y", pos: 48 },
-  { name: "D", dir: "Y", pos: 74 },
+  { name: "D", dir: "Y", pos: 73 },
 ] as const;
 
 export function hillsideHouseProject(): Project {
@@ -146,10 +149,13 @@ export function hillsideHouseProject(): Project {
     { id: "S3", name: "Workshop", levels: levels("shop", [12], ["Workshop floor", "Workshop roof"], 10) },
   ];
   p.grids = LINES.map(({ name, dir, pos }) =>
-    dir === "X" ? { name, x1: -4, y1: pos, x2: 78, y2: pos } : { name, x1: pos, y1: -16, x2: pos, y2: 48 },
+    dir === "X"
+      ? { name, x1: pos === 24 ? 46 : -4, y1: pos, x2: pos > 50 ? 28 : 78, y2: pos }
+      : { name, x1: pos, y1: -16, x2: pos, y2: pos < 30 ? 82 : 48 },
   );
+  p.framingPlans = true;
   p.sections = [
-    { name: "A", x1: 12.4, y1: -16, x2: 12.4, y2: 48 },
+    { name: "A", x1: 16.4, y1: -16, x2: 16.4, y2: 48 },
     { name: "B", x1: -4, y1: 20.3, x2: 78, y2: 20.3 },
     { name: "C", x1: 36.4, y1: -4, x2: 36.4, y2: 48 },
   ];
@@ -297,8 +303,10 @@ export function hillsideHouseProject(): Project {
   wall("concreteWall", [0, 0, 24, 0], "South basement wall", GARDEN, 0, thick);
   wall("concreteWall", [0, 0, 0, 28], "West basement wall", 6, 0, thick);
   wall("concreteWall", [0, 28, 24, 28], "North basement wall", 8, 0, thick);
-  wall("cmuWall", [24, 0, 24, 28], "CMU wall between the basement and the crawl space", CRAWL, 0, {
-    t: 11.625, // 12 in. block: the base plate of the great-room column stands on it
+  wall("concreteWall", [24, 0, 24, 28], "Wall between the basement and the crawl space", CRAWL, 0, {
+    t: 12, // the base plate of the great-room column stands on it
+    vertical: { size: "#4", spacing: 12, layout: "each-face" },
+    horizontal: { size: "#4", count: 2, spacing: 12 },
   });
   wall("concreteWall", [24, 0, 48, 0], "South stem wall", 1, CRAWL);
   wall("concreteWall", [48, 0, 48, 28], "East stem wall", 1, CRAWL, {
@@ -322,7 +330,7 @@ export function hillsideHouseProject(): Project {
   strip([0, 0, 24, 0], "Footing of the south basement wall", 2, 12, 2);
   strip([0, 0, 0, 28], "Footing of the west basement wall", 2.5, 12, 2);
   strip([0, 28, 24, 28], "Footing of the north basement wall", 2, 12, 2);
-  strip([24, 0, 24, 28], "Footing of the CMU wall", 3.5, 15, 3);
+  strip([24, 0, 24, 28], "Footing of the wall between the basement and the crawl space", 4, 15, 3);
   strip([24, 0, 48, 0], "Footing of the south stem wall", 2, 12, 2, CRAWL);
   strip([48, 0, 48, 28], "Footing of the east stem wall", 3, 12, 4, CRAWL);
   strip([24, 28, 48, 28], "Footing of the stem wall between the crawl spaces", 2, 12, 2, CRAWL);
@@ -344,7 +352,15 @@ export function hillsideHouseProject(): Project {
     { B: 2.5, L: 2.5, h: 12, depth: 12, rebar: { size: "#4", count: 4 } },
     { z: CRAWL },
   );
-  s.draw<"slabOnGrade">("slabOnGrade", BASE, [target([0, 0, 24, 28])], "Basement slab on grade");
+  // on top of the footings, between the faces of the walls
+  s.draw<"slabOnGrade">(
+    "slabOnGrade",
+    BASE,
+    [target([5 / 12, 5 / 12, 23.5, 28 - 5 / 12])],
+    "Basement slab on grade",
+    {},
+    { z: 4 / 12 },
+  );
   s.draw<"crawlSpace">(
     "crawlSpace",
     BASE,
@@ -427,7 +443,10 @@ export function hillsideHouseProject(): Project {
   );
   s.p = reconnect(s.p);
   // ---------------------------------------------------------------- shear walls: segments of the walls above, stacked
-  for (const k of [1, 0]) for (const w of RUNS[k]) s.shear(w, MAIN + k, STORY[k], false);
+  for (const w of RUNS[1]) s.shear(w, MAIN + 1, STORY[1], false);
+  /** concrete walls under the shear walls of the main story, in thick, by name */
+  const under = (name: string) => (name === "Stair" || name === "East" ? 12 : /^Wing|^Family/.test(name) ? 8 : 10);
+  for (const w of RUNS[0]) s.shear(w, MAIN, STORY[0], false, under(w.name));
   s.p = lateralFromModel(takeLateral(s.p)).project;
   ties(s, [rafter, truss]);
   s.p = createConnectors(s.p, connectionSchedule(s.p, designProject(s.p)));
@@ -573,10 +592,14 @@ function garage(s: Sketch) {
     depth: 18,
     rebar: { size: "#5", count: 6 },
   });
-  s.draw<"slabOnGrade">("slabOnGrade", FLOOR, [target([x0, 0, x2, y2])], "Garage slab on grade", {
-    h: 5,
-    live: { use: "garage" },
-  });
+  s.draw<"slabOnGrade">(
+    "slabOnGrade",
+    FLOOR,
+    [target([x0 + 4 / 12, 0, x2 - 4 / 12, y2 - 4 / 12])],
+    "Garage slab on grade",
+    { h: 5, live: { use: "garage" } },
+    { z: 9.5 + 5 / 12 },
+  );
   s.add<"handCalc">("handCalc", FLOOR, "Garage: seismic load to the CMU walls", {
     title: "Garage lateral load",
     rows: [
@@ -745,8 +768,12 @@ function workshop(s: Sketch) {
     wallHeight: eave,
     W: 25,
   });
-  s.draw<"slabOnGrade">("slabOnGrade", FLOOR, [target([0, y0, x2, y2])], "Workshop slab on grade", {
-    h: 5,
-    live: { use: "garage" },
-  });
+  s.draw<"slabOnGrade">(
+    "slabOnGrade",
+    FLOOR,
+    [target([0, y0, x2, y2])],
+    "Workshop slab on grade",
+    { h: 5, live: { use: "garage" } },
+    { z: 10 + 5 / 12 },
+  );
 }

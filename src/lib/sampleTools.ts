@@ -169,8 +169,11 @@ export class Sketch {
     return id;
   }
 
-  /** the shear walls in a wall; `ground`: anchored to concrete, else nailed to the floor framing (T- designed) */
-  shear(w: WallRun, level: number, story: string, ground: boolean): string[] {
+  /**
+   * the shear walls in a wall; `ground`: anchored to concrete, else nailed to the floor framing (T- designed);
+   * `under`: thickness of the concrete wall under the floor, in, where the holdown anchors run down into it
+   */
+  shear(w: WallRun, level: number, story: string, ground: boolean, under?: number): string[] {
     return w.shear.map((g) => {
       const id = this.draw<"shearWall">(
         "shearWall",
@@ -184,6 +187,18 @@ export class Sketch {
           sillSize: "2x6",
           self: { assemblyId: w.type.startsWith("exterior") ? "WD1" : "WD2" },
           holdownId: this.hardware(g.holdown),
+          holdownAnchor: under
+            ? {
+                d: this.p.hardware.find((h) => h.id === this.hardware(g.holdown))!.anchorDia ?? 0.625,
+                steel: "ASTM F1554 Grade 105",
+                hef: 24,
+                edges: [under / 2, under / 2, 6, 30],
+                plate: 3,
+                cracked: true,
+                omega: true,
+                reinf: { bar: "#5", n: 2, s: 3, clrTop: 2 },
+              }
+            : undefined,
           sill: ground
             ? { type: "cast-in", d: 0.625, spacing: 24, embed: 7, edge: 2.75 }
             : { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 },

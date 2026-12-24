@@ -4,7 +4,7 @@ import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { Fragment, useContext } from "react";
 import type React from "react";
 import { CD_TABLE_NOTE, asdCombinations, loadDurationFactor } from "@/engine/core/combos";
-import { fmt, fmtFtIn } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, markRanges } from "@/engine/core/fmt";
 import { provenanceLabel } from "@/engine/core/provenance";
 import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/dead";
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
@@ -33,6 +33,8 @@ import {
   scrubText,
   useFinal,
 } from "../report/primitives";
+import { connectionSchedule, typicalJoints } from "@/lib/connections";
+import { headerStuds, WALL_HEAD, wallRow, wallsByLevel } from "@/lib/framingSchedules";
 import { buildModel3D } from "@/lib/model3d";
 import { Figure, PhysicalFigure, RatioLegend } from "./FrameFigures";
 import { issuedAssumptions, issuedSource } from "./blocks";
@@ -888,6 +890,36 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const ccs = of("concreteColumn");
   const css2 = of("concreteSlab");
   const sgs = of("slabOnGrade");
+  const joints = typicalJoints(connectionSchedule(p, design));
+  /** hold-downs with the same device, end post and anchor are one row */
+  const holds: {
+    device: string;
+    marks: string[];
+    T: number;
+    allow: number;
+    post: string;
+    fasteners: string;
+    anchor: string;
+  }[] = [];
+  for (const r of sws) {
+    if (!r.holdown) continue;
+    const { item, T } = r.holdown;
+    const a = r.input.holdownAnchor;
+    const e = r.input.endPost;
+    const row = {
+      device: hardwareLabel(item),
+      post: `(${e.plies}) ${e.size}`,
+      fasteners: item.fasteners || "—",
+      anchor: a
+        ? `${fmtInFraction(a.d)}" ${a.steel}, embed ${f0(a.hef)}"${a.reinf ? `, w/ (${a.reinf.n}) ${a.reinf.bar} hooked verticals` : ""}`
+        : `${fmtInFraction(item.anchorDia ?? 0.625)}" ${r.input.sill.type === "framing" ? "rod through the floor to the wall below" : "anchor per manufacturer"}`,
+    };
+    const same = holds.find((h) => (Object.keys(row) as (keyof typeof row)[]).every((k) => h[k] === row[k]));
+    if (same) {
+      same.marks.push(r.mark);
+      same.T = Math.max(same.T, T);
+    } else holds.push({ ...row, marks: [r.mark], T, allow: item.tension ?? 0 });
+  }
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),
     ...sws.flatMap((x) => (x.holdown ? [x.holdown.item.id] : [])),
@@ -930,8 +962,8 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             r.kind === "ceilingJoist" && r.tension?.nail
               ? `Heel: ${r.tension.nail.provided} × ${r.tension.nail.label.split(" (")[0]}`
               : r.kind === "rafter"
-                ? `Seat ${f2(r.input.plateSeat)} in.${r.input.seatCut ? `, birdsmouth ${f2(r.input.seatCut)} in.` : ""}`
-                : `${r.input.bearing.map((b) => f2(b)).join(" / ")} in.`,
+                ? `Seat ${fmtInFraction(r.input.plateSeat)} in.${r.input.seatCut ? `, birdsmouth ${fmtInFraction(r.input.seatCut)} in.` : ""}`
+                : `${r.input.bearing.map((b) => fmtInFraction(b)).join(" / ")} in.`,
             f3(r.governing.ratio),
             pf(r),
           ])}
@@ -960,8 +992,10 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             spansText(r),
             `(${r.input.bottom.count}) ${r.input.bottom.size} cont.`,
             `(${r.input.top.count}) ${r.input.top.size} cont.`,
-            `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" for ${fmtFtIn(r.endZone)} each end, @ ${f0(r.input.stirrup.rest)}" bal.`,
-            f2(r.input.cover),
+            r.input.stirrup.end === r.input.stirrup.rest
+              ? `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" full length`
+              : `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" for ${fmtFtIn(r.endZone)} each end, @ ${f0(r.input.stirrup.rest)}" bal.`,
+            fmtInFraction(r.input.cover),
             f3(r.governing.ratio),
             pf(r),
           ])}
@@ -990,7 +1024,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             fmtFtIn(r.input.height),
             `(${r.count}) ${r.input.bars.size}, matching dowels`,
             `${r.input.ties.size} @ ${f0(r.input.ties.spacing)}"`,
-            f2(r.input.cover),
+            fmtInFraction(r.input.cover),
             f0(r.reactions[0].maxDown),
             f3(r.governing.ratio),
             pf(r),
@@ -1017,7 +1051,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             ...css2.map((r) => [
               r.mark,
               "One-way slab",
-              f1(r.input.h),
+              fmtInFraction(r.input.h),
               f0(r.input.fc),
               spansText(r),
               `${r.input.bottom.size} @ ${f0(r.input.bottom.spacing)}"`,
@@ -1029,7 +1063,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             ...sgs.map((r) => [
               r.mark,
               "Slab on grade",
-              f1(r.input.h),
+              fmtInFraction(r.input.h),
               f0(r.input.fc),
               spansText(r),
               "—",
@@ -1059,7 +1093,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
       ) : null}
       {wts.length ? (
         <DataTable
-          caption="Truss schedule (designed in HouseCalc)"
+          caption="Wood truss schedule"
           head={[
             "Mark",
             "Type",
@@ -1075,7 +1109,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           small
           rows={wts.map((r) => [
             r.mark,
-            r.input.type === "parallel" ? `parallel chord, ${r.input.panels ?? 8} panels` : r.input.type,
+            r.input.type === "parallel"
+              ? `Parallel chord, ${r.input.panels ?? 8} panels`
+              : r.input.type[0].toUpperCase() + r.input.type.slice(1),
             fmtFtIn(r.input.span),
             `${f0(r.input.spacing)} in. o.c.`,
             `${r.input.tc.size} ${r.input.tc.species} ${r.input.tc.grade}`,
@@ -1126,65 +1162,49 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           ])}
         />
       ) : null}
-      {beams.length ? (
+      {[
+        { caption: "Beam schedule", rows: beams.filter((r) => r.input.role !== "header"), studs: false },
+        { caption: "Header schedule", rows: beams.filter((r) => r.input.role === "header"), studs: true },
+      ].map(({ caption, rows, studs }) =>
+        rows.length ? (
+          <DataTable
+            key={caption}
+            caption={caption}
+            head={[
+              "Mark",
+              "Type",
+              "Size / grade",
+              "Span",
+              "Bearing (in.)",
+              ...(studs ? ["Studs each side"] : []),
+              "Reactions, max down (lb)",
+              "Gov. D/C",
+              "Result",
+            ]}
+            small
+            rows={rows.map((r) => [
+              r.mark,
+              r.title,
+              r.callout,
+              spansText(r),
+              r.input.bearing.map((b) => fmtInFraction(b)).join(" / "),
+              ...(studs ? [headerStuds(p, r.mark)] : []),
+              r.reactions.map((x) => `${x.name} ${f0(x.maxDown)}`).join("; "),
+              f3(r.governing.ratio),
+              pf(r),
+            ])}
+          />
+        ) : null,
+      )}
+      {wallsByLevel(p, walls).map((t) => (
         <DataTable
-          caption="Beam / header schedule"
-          head={[
-            "Mark",
-            "Type",
-            "Size / grade",
-            "Span",
-            "Bearing (in.)",
-            "Reactions, max down (lb)",
-            "Gov. D/C",
-            "Result",
-          ]}
+          key={t.level}
+          caption={`Wall schedule (stud walls)${t.level ? ` — ${t.level}` : ""}`}
+          head={[...WALL_HEAD, "Gov. D/C", "Result"]}
           small
-          rows={beams.map((r) => [
-            r.mark,
-            r.title,
-            r.callout,
-            spansText(r),
-            r.input.bearing.map((b) => f2(b)).join(" / "),
-            r.reactions.map((x) => `${x.name} ${f0(x.maxDown)}`).join("; "),
-            f3(r.governing.ratio),
-            pf(r),
-          ])}
+          rows={t.walls.map((r) => [...wallRow(p, design, r), f3(r.governing.ratio), pf(r)])}
         />
-      ) : null}
-      {walls.length ? (
-        <DataTable
-          caption="Wall schedule (stud walls)"
-          head={[
-            "Wall type",
-            "Type",
-            "Stud size",
-            "Spacing",
-            "Species / grade",
-            "Top plate",
-            "Bottom plate",
-            "Stud packs / openings",
-            "Gov. D/C",
-            "Result",
-          ]}
-          small
-          rows={walls.map((r) => [
-            r.mark,
-            r.input.nonBearing ? "Non-bearing" : "Bearing",
-            r.input.size,
-            `${f0(r.input.spacing)} in. o.c.`,
-            `${r.input.species} ${r.input.grade}`,
-            `(${r.input.topPlates}) ${r.input.size}`,
-            `(${r.input.bottomPlates}) ${r.input.size}${r.input.bottomPlates ? " PT where on concrete" : ""}`,
-            [
-              ...r.packs.map((k) => `(${k.n}) studs @ ${fmtFtIn(k.x ?? 0)}`),
-              ...r.input.openings.map((o) => `${o.label}: (${o.kings}) kings`),
-            ].join("; ") || "—",
-            f3(r.governing.ratio),
-            pf(r),
-          ])}
-        />
-      ) : null}
+      ))}
       {posts.length ? (
         <DataTable
           caption="Post schedule"
@@ -1205,10 +1225,10 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             fmtFtIn(r.input.height),
             f0(r.reactions[0].maxDown),
             r.reactions[0].minNet < 0 ? f0(-r.reactions[0].minNet) : "—",
-            cns
-              .filter((c) => c.input.sourceMark === r.mark)
-              .map((c) => c.item.model)
-              .join(", ") || "per schedule",
+            joints
+              .filter((j) => j.supported.includes(r.mark) || j.receivers.includes(r.mark))
+              .map((j) => `${j.mark} ${j.hardware}`)
+              .join("; ") || "per schedule",
             f3(r.governing.ratio),
             pf(r),
           ])}
@@ -1238,7 +1258,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             `${f0(Math.max(r.vS, r.vW))} / ${f0(r.vS >= r.vW ? r.vAllowS : r.vAllowW)}`,
             r.holdown ? r.holdown.item.model : "—",
             r.input.sill.type === "framing"
-              ? "Sole plate, see ST"
+              ? `Sole plate, ${sts.find((t) => t.input.interface === "sole-plate" && t.demand.sourceText.startsWith(`${r.mark} `))?.mark ?? "see ST"}`
               : `${r.input.sill.type === "cast-in" ? `${fmtInFraction(r.input.sill.d)}" A.B.` : (r.input.sill.label ?? "PIA")} @ ${f0(r.input.sill.spacing)}"`,
             pf(r),
           ])}
@@ -1263,23 +1283,64 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           ])}
         />
       ) : null}
-      {sws.some((r) => r.holdown) ? (
+      {holds.length ? (
         <DataTable
           caption="Hold-down schedule"
-          head={["Mark", "Device", "Location (wall ends)", "Tension T (lb)", "Allowable (lb)", "Anchor"]}
+          head={[
+            "Hold-down",
+            "Each end of",
+            "Max. tension T (lb)",
+            "Allowable (lb)",
+            "End post",
+            "Fasteners",
+            "Anchor",
+          ]}
           small
-          rows={sws
-            .filter((r) => r.holdown)
-            .map((r) => [
-              r.holdown!.item.model,
-              hardwareLabel(r.holdown!.item),
-              `Both ends of ${r.mark}`,
-              f0(r.holdown!.T),
-              f0(r.holdown!.item.tension ?? 0),
-              r.input.holdownAnchor
-                ? `${fmtInFraction(r.input.holdownAnchor.d)}" ${r.input.holdownAnchor.steel}, h_ef ${f0(r.input.holdownAnchor.hef)}"`
-                : `${fmtInFraction(r.holdown!.item.anchorDia ?? 0.625)}" anchor per manufacturer`,
-            ])}
+          rows={holds.map((h) => [
+            h.device,
+            markRanges(h.marks).join(", "),
+            f0(h.T),
+            f0(h.allow),
+            h.post,
+            h.fasteners,
+            h.anchor,
+          ])}
+        />
+      ) : null}
+      {joints.length ? (
+        <DataTable
+          caption="Connection schedule"
+          head={[
+            "Mark",
+            "Connection",
+            "Supported",
+            "Supported by",
+            "Hardware, plates and bolts",
+            "Fasteners",
+            "Max. load, ASD",
+            "Calculation",
+          ]}
+          small
+          rows={joints.map((j) => [
+            j.mark,
+            j.name,
+            markRanges(j.supported).join(", "),
+            markRanges(j.receivers).join(", "),
+            j.hardware,
+            j.fasteners ?? "—",
+            [j.down > 0.5 ? `${f0(j.down)} ${j.unit}` : "", j.uplift > 0.5 ? `${f0(j.uplift)} ${j.unit} uplift` : ""]
+              .filter(Boolean)
+              .join("; ") || "—",
+            j.designs.length
+              ? markRanges(j.designs).join(", ")
+              : j.status === "by design"
+                ? "with the member"
+                : j.status === "schedule"
+                  ? "typical detail"
+                  : j.status === "suggested"
+                    ? "allowable per catalog"
+                    : "to be selected",
+          ])}
         />
       ) : null}
       {cns.length ? (
@@ -1306,14 +1367,16 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           rows={ftgs.map((r) => [
             r.mark,
             r.input.type === "strip"
-              ? `${f0(r.input.B * 12)}" W × ${f0(r.input.h)}" D continuous`
-              : `${f0(r.input.B * 12)}" × ${f0((r.input.L ?? r.input.B) * 12)}" × ${f0(r.input.h)}" D`,
+              ? `${fmtFtIn(r.input.B)} W × ${f0(r.input.h)}" D continuous`
+              : `${fmtFtIn(r.input.B)} × ${fmtFtIn(r.input.L ?? r.input.B)} × ${f0(r.input.h)}" D`,
             [
               r.input.rebar
                 ? r.input.type === "strip"
                   ? `${r.input.rebar.size} @ ${f0(r.input.rebar.spacing ?? 12)}" transverse`
                   : `(${r.input.rebar.count}) ${r.input.rebar.size} each way`
-                : "plain",
+                : r.input.longitudinal
+                  ? ""
+                  : "plain concrete",
               r.input.longitudinal
                 ? `(${r.input.longitudinal.top}) ${r.input.longitudinal.size} T & (${r.input.longitudinal.bottom}) ${r.input.longitudinal.size} B`
                 : "",
@@ -1363,9 +1426,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           rows={bps.map((r) => [
             r.mark,
             r.input.sourceMark ? `${r.input.sourceMark} (${r.col.name})` : r.col.name,
-            `${f2(r.input.plate.N)}" × ${f2(r.input.plate.B)}" × ${fmtInFraction(r.input.plate.tp)}"`,
-            `(${r.input.rod.nx * r.input.rod.ny}) ${fmtInFraction(r.input.rod.d)}" ${r.rodSteel.label} @ ${f2(r.input.rod.sx)}" × ${f2(r.input.rod.sy)}"`,
-            rich(`h_ef ${f2(r.input.rod.hef)}" ${r.input.rod.type}`),
+            `${fmtInFraction(r.input.plate.N)}" × ${fmtInFraction(r.input.plate.B)}" × ${fmtInFraction(r.input.plate.tp)}"`,
+            `(${r.input.rod.nx * r.input.rod.ny}) ${fmtInFraction(r.input.rod.d)}" ${r.rodSteel.label} @ ${fmtInFraction(r.input.rod.sx)}" × ${fmtInFraction(r.input.rod.sy)}"`,
+            `${fmtInFraction(r.input.rod.hef)}" ${r.input.rod.type}`,
             `${fmtInFraction(r.input.weld.w)}" fillet all round`,
             pf(r),
           ])}
@@ -1507,7 +1570,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
       ) : null}
       {cons.length ? (
         <DataTable
-          caption="Connection schedule"
+          caption="Bolted, nailed and welded connections designed"
           head={["Mark", "Type", "Connection", "Load from", "Gov. D/C", "Result"]}
           small
           rows={cons.map((r) => [

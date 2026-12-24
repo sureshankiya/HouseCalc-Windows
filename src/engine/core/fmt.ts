@@ -43,3 +43,24 @@ export function fmtFtIn(ft: number): string {
   }
   return `${sign}${f}′-${fmtInFraction(inch)}″`;
 }
+
+/** marks in natural order with runs shortened: W-1, W-2, W-3, W-5 -> W-1 TO W-3, W-5 */
+export function markRanges(marks: string[]): string[] {
+  const out: { pre: string; from: number; to: number }[] = [];
+  const odd: string[] = [];
+  for (const m of [...new Set(marks)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
+    const [, pre, n] = /^(.*?)(\d+)$/.exec(m) ?? [];
+    const last = out[out.length - 1];
+    if (pre === undefined) odd.push(m);
+    else if (last && last.pre === pre && last.to === Number(n) - 1) last.to++;
+    else out.push({ pre, from: Number(n), to: Number(n) });
+  }
+  return [
+    ...odd,
+    ...out.flatMap(({ pre, from, to }) =>
+      to - from < 2
+        ? Array.from({ length: to - from + 1 }, (_, i) => `${pre}${from + i}`)
+        : [`${pre}${from} TO ${pre}${to}`],
+    ),
+  ];
+}

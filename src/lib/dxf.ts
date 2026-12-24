@@ -1,4 +1,5 @@
 import type { SheetEntry } from "@/components/report/package";
+import { markRanges } from "@/engine/core/fmt";
 import {
   generalNotesSheet,
   generateNotes,
@@ -7,10 +8,12 @@ import {
   type ProjectDesign,
 } from "@/engine/project";
 import { DETAIL_SHEETS, projectDetails, type Detail, type DetailCat, type Prim } from "./details";
+import { up } from "./detailKit";
 import TEMPLATES from "./detailTemplates.json";
 import { layoutPackage } from "./exportLayout";
 import { drawLegend, drawPlan, planSheets, type PlanCut, type PlanSheet } from "./framingPlans";
-import { arialWidth, earthBand, random, stipple, wrap } from "./penTools";
+import { PITCH, placeNotes, Recorder } from "./noteLayout";
+import { arialWidth, earthBand, random, stipple, wrapTo } from "./penTools";
 import { drawSections, sectionSheets, type SectionSheet } from "./sections";
 
 /**
@@ -56,8 +59,15 @@ const CAD_SYMBOLS: Record<string, string> = {
   "‘": "'",
   "“": '"',
   "”": '"',
-  Ω: "Omega",
+  Ω: "OMEGA",
   ρ: "rho",
+  Ρ: "RHO",
+  Φ: "PHI",
+  Θ: "THETA",
+  Γ: "GAMMA",
+  Λ: "LAMBDA",
+  "⊥": "(PERP)",
+  "®": "",
   φ: "phi",
   Δ: "Delta",
   δ: "delta",
@@ -110,7 +120,7 @@ class Writer implements Pen {
     o: { rot?: number; center?: boolean; right?: boolean; ha?: number; style?: string } = {},
   ) {
     const at = [x.toFixed(4), y.toFixed(4)];
-    // width factor 0.85: wrapping assumes 0.9 h per character, which holds for txt.shx and romans.shx
+    // width factor 0.85, as arialWidth measures
     this.out.push(
       "0",
       "TEXT",
@@ -197,13 +207,16 @@ class Writer implements Pen {
 
 /** Draws one table with its top-left corner at (x, y); returns its bottom y and width. */
 /** column widths and row heights of a table (heights[0] is the header row) with cells wrapped at maxChars */
-function measureTable(t: DxfTable, maxChars = MAX_CHARS) {
+function measureTable(t: DxfTable, maxChars = MAX_CHARS, h = H) {
   const n = t.head.length;
+  const k = h / H;
   const cells = [t.head, ...t.rows.map((r) => Array.from({ length: n }, (_, i) => r[i] ?? ""))];
   const chars = t.head.map((_, i) => Math.min(maxChars, Math.max(...cells.map((r) => r[i].length), 3)));
-  const widths = chars.map((c) => c * CHAR_W + 2 * PAD);
-  const wrapped = cells.map((r) => r.map((c, i) => wrap(c, chars[i])));
-  const heights = wrapped.map((r) => Math.max(...r.map((c) => c.length)) * ROW + ROW * 0.4);
+  const wrapped = cells.map((r) => r.map((c, i) => wrapTo(c, chars[i] * CHAR_W * k, h)));
+  const heights = wrapped.map((r) => (Math.max(...r.map((c) => c.length)) * ROW + ROW * 0.4) * k);
+  const widths = t.head.map(
+    (_, i) => Math.max(...wrapped.flatMap((r) => r[i].map((l) => arialWidth(l, h)))) + 3 * PAD * k,
+  );
   return {
     widths,
     wrapped,
@@ -213,17 +226,26 @@ function measureTable(t: DxfTable, maxChars = MAX_CHARS) {
   };
 }
 
-function drawTable(w: Pen, t: DxfTable, x: number, y: number, maxChars = MAX_CHARS): { bottom: number; width: number } {
+/** a schedule with its title above (x, y); `h`: text height, in */
+function drawTable(
+  w: Pen,
+  t: DxfTable,
+  x: number,
+  y: number,
+  maxChars = MAX_CHARS,
+  h = H,
+): { bottom: number; width: number } {
   const L = "S-ANNO-SCHD";
   const n = t.head.length;
-  const m = measureTable(t, maxChars);
+  const k = h / H;
+  const m = measureTable(t, maxChars, h);
   const xs = [x];
   for (const wd of m.widths) xs.push(xs[xs.length - 1] + wd);
-  w.text("S-ANNO-TTLB", x, y + 0.08, 1.33 * H, t.title);
+  w.text("S-ANNO-TTLB", x, y + 0.08, h > H ? 3 / 16 : 1.33 * h, t.title);
   let top = y;
   w.line(L, x, top, xs[n], top);
   m.wrapped.forEach((wrapped, r) => {
-    wrapped.forEach((c, i) => c.forEach((s, k) => w.text(L, xs[i] + PAD, top - ROW * (k + 1), H, s)));
+    wrapped.forEach((c, i) => c.forEach((s, j) => w.text(L, xs[i] + PAD * k, top - ROW * k * (j + 1), h, s)));
     top -= m.heights[r];
     w.line(L, x, top, xs[n], top);
   });
@@ -232,13 +254,14 @@ function drawTable(w: Pen, t: DxfTable, x: number, y: number, maxChars = MAX_CHA
 }
 
 function drawNotes(w: Pen, n: DxfNotes, x: number, y: number, width: number): number {
-  const chars = Math.floor(width / CHAR_W);
   w.text("S-ANNO-TTLB", x, y, 1.33 * H, n.title.toUpperCase());
   let at = y - 2 * ROW;
   n.lines.forEach((l, i) => {
     const tag = `${i + 1}. `;
-    wrap(l, chars - tag.length).forEach((s, k) => {
-      w.text("S-ANNO-NOTE", x + (k ? tag.length * CHAR_W : 0), at, H, k ? s : tag + s);
+    const indent = 0.3;
+    wrapTo(l, width - indent, H).forEach((s, k) => {
+      if (!k) w.text("S-ANNO-NOTE", x, at, H, tag.trim());
+      w.text("S-ANNO-NOTE", x + indent, at, H, s);
       at -= ROW;
     });
     at -= ROW * 0.5;
@@ -369,9 +392,7 @@ const X0 = SH.m + 0.25;
 const CW = (SH.w - SH.m - SH.tb - 0.25 - X0 - (SH.cols - 1) * SH.gutter) / SH.cols;
 /** text heights tried, largest first: the largest that fits the sheet is used */
 const T_MAX = 0.14;
-const T_MIN = 0.07;
-/** advance width of an upper-case character of the STANDARD (txt.shx) font, × text height */
-const ADV = 0.9;
+const T_MIN = 3 / 32;
 
 interface Row {
   h: number;
@@ -395,18 +416,18 @@ interface Segment {
 function blocks(g: GeneralNotesSheet, t: number): Block[] {
   const ls = 1.5 * t;
   const pad = 0.6 * t;
-  const chars = (wd: number) => Math.max(3, Math.floor((wd - 2 * pad) / (ADV * t)));
+  const fold = (s: string, wd: number) => wrapTo(s, wd - 2 * pad, t);
   const N = "S-ANNO-NOTE";
   const S = "S-ANNO-SCHD";
   const textRows = (s: string, after = 0.4 * t, layer = N): Row[] =>
-    wrap(s, chars(CW)).map((l, i, a) => ({
+    fold(s, CW).map((l, i, a) => ({
       h: ls + (i === a.length - 1 ? after : 0),
       draw: (w, x, top) => w.text(layer, x + pad, top - 1.15 * t, t, l),
     }));
   /** table row: cells wrapped in their columns, grid lines on the row */
   const tableRow = (cells: string[], fr: number[], header = false): Row => {
     const wd = fr.map((f) => f * CW);
-    const wrapped = cells.map((c, i) => wrap(c, chars(wd[i]) + 1));
+    const wrapped = cells.map((c, i) => fold(c, wd[i]));
     const h = Math.max(...wrapped.map((c) => c.length)) * ls + 0.5 * t;
     return {
       h,
@@ -433,16 +454,16 @@ function blocks(g: GeneralNotesSheet, t: number): Block[] {
         rows: [
           spacer(pad),
           ...p.groups.flatMap((gr) => [
-            ...wrap(gr.head, chars(CW)).map((l): Row => ({
+            ...fold(gr.head, CW).map((l): Row => ({
               h: ls,
               draw: (w, x, top) => {
                 w.text(N, x + pad, top - 1.15 * t, t, l);
-                w.line(N, x + pad, top - 1.35 * t, x + pad + l.length * ADV * t, top - 1.35 * t);
+                w.line(N, x + pad, top - 1.35 * t, x + pad + arialWidth(l, t), top - 1.35 * t);
               },
             })),
             ...gr.rows.map(([a, b], i, all): Row => {
-              const la = wrap(a, chars(0.56 * CW));
-              const lb = wrap(b, chars(0.44 * CW));
+              const la = fold(a, 0.56 * CW);
+              const lb = fold(b, 0.44 * CW);
               const n = Math.max(la.length, lb.length);
               return {
                 h: n * ls + (i === all.length - 1 ? 0.6 * t : 0),
@@ -518,15 +539,17 @@ function layout(bs: Block[], t: number): Segment[] {
         y = colTop(col);
       }
       if (!seg) {
+        // the text of a continued panel clear of its title band, as the first rows are
+        const gap = cont && !b.repeat.length ? pad : 0;
         seg = {
           sheet: Math.floor(col / SH.cols),
           col: col % SH.cols,
           top: y,
           bottom: y,
           title: cont ? `${b.title} (CONT.)` : b.title,
-          rows: cont ? [...b.repeat] : [],
+          rows: cont ? (gap ? [{ h: gap, draw: () => {} }] : [...b.repeat]) : [],
         };
-        y -= hb + (cont ? sum(b.repeat) : 0);
+        y -= hb + gap + (cont ? sum(b.repeat) : 0);
         cont = true;
       }
       if (b.repeat.includes(r) && seg.rows.includes(r)) continue;
@@ -539,12 +562,14 @@ function layout(bs: Block[], t: number): Segment[] {
   // the last panel of each column runs to the bottom of the column: no blank space under it
   const last = new Map<string, Segment>();
   for (const s of segs) last.set(`${s.sheet}:${s.col}`, s);
-  for (const s of last.values()) s.bottom = BOTTOM;
+  const end = Math.max(...segs.map((s) => s.sheet));
+  for (const s of last.values()) if (s !== segs[segs.length - 1] || !end) s.bottom = BOTTOM;
   return segs;
 }
 
 function titleBlock(w: Pen, ox: number, info: SheetInfo, sheetNo: string, title = "GENERAL NOTES") {
   const B = "S-ANNO-TTLB";
+  const issued = info.date.replace(/^(\d{4})-(\d\d)-(\d\d)$/, "$2/$3/$1");
   const x1 = ox + SH.w - SH.m;
   const x0 = x1 - SH.tb;
   const xl = x0 + 0.1;
@@ -554,23 +579,23 @@ function titleBlock(w: Pen, ox: number, info: SheetInfo, sheetNo: string, title 
   let y = SH.h - SH.m;
   const box = (h: number, label: string, fill: (top: number, bottom: number) => void) => {
     const bottom = y - h;
-    if (label) w.text(B, xl, y - 0.14, 0.07, label);
+    if (label) w.text(B, xl, y - 0.16, H, label);
     fill(y, bottom);
     w.line(B, x0, bottom, x1, bottom);
     y = bottom;
   };
   const lines = (s: string, h: number, top: number) =>
-    wrap(s || "-", Math.floor(wd / (ADV * h))).forEach((l, k) => w.text(B, xl, top - k * 1.5 * h, h, l));
-  box(0.55, "DATE ISSUED", (top) => w.text(B, x0 + SH.tb / 2, top - 0.36, 0.12, info.date || "-", { center: true }));
+    wrapTo(s, wd, h).forEach((l, k) => l && w.text(B, xl, top - k * 1.5 * h, h, l));
+  box(0.55, "DATE ISSUED", (top) => w.text(B, x0 + SH.tb / 2, top - 0.38, 0.12, issued, { center: true }));
   box(1.55, "", (top, bottom) => {
     const cols = [0, 0.3, 0.9, 1.65, SH.tb];
     const heads = ["NO.", "DATE", "REVISION", "BY"];
-    heads.forEach((s, i) => w.text(B, x0 + (cols[i] + cols[i + 1]) / 2, top - 0.12, 0.07, s, { center: true }));
+    heads.forEach((s, i) => w.text(B, x0 + (cols[i] + cols[i + 1]) / 2, top - 0.12, H, s, { center: true }));
     for (let r = top - 0.24; r > bottom + 0.01; r -= 0.26) w.line(B, x0, r, x1, r);
     for (const c of cols.slice(1, -1)) w.line(B, x0 + c, top, x0 + c, bottom);
     if (info.revision && info.revision !== "0") {
-      w.text(B, x0 + 0.15, top - 0.42, 0.08, info.revision, { center: true });
-      w.text(B, x0 + 0.6, top - 0.42, 0.07, info.date, { center: true });
+      w.text(B, x0 + 0.15, top - 0.37, H, info.revision, { center: true });
+      w.text(B, x0 + 0.6, top - 0.37, H, issued, { center: true });
     }
   });
   box(1.3, "PREPARED BY", (top) => lines(info.preparedBy, 0.1, top - 0.38));
@@ -580,32 +605,32 @@ function titleBlock(w: Pen, ox: number, info: SheetInfo, sheetNo: string, title 
   box(rest, "", (_top, bottom) => {
     // job address and client, read from the bottom as on the issued sheets
     const xs = [xl + 0.12, xl + 0.6, xl + 1.15, xl + 1.55];
-    w.text(B, xs[0], bottom + 0.2, 0.09, "PREPARED FOR", { rot: 90 });
+    w.text(B, xs[0], bottom + 0.2, H, "PREPARED FOR", { rot: 90 });
     w.text(B, xs[1], bottom + 0.2, 0.3, info.project || "-", { rot: 90 });
-    w.text(B, xs[2], bottom + 0.2, 0.22, info.address || "-", { rot: 90 });
+    w.text(B, xs[2], bottom + 0.2, 0.22, info.address, { rot: 90 });
     w.text(B, xs[3], bottom + 0.2, 0.12, info.client ? `CLIENT: ${info.client}` : "", { rot: 90 });
   });
   box(0.75, "SHEET TITLE", (top) => {
-    const th = title.length * ADV * 0.16 <= SH.tb - 0.2 ? 0.16 : 0.12;
-    const ls = wrap(title, Math.floor((SH.tb - 0.2) / (ADV * th))).slice(0, 3);
+    const th = arialWidth(title, 0.16) <= wd ? 0.16 : 0.12;
+    const ls = wrapTo(title, wd, th).slice(0, 3);
     ls.forEach((l, i) =>
       w.text(B, x0 + SH.tb / 2, top - 0.45 - (i - (ls.length - 1) / 2) * 1.35 * th, th, l, { center: true }),
     );
   });
   box(1.15, "", (top) => {
     [
-      ["DATE", info.date],
+      ["DATE", issued],
       ["SCALE", "AS NOTED"],
       ["DRAWN BY", info.preparedBy],
       ["JOB NO.", info.jobRef],
     ].forEach(([k, v], i) => {
-      w.text(B, xl, top - 0.22 - i * 0.26, 0.07, k);
-      w.text(B, xl + 0.7, top - 0.22 - i * 0.26, 0.08, (v || "-").slice(0, 16));
-      w.line(B, xl + 0.65, top - 0.26 - i * 0.26, x1 - 0.1, top - 0.26 - i * 0.26);
+      w.text(B, xl, top - 0.22 - i * 0.26, H, k);
+      w.text(B, xl + 0.78, top - 0.22 - i * 0.26, H, wrapTo(v, wd - 0.78, H)[0] ?? "");
+      w.line(B, xl + 0.73, top - 0.26 - i * 0.26, x1 - 0.1, top - 0.26 - i * 0.26);
     });
   });
-  w.text(B, xl, y - 0.14, 0.07, "SHEET NUMBER");
-  w.text(B, x0 + SH.tb / 2, SH.m + 0.55, 0.5, sheetNo, { center: true });
+  w.text(B, xl, y - 0.16, H, "SHEET NUMBER");
+  w.text(B, x0 + SH.tb / 2, SH.m + 0.5, 0.5, sheetNo, { center: true });
 }
 
 /** S0 general notes sheet; content that does not fit one sheet at the smallest text height continues on further sheets. */
@@ -616,15 +641,22 @@ export function generalNotesDxf(g: GeneralNotesSheet, info: SheetInfo): string {
 }
 
 /** draws the general notes sheet(s) from x offset 0; returns the number of sheets used */
-function drawNotesSheets(w: Writer, g: GeneralNotesSheet, info: SheetInfo): number {
+function notesLayout(g: GeneralNotesSheet): { t: number; segs: Segment[]; sheets: number } {
+  const count = (segs: Segment[]) => Math.max(...segs.map((s) => s.sheet)) + 1;
+  // the largest lettering that takes no more sheets than the smallest does
+  const sheets = count(layout(blocks(g, T_MIN), T_MIN));
   let t = T_MAX;
   let segs = layout(blocks(g, t), t);
-  while (t > T_MIN + 1e-9 && segs.some((s) => s.sheet > 0)) {
+  while (t > T_MIN + 1e-9 && count(segs) > sheets) {
     t = Math.max(T_MIN, t - 0.0025);
     segs = layout(blocks(g, t), t);
   }
+  return { t, segs, sheets };
+}
+
+function drawNotesSheets(w: Writer, g: GeneralNotesSheet, info: SheetInfo): number {
+  const { t, segs, sheets } = notesLayout(g);
   const hb = 2.4 * t;
-  const sheets = Math.max(...segs.map((s) => s.sheet)) + 1;
   for (let k = 0; k < sheets; k++) titleBlock(w, k * (SH.w + 2), info, k ? `${g.sheetNo}.${k}` : g.sheetNo);
   for (const s of segs) {
     const x = s.sheet * (SH.w + 2) + X0 + s.col * (CW + SH.gutter);
@@ -641,7 +673,7 @@ function drawNotesSheets(w: Writer, g: GeneralNotesSheet, info: SheetInfo): numb
   return sheets;
 }
 
-/** layers (colour for the plot style, linetype), text styles: slanted ROMANS notes, sans titles */
+/** layers (colour for the plot style, linetype); every text in Arial */
 const LAYERS: Array<[string, number, string]> = [
   ["S-DETL", 7, "CONTINUOUS"],
   ["S-DETL-HATC", 8, "CONTINUOUS"],
@@ -667,8 +699,8 @@ const LAYERS: Array<[string, number, string]> = [
   ["S-SECT-LINE", 7, "CENTER"],
 ];
 const STYLES: Array<[string, string, number]> = [
-  ["STANDARD", "txt", 0],
-  ["HC-NOTE", "romanc.shx", 0],
+  ["STANDARD", "arial.ttf", 0],
+  ["HC-NOTE", "arial.ttf", 0],
   ["HC-TITLE", "arial.ttf", 0],
 ];
 const table = (name: string, rows: string[][]) => [
@@ -817,15 +849,19 @@ const SCALES: Array<[number, string]> = [
   [0.1875, '3/16" = 1\'-0"'],
   [0.125, '1/8" = 1\'-0"'],
 ];
-const GRID = { cols: 4, rows: 4, band: 0.55 };
+const GRID = { cols: 3, rows: 3, band: 0.6 };
 
 function extent(ps: Prim[]): [number, number, number, number] {
   const xs: number[] = [];
   const ys: number[] = [];
   const pts = (...q: Array<[number, number]>) => q.forEach(([x, y]) => (xs.push(x), ys.push(y)));
   for (const p of ps) {
-    if (p.t === "line" || p.t === "dim") pts(p.a, p.b);
-    else if (p.t === "circle") pts([p.c[0] - p.r, p.c[1] - p.r], [p.c[0] + p.r, p.c[1] + p.r]);
+    if (p.t === "line") pts(p.a, p.b);
+    else if (p.t === "dim") {
+      const L = Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]) || 1;
+      const n = [(p.a[1] - p.b[1]) / L, (p.b[0] - p.a[0]) / L];
+      for (const q of [p.a, p.b]) pts(q, [q[0] + n[0] * p.off, q[1] + n[1] * p.off]);
+    } else if (p.t === "circle") pts([p.c[0] - p.r, p.c[1] - p.r], [p.c[0] + p.r, p.c[1] + p.r]);
     else if (p.t === "earth") pts([p.x1, p.y - 2], [p.x2, p.y]);
     else pts([p.x, p.y], [p.x + p.w, p.y + p.h]);
   }
@@ -835,7 +871,7 @@ function extent(ps: Prim[]): [number, number, number, number] {
 /**
  * the engineer's title format: title over a line running to the numbered circle, scale under the
  * line. Up to three marks are named in the title (as in "HOLDOWN (HD1) AT F1 FOOTING"); a longer
- * list goes under the line.
+ * list goes under the line, after the scale.
  */
 function titleStrip(w: Writer, d: Detail, num: number, scale: string, cx: number, cy: number, bw: number) {
   const S = "S-ANNO-SYMB";
@@ -844,32 +880,27 @@ function titleStrip(w: Writer, d: Detail, num: number, scale: string, cx: number
   const ly = cy + 0.3;
   const avail = bx - r - cx - 0.45;
   let th = 0.16;
-  const inTitle = d.marks.length > 0 && d.marks.length <= 3;
-  const title = inTitle ? `${d.title} (${d.marks.join(", ")})` : d.title;
-  let ls = wrap(title, Math.floor(avail / (0.75 * th)));
-  while (ls.length > 2 && th > 0.09) ls = wrap(title, Math.floor(avail / (0.75 * (th -= 0.01))));
+  const marks = markRanges(d.marks);
+  const inTitle = marks.length > 0 && marks.length <= 3;
+  const title = inTitle ? `${d.title} (${marks.join(", ")})` : d.title;
+  let ls = wrapTo(title, avail, th);
+  while (ls.length > 2 && th > 0.12) ls = wrapTo(title, avail, (th -= 0.01));
   ls.forEach((l, i) => w.text(S, cx + 0.25, ly + 0.05 + (ls.length - 1 - i) * 1.4 * th, th, l, { style: "HC-TITLE" }));
   w.line(S, cx + 0.25, ly, bx - r, ly);
   w.circle(S, bx, ly, r);
   w.text(S, bx, ly, 0.13, String(num), { center: true, style: "HC-TITLE" });
-  wrap(
-    `SCALE: ${scale}${d.marks.length && !inTitle ? `    AT: ${d.marks.join(", ")}` : ""}`,
-    Math.floor(avail / (ADV * 0.055)),
-  )
-    .slice(0, 2)
-    .forEach((l, i) => w.text(S, cx + 0.25, ly - 0.1 - i * 0.08, 0.055, l));
+  const at = `SCALE: ${scale}`;
+  w.text(S, cx + 0.25, ly - 0.15, H, at);
+  if (marks.length && !inTitle) {
+    const x = cx + 0.25 + arialWidth(at, H) + 0.25;
+    const all = wrapTo(`AT: ${marks.join(", ")}`, bx - r - x, H);
+    w.text(S, x, ly - 0.15, H, all.length > 1 ? `${all[0]} AND OTHERS PER SCHEDULE` : all[0]);
+  }
 }
 
-/** smallest plotted height for a calculated value written into a library detail, in. */
-const MIN_TEXT = 0.06;
-/**
- * one plotted height for every note on a detail sheet (library and generated details alike): 0.075 in.
- * in the 4 x 4 grid, up to 1.6 x that on sheets with larger boxes; set per sheet by detailsDxf
- */
-let NOTE_H = 0.075;
 /** cells for the large library details (columns, rows); others are sized from their note height */
 const SPANS: Record<string, [number, number]> = {
-  "shear-wall-section": [2, 1],
+  "shear-wall-section": [2, 2],
   "opening-framing": [2, 2],
 };
 
@@ -898,30 +929,103 @@ function drawTemplate(w: Writer, tpl: NonNullable<Detail["tpl"]>, x: number, y: 
   const rules = tpl.text.map(
     ([key, v]) => [key.startsWith("#") ? Number(key.slice(1)) : new RegExp(key, "i"), v] as const,
   );
+  interface Row {
+    t: string;
+    x: number;
+    /** baseline in the library */
+    y: number;
+  }
+  interface Para {
+    rows: Row[];
+    /** calculated: wrapped as one text; else the rows as drawn */
+    text?: string;
+    width: number;
+    ha: number;
+    /** library height, right end */
+    base: number;
+    right: number;
+    pitch: number;
+  }
+  const lettering = (base: number) => Math.min(1 / 8, Math.max(H, base));
+  const put = (t: string, px: number, py: number, h: number, ha: number, rot = 0) =>
+    w.text("S-ANNO-TEXT", px, py, h, t, { ha, rot, style: "HC-NOTE" });
+  const paras: Para[] = [];
+  const numbers: Row[] = [];
   for (const [bi, b] of t.blocks.entries()) {
     const hit = rules.find(([key]) => (typeof key === "number" ? key === bi : key.test(b.lines.join(" "))));
-    if (hit && !hit[1]) continue;
-    // every note plots at the one sheet note height; a calculated note keeps the library note's width and
-    // may use the space down to the next note under it, then gets smaller text (not under 1/16 in.)
+    if ((hit && !hit[1]) || !b.lines.length) continue;
     const base = b.h * k;
-    const width = Math.max(12, ...b.lines.map((l) => l.length)) * base;
-    const below = t.blocks.filter((o) => o !== b && o.y < b.y && Math.abs(o.x - b.x) < 40).map((o) => o.y + 1.2 * o.h);
-    const room = Math.max(b.lines.length, Math.floor((b.y - Math.max(-Infinity, ...below)) / b.ls));
-    let hgt = NOTE_H;
-    // "\n" in a calculated note starts a new line
-    const fill = (n: number) => hit![1].split("\n").flatMap((x) => wrap(x, n));
-    let lines = hit ? fill(Math.max(8, Math.floor(width / hgt))) : b.lines;
-    if (hit && lines.length > room) {
-      hgt = Math.max(MIN_TEXT, hgt * Math.sqrt(room / lines.length));
-      lines = fill(Math.max(8, Math.floor(width / hgt)));
+    const h = lettering(base);
+    const own = Math.max(...b.lines.map((l) => arialWidth(l, base)));
+    const [px, py] = P(b.x, b.y);
+    if (b.rot) {
+      const rad = (b.rot * Math.PI) / 180;
+      (hit ? wrapTo(hit[1], Math.max(1, own), h) : b.lines).forEach((l, i) =>
+        put(l, px + Math.sin(rad) * i * 1.6 * h, py - Math.cos(rad) * i * 1.6 * h, h, b.ha, b.rot),
+      );
+      continue;
     }
-    const f = hgt / base;
-    const rad = (b.rot * Math.PI) / 180;
-    lines.forEach((l, i) => {
-      const [px, py] = P(b.x + Math.sin(rad) * i * b.ls * f, b.y - Math.cos(rad) * i * b.ls * f);
-      w.text("S-ANNO-TEXT", px, py, b.h * k * f, l, { rot: b.rot, ha: b.ha, style: "HC-NOTE" });
+    // the number of a note in a list goes with the row it stands before
+    if (/^\d+(\.\d+)*[.)][-.]*$/.test(b.lines[0]) && b.lines.length === 1) {
+      numbers.push({ t: b.lines[0], x: px, y: py });
+      continue;
+    }
+    const left = px - (b.ha === 1 ? own / 2 : b.ha === 2 ? own : 0);
+    const rows = b.lines.map((l, i) => ({ t: l, x: px, y: py - i * b.ls * k }));
+    // rows of one note drawn as texts of their own come together again
+    const under = paras.filter((q) => {
+      const gap = q.rows[q.rows.length - 1].y - py;
+      const over = left < q.right && left + own > Math.min(...q.rows.map((r) => r.x));
+      const words = b.lines.length === 1 && /[A-Z]/i.test(b.lines[0]);
+      return words && over && q.ha === b.ha && gap > 0.8 * base && gap < 1.8 * base && Math.abs(q.base - base) < 0.01;
+    });
+    const last = under.sort((p, q) => Math.abs(p.rows[0].x - px) - Math.abs(q.rows[0].x - px))[0];
+    if (last) {
+      if (hit || last.text !== undefined)
+        last.text = [last.text ?? last.rows.map((r) => r.t).join(" "), hit ? hit[1] : b.lines.join(" ")].join(" ");
+      last.rows.push(...rows);
+      last.width = Math.max(last.width, own);
+      last.right = Math.max(last.right, left + own);
+    } else
+      paras.push({
+        rows,
+        text: hit?.[1],
+        width: Math.max(hit ? 0.75 : 0, own),
+        ha: b.ha,
+        base,
+        right: left + own,
+        pitch: Math.max(1.6 * h, b.lines.length > 1 ? b.ls * k : 0),
+      });
+  }
+  // from the top down; a note that grew pushes the ones under it
+  const set: [number, number, number, number][] = [];
+  for (const q of paras.sort((a, b) => b.rows[0].y - a.rows[0].y)) {
+    const h = lettering(q.base);
+    const x0 = Math.min(...q.rows.map((r) => r.x));
+    const rows: Omit<Row, "y">[] =
+      q.text === undefined
+        ? q.rows
+        : q.text.split("\n").flatMap((l) => wrapTo(l, (q.width * h) / q.base, h).map((s) => ({ t: s, x: x0 })));
+    const ends = rows.map((r) => {
+      const wide = arialWidth(r.t, h);
+      const from = r.x - (q.ha === 1 ? wide / 2 : q.ha === 2 ? wide : 0);
+      return [from, from + wide];
+    });
+    const [left, right] = [Math.min(...ends.map((e) => e[0])), Math.max(...ends.map((e) => e[1]))];
+    const tall = (rows.length - 1) * q.pitch + h;
+    let top = q.rows[0].y + h;
+    for (const [a, lo, b, hi] of [...set].sort((m, n) => n[3] - m[3]))
+      if (left < b && right > a && top > lo - 0.05 && top - tall < hi) top = lo - 0.05;
+    set.push([left, top - tall, right, top]);
+    rows.forEach((r, i) => put(r.t, r.x, top - h - i * q.pitch, h, q.ha));
+    q.rows.forEach((r, i) => {
+      const at = numbers.findIndex((m) => Math.abs(m.y - r.y) < 0.6 * q.base && m.x < r.x && r.x - m.x < 9 * q.base);
+      if (at < 0) return;
+      const [m] = numbers.splice(at, 1);
+      put(m.t, m.x, top - h - Math.min(i, rows.length - 1) * q.pitch, h, 0);
     });
   }
+  for (const m of numbers) put(m.t, m.x, m.y, H, 0);
 }
 
 /**
@@ -930,8 +1034,6 @@ function drawTemplate(w: Writer, tpl: NonNullable<Detail["tpl"]>, x: number, y: 
  * callouts on both sides with arrow leaders, "*" footnotes, circled number and large title.
  */
 function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, bw: number, bh: number) {
-  const O = "S-DETL";
-  const HT = "S-DETL-HATC";
   const T = "S-ANNO-TEXT";
   const NOTE = { style: "HC-NOTE" };
   const band = GRID.band;
@@ -940,38 +1042,64 @@ function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, b
     drawTemplate(w, d.tpl, cx + 0.1, cy + band, bw - 0.2, bh - band - 0.1);
     return;
   }
-  // drawing area in the middle, callouts left and right
-  const colW = bw * 0.21;
-  const ax = cx + colW + 0.1;
-  const aw = bw - 2 * colW - 0.2;
-  const fh = NOTE_H;
-  const foot = (d.foot ?? []).flatMap((f) => wrap(`* ${f}`, Math.floor((bw - 0.3) / (ADV * fh))));
-  const ay = cy + band + 0.12 + foot.length * 1.5 * fh + 0.1;
-  const ah = cy + bh - 0.15 - ay;
-  foot.forEach((l, i) => w.text(T, cx + 0.15, cy + band + 0.12 + (foot.length - 1 - i) * 1.5 * fh, fh, l, NOTE));
+  // drawing area in the middle, room for the callouts left and right
+  const colW = Math.min(2.4, bw * 0.24);
+  const aw = bw - 2 * colW;
+  const foot = (d.foot ?? []).flatMap((f) => wrapTo(`* ${f}`, bw - 0.4, H));
+  const ay = cy + band + 0.15 + foot.length * PITCH;
+  const ah = cy + bh - 0.45 - ay;
+  foot.forEach((l, i) => w.text(T, cx + 0.2, cy + band + 0.12 + (foot.length - 1 - i) * PITCH, H, l, NOTE));
   const [x0, y0, x1, y1] = extent(d.prims);
   const pad = 1.5;
-  const [spf, label] =
-    SCALES.find(([s]) => ((x1 - x0 + 2 * pad) * s) / 12 <= aw && ((y1 - y0 + 2 * pad) * s) / 12 <= ah) ??
-    SCALES[SCALES.length - 1];
-  const k = spf / 12;
+  const first = SCALES.findIndex(([s]) => ((x1 - x0 + 2 * pad) * s) / 12 <= aw && ((y1 - y0 + 2 * pad) * s) / 12 <= ah);
+  /** the drawing and its notes at a scale; the notes that found no clear place */
+  const draw = (pen: Pen, spf: number) => {
+    const rec = new Recorder(pen);
+    const k = spf / 12;
+    const ox = cx + bw / 2 - ((x0 + x1) / 2) * k;
+    const oy = ay + ah / 2 - ((y0 + y1) / 2) * k;
+    drawPrims(rec, pen, d.prims, k, (x, y) => [ox + x * k, oy + y * k]);
+    const asks = d.notes.map((n) => ({
+      lines: wrapTo(n.text, 2.1, H),
+      tips: [{ at: [ox + n.at[0] * k, oy + n.at[1] * k] as [number, number] }],
+    }));
+    return placeNotes(rec, [cx + 0.1, ay, cx + bw - 0.1, cy + bh - 0.1], asks, T);
+  };
+  // a scale smaller where the notes would crowd the drawing
+  const tries = SCALES.slice(first < 0 ? SCALES.length - 1 : first).slice(0, 4);
+  let best = tries[0];
+  let missed = Infinity;
+  for (const t of tries) {
+    const n = draw(new Writer(), t[0]).length;
+    if (n < missed) [best, missed] = [t, n];
+    if (!n) break;
+  }
+  const [spf, label] = best;
   titleStrip(w, d, num, d.nts ? "N.T.S." : label, cx, cy, bw);
-  const ox = ax + aw / 2 - ((x0 + x1) / 2) * k;
-  const oy = ay + ah / 2 - ((y0 + y1) / 2) * k;
-  const P = (x: number, y: number): [number, number] => [ox + x * k, oy + y * k];
-  const seg = (layer: string, a: [number, number], b: [number, number]) => w.line(layer, a[0], a[1], b[0], b[1]);
-  const box = (x: number, y: number, ww: number, hh: number, layer = O) => {
+  // shortcut: a note without a clear place goes in the top left corner, with its mark on the drawing
+  draw(w, spf).forEach((n, i) =>
+    n.lines.forEach((l, j) => w.text(T, cx + 0.2, cy + bh - 0.25 - (i * 4 + j) * PITCH, H, l, NOTE)),
+  );
+}
+
+/** the drawing of a generated detail: lines to rec (its notes keep clear of them), hatching straight to the pen */
+function drawPrims(rec: Recorder, pen: Pen, prims: Prim[], k: number, P: (x: number, y: number) => [number, number]) {
+  const O = "S-DETL";
+  const HT = "S-DETL-HATC";
+  const seg = (layer: string, a: [number, number], b: [number, number]) => rec.line(layer, a[0], a[1], b[0], b[1]);
+  const box = (x: number, y: number, ww: number, hh: number) => {
     const [a, b] = [P(x, y), P(x + ww, y + hh)];
-    w.rect(layer, a[0], a[1], b[0], b[1]);
+    rec.rect(O, a[0], a[1], b[0], b[1]);
     return [a, b] as const;
   };
   const rnd = random();
-  for (const p of d.prims) {
+  for (const p of prims) {
     if (p.t === "line") seg(p.hidden ? "S-DETL-HIDN" : O, P(...p.a), P(...p.b));
     else if (p.t === "rect") box(p.x, p.y, p.w, p.h);
     else if (p.t === "conc") {
       const [a, b] = box(p.x, p.y, p.w, p.h);
-      stipple(w, HT, a, b, rnd);
+      rec.filled.push([a[0], a[1], b[0], b[1]]);
+      stipple(pen, HT, a, b, rnd);
     } else if (p.t === "wood") {
       const [a, b] = box(p.x, p.y, p.w, p.h);
       seg(O, a, b);
@@ -980,128 +1108,90 @@ function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, b
       // grade line with a cross-hatched band of earth below it
       const [a, b] = [P(p.x1, p.y), P(p.x2, p.y)];
       seg(O, a, b);
-      earthBand(w, HT, a[0], b[0], a[1]);
+      rec.filled.push([a[0], a[1] - 0.12, b[0], a[1]]);
+      earthBand(pen, HT, a[0], b[0], a[1]);
     } else if (p.t === "circle") {
       const c = P(...p.c);
       const r = p.r * k;
       if (p.r <= 0.5) {
         // reinforcing bar / nail: solid dot
         const q = Math.max(0.018, r);
-        w.solid(O, [
+        rec.solid(O, [
           [c[0] - q, c[1] - q],
           [c[0] + q, c[1] - q],
           [c[0] + q, c[1] + q],
           [c[0] - q, c[1] + q],
         ]);
-      } else w.circle(O, c[0], c[1], r);
-    } else if (p.t === "dim") {
-      const a = P(...p.a);
-      const b = P(...p.b);
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 0.05) continue;
-      const u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-      const n = [-u[1], u[0]];
-      const o = Math.sign(p.off || 1) * Math.max(0.15, Math.abs(p.off * k));
-      const A: [number, number] = [a[0] + n[0] * o, a[1] + n[1] * o];
-      const B2: [number, number] = [b[0] + n[0] * o, b[1] + n[1] * o];
-      const D = "S-ANNO-DIMS";
-      const sg = Math.sign(o);
-      for (const [q, Q] of [
-        [a, A],
-        [b, B2],
-      ] as const)
-        w.line(D, q[0] + n[0] * 0.04 * sg, q[1] + n[1] * 0.04 * sg, Q[0] + n[0] * 0.05 * sg, Q[1] + n[1] * 0.05 * sg);
-      w.line(D, A[0], A[1], B2[0], B2[1]);
-      for (const q of [A, B2])
-        w.line(
-          D,
-          q[0] - 0.04 * (u[0] + n[0]),
-          q[1] - 0.04 * (u[1] + n[1]),
-          q[0] + 0.04 * (u[0] + n[0]),
-          q[1] + 0.04 * (u[1] + n[1]),
-        );
-      let ang = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
-      if (ang > 90.1 || ang <= -89.9) ang += 180;
-      w.text(D, (A[0] + B2[0]) / 2 + n[0] * 0.07 * sg, (A[1] + B2[1]) / 2 + n[1] * 0.07 * sg, NOTE_H, p.text, {
-        rot: ((ang % 360) + 360) % 360,
-        center: true,
-        style: "HC-NOTE",
-      });
+      } else rec.circle(O, c[0], c[1], r);
     }
   }
-  // callouts on the side of the drawing nearer their target, each level with it, arrow leaders
-  const midX = ax + aw / 2;
-  const items = d.notes.map((n) => ({ ...n, p: P(...n.at) }));
-  const sides = [items.filter((i) => i.p[0] < midX), items.filter((i) => i.p[0] >= midX)];
-  // keep the two columns balanced
-  while (sides[0].length > sides[1].length + 2)
-    sides[1].push(
-      sides[0].splice(
-        sides[0].findIndex((i) => i.p[0] === Math.max(...sides[0].map((x) => x.p[0]))),
-        1,
-      )[0],
-    );
-  while (sides[1].length > sides[0].length + 2)
-    sides[0].push(
-      sides[1].splice(
-        sides[1].findIndex((i) => i.p[0] === Math.min(...sides[1].map((x) => x.p[0]))),
-        1,
-      )[0],
-    );
-  const colTop = cy + bh - 0.15;
-  const colBot = ay;
-  let h = NOTE_H;
-  const fit = (hh: number) =>
-    sides.every(
-      (sd) =>
-        sd.reduce(
-          (a, i) => a + wrap(i.text, Math.max(8, Math.floor((colW - 0.15) / (ADV * hh)))).length * 1.4 * hh + 0.5 * hh,
-          0,
-        ) <=
-        colTop - colBot,
-    );
-  while (h > 0.06 && !fit(h)) h -= 0.005;
-  const chars = Math.max(8, Math.floor((colW - 0.15) / (ADV * h)));
-  sides.forEach((sd, si) => {
-    sd.sort((p, q) => q.p[1] - p.p[1]);
-    const blocks = sd.map((i) => wrap(i.text, chars));
-    const hgt = blocks.map((ls) => ls.length * 1.4 * h + 0.5 * h);
-    const tops = sd.map((i) => i.p[1] + 0.6 * h);
-    for (let i = 0; i < tops.length; i++) tops[i] = Math.min(tops[i], i ? tops[i - 1] - hgt[i - 1] : colTop);
-    let floor = colBot;
-    for (let i = tops.length - 1; i >= 0; i--) {
-      if (tops[i] - hgt[i] < floor) tops[i] = floor + hgt[i];
-      floor = tops[i];
-    }
-    const left = si === 0;
-    const tx0 = left ? cx + colW : cx + bw - colW + 0.05;
-    blocks.forEach((ls, i) => {
-      ls.forEach((l, j) => w.text(T, tx0, tops[i] - h - j * 1.4 * h, h, l, left ? { ...NOTE, right: true } : NOTE));
-      const [px, py] = sd[i].p;
-      const ly = tops[i] - 0.55 * h;
-      const sx = left ? tx0 + 0.04 : tx0 - 0.04;
-      const kx = left ? sx + 0.1 : sx - 0.1;
-      w.line(T, sx, ly, kx, ly);
-      w.line(T, kx, ly, px, py);
-      const L2 = Math.hypot(kx - px, ly - py) || 1;
-      const ux = (kx - px) / L2;
-      const uy = (ly - py) / L2;
-      w.solid(T, [
-        [px, py],
-        [px + 0.08 * ux - 0.022 * uy, py + 0.08 * uy + 0.022 * ux],
-        [px + 0.08 * ux + 0.022 * uy, py + 0.08 * uy - 0.022 * ux],
-      ]);
-    });
-  });
+  for (const p of prims) if (p.t === "dim") drawDim(rec, P(...p.a), P(...p.b), p.off * k, p.text);
 }
 
-/** cells (columns, rows) a detail needs: a library detail whose notes would plot under ~1/16 in. in one cell takes two */
+/** a dimension from a to b, `off` to its left; the text in the middle over the line, or past an end where it is too long */
+function drawDim(rec: Recorder, a: [number, number], b: [number, number], off: number, text: string) {
+  const D = "S-ANNO-DIMS";
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (len < 0.05) return;
+  const u: [number, number] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  const n: [number, number] = [-u[1], u[0]];
+  const sg = Math.sign(off || 1);
+  const at = (q: [number, number], s: number, t = 0): [number, number] => [
+    q[0] + n[0] * s * sg + u[0] * t,
+    q[1] + n[1] * s * sg + u[1] * t,
+  ];
+  const line = (p: [number, number], q: [number, number]) => rec.line(D, p[0], p[1], q[0], q[1]);
+  const half = arialWidth(text, H) / 2;
+  let ang = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
+  if (ang > 90.1 || ang <= -89.9) ang += 180;
+  const rot = ((ang % 360) + 360) % 360;
+  const turned = Math.abs(u[1]) > Math.abs(u[0]);
+  const spot = (o: number) => {
+    const over = o + 0.1;
+    const past = len / 2 + half + 0.1;
+    // along the line: the middle, past the far end, past the near end
+    const all = [len / 2, len / 2 + past, len / 2 - past].slice(2 * half > len - 0.08 ? 1 : 0);
+    const free = all.find((t) => {
+      const c = at(a, over, t);
+      const [hw, hh] = turned ? [H / 2, half] : [half, H / 2];
+      return rec.free([c[0] - hw - 0.03, c[1] - hh - 0.03, c[0] + hw + 0.03, c[1] + hh + 0.03]);
+    });
+    return free === undefined ? undefined : { o, c: at(a, over, free), t: free };
+  };
+  const o0 = Math.max(0.2, Math.abs(off));
+  // a short vertical one, alone or in a chain: its text level beside the line
+  const beside = turned && 2 * half > len - 0.08 && len > H + 0.03 ? at(a, o0 + 0.06 + half, len / 2) : undefined;
+  if (beside && rec.free([beside[0] - half - 0.02, beside[1] - H / 2, beside[0] + half + 0.02, beside[1] + H / 2])) {
+    for (const q of [a, b]) line(at(q, 0.04), at(q, o0 + 0.04));
+    line(at(a, o0), at(b, o0));
+    for (const q of [at(a, o0), at(b, o0)]) line([q[0] - 0.04, q[1] - 0.04], [q[0] + 0.04, q[1] + 0.04]);
+    rec.text(D, beside[0], beside[1], H, text, { center: true, style: "HC-NOTE" });
+    return;
+  }
+  const got = [0, 0.15, 0.3, 0.45, 0.6].map((x) => spot(o0 + x)).find(Boolean) ?? {
+    o: o0,
+    c: at(a, o0 + 0.1, len / 2),
+    t: len / 2,
+  };
+  for (const q of [a, b]) line(at(q, 0.04), at(q, got.o + 0.06));
+  line(at(a, got.o), at(b, got.o));
+  if (got.t > len) line(at(b, got.o), at(a, got.o, got.t + half));
+  if (got.t < 0) line(at(a, got.o), at(a, got.o, got.t - half));
+  for (const q of [at(a, got.o), at(b, got.o)])
+    line(
+      [q[0] - 0.04 * (u[0] + n[0]), q[1] - 0.04 * (u[1] + n[1])],
+      [q[0] + 0.04 * (u[0] + n[0]), q[1] + 0.04 * (u[1] + n[1])],
+    );
+  rec.text(D, got.c[0], got.c[1], H, text, { rot, center: true, style: "HC-NOTE" });
+}
+
+/** cells (columns, rows) a detail needs: a library detail with notes too small in one cell takes two */
 function spanOf(d: Detail, bw: number, bh: number): [number, number] {
   if (!d.tpl) return [1, 1];
   if (SPANS[d.tpl.id]) return SPANS[d.tpl.id];
   const t = (TEMPLATES as unknown as Record<string, Template>)[d.tpl.id];
   const hs = t.blocks.map((b) => b.h).sort((a, b) => a - b);
-  const kNeed = 0.065 / (hs[Math.floor(hs.length / 4)] ?? 3);
+  const kNeed = 0.09 / (hs[Math.floor(hs.length / 4)] ?? 3);
   const cols = Math.min(2, Math.ceil((t.w * kNeed + 0.2) / bw));
   const rows = Math.min(2, Math.ceil((t.h * kNeed + GRID.band + 0.1) / bh));
   return [Math.max(1, cols), Math.max(1, rows)];
@@ -1119,9 +1209,9 @@ export interface DetailSheet {
 const DX1 = SH.w - SH.m - SH.tb - 0.25;
 
 /**
- * Details sheets: one group of sheets per kind of detail, in the engineer's order. Each group uses
- * the smallest grid that holds it on one sheet (2 x 2 up to 4 x 3: larger boxes, no empty sheet); a
- * larger group fills 4 x 4 sheets and the overflow sheet again takes the smallest grid.
+ * Details sheets: one group of sheets per kind of detail, in the engineer's order. A group takes as few sheets as
+ * the largest grid needs, on the smallest grid that still does it (larger boxes), the last sheet again on the
+ * smallest that holds what is left; the boxes of a row that is not full share its width.
  */
 export function planDetailSheets(details: Detail[]): DetailSheet[] {
   const blank = (title: string, cols: number, rows: number): DetailSheet => ({
@@ -1157,34 +1247,65 @@ export function planDetailSheets(details: Detail[]): DetailSheet[] {
     return true;
   };
   const sheets: DetailSheet[] = [];
-  const SMALL_GRIDS = [
+  const GRIDS: [number, number][] = [
     [2, 2],
     [3, 2],
-    [3, 3],
+    [GRID.cols, GRID.rows],
     [4, 3],
   ];
   for (const cat of Object.keys(DETAIL_SHEETS) as DetailCat[]) {
     const group = details.filter((d) => (d.cat ?? "wall") === cat);
     if (!group.length) continue;
-    let placed: DetailSheet[] = [];
-    for (const [cols, rows] of SMALL_GRIDS) {
-      placed = [];
-      if (pack(placed, group, DETAIL_SHEETS[cat], cols, rows, 1)) break;
-      placed = [];
-    }
-    if (!placed.length) {
-      pack(placed, group, DETAIL_SHEETS[cat], GRID.cols, GRID.rows, Infinity);
-      // the last sheet holds the overflow: give it the smallest grid that holds what is left
-      const rest = placed[placed.length - 1].items.map((x) => x.d);
-      for (const [cols, rows] of SMALL_GRIDS) {
-        const last: DetailSheet[] = [];
-        if (pack(last, rest, DETAIL_SHEETS[cat], cols, rows, 1)) {
-          placed[placed.length - 1] = last[0];
-          break;
-        }
-      }
-    }
+    const on = ([cols, rows]: [number, number], list: Detail[], max: number) => {
+      const got: DetailSheet[] = [];
+      return pack(got, list, DETAIL_SHEETS[cat], cols, rows, max) ? got : undefined;
+    };
+    const first = (list: Detail[], max: number) => GRIDS.map((g) => on(g, list, max)).find(Boolean)!;
+    const placed = first(group, on(GRIDS[GRIDS.length - 1], group, Infinity)!.length);
+    if (placed.length > 1)
+      placed.push(
+        ...first(
+          placed.pop()!.items.map((x) => x.d),
+          1,
+        ),
+      );
     sheets.push(...placed);
+  }
+  for (const sh of sheets) {
+    // boxes of one size: as many in each row, one more in the first rows
+    const n = sh.items.length;
+    if (sh.items.every((x) => x.c * x.r === 1)) {
+      let k = 0;
+      sh.used.forEach((cells, row) => {
+        const m = Math.ceil((n - k) / (sh.rows - row));
+        cells.forEach((_, col) => (cells[col] = col < m));
+        for (let col = 0; col < m; col++) Object.assign(sh.items[k++], { row, col });
+      });
+    }
+    sh.used.forEach((cells, row) => {
+      const here = sh.items.filter((x) => x.row <= row && row < x.row + x.r);
+      const n = cells.filter(Boolean).length;
+      if (n === sh.cols || !n || here.some((x) => x.r > 1)) return;
+      const wider = Math.min(2, sh.cols / n);
+      let col = 0;
+      for (const x of here.sort((p, q) => p.col - q.col)) {
+        x.col = col;
+        x.c *= wider;
+        col += x.c;
+      }
+      if (col > sh.cols - 0.01) cells.fill(true);
+    });
+    // boxes beside a tall one grow over what is left, to the right, then down
+    const free = (row: number, col: number, r: number, c: number) =>
+      sh.used.slice(row, row + r).every((cells) => cells.slice(col, col + c).every((x) => !x));
+    for (const x of sh.items) {
+      if (x.c % 1 || x.col % 1) continue;
+      const take = (row: number, col: number, r: number, c: number) => {
+        for (let i = 0; i < r; i++) sh.used[row + i].fill(true, col, col + c);
+      };
+      while (x.col + x.c < sh.cols && free(x.row, x.col + x.c, x.r, 1)) take(x.row, x.col + x.c++, x.r, 1);
+      while (x.row + x.r < sh.rows && free(x.row + x.r, x.col, 1, x.c)) take(x.row + x.r++, x.col, 1, x.c);
+    }
   }
   // details are numbered in reading order
   for (const sh of sheets) sh.items.sort((a, b) => a.row - b.row || a.col - b.col);
@@ -1197,8 +1318,6 @@ function drawDetailSheets(w: Writer, sheets: DetailSheet[], info: SheetInfo, num
     const ox = (first + k) * (SH.w + 2);
     const bw = (DX1 - X0) / sh.cols;
     const bh = (TOP - BOTTOM) / sh.rows;
-    const base = ((DX1 - X0) / GRID.cols) * ((TOP - BOTTOM) / GRID.rows);
-    NOTE_H = 0.075 * Math.min(1.6, Math.max(1, Math.sqrt((bw * bh) / base)));
     titleBlock(w, ox, info, numbers[k], sh.title);
     const cellBox = (col: number, row: number, c: number, r: number) => {
       const xa = ox + X0 + col * bw;
@@ -1219,7 +1338,6 @@ function drawDetailSheets(w: Writer, sheets: DetailSheet[], info: SheetInfo, num
       drawDetail(w, p.d, i + 1, ox + X0 + p.col * bw, TOP - (p.row + p.r) * bh, p.c * bw, p.r * bh),
     );
   });
-  NOTE_H = 0.075;
 }
 
 /** Details sheets alone, numbered on from sheetNo (SD-1, SD-2 …). */
@@ -1309,74 +1427,110 @@ export function detailRefs(sheets: DetailSheet[], numbers: string[]): Map<string
   return new Map([...by].map(([mark, m]) => [mark, [...m].map(([no, ns]) => `${ns.join(", ")}/${no}`).join("; ")]));
 }
 
-/** adds a DETAIL column to every schedule whose first column holds marks that are detailed */
+/** design ratios and results stay in the calculations: a drawing's schedule is what gets built */
+const CALC_COLUMNS = /^(Gov\. D\/C|Max D\/C|Combined|Result)$/i;
+
+/**
+ * The package's schedules for the drawings: without the calculation columns, with a DETAIL column where the marks
+ * of the first column are detailed, or the calculations or supported members of a connection
+ */
 export function withDetailColumn(tables: DxfTable[], refs: Map<string, string>): DxfTable[] {
   const of = (cell: string) => [
     ...new Set(
       cell
         .split(/[,;]\s*/)
-        .map((m) => refs.get(m.trim()))
+        .map((m) => refs.get(m.trim().split(" TO ")[0]))
         .filter((x): x is string => !!x),
     ),
   ];
-  return tables.map((t) => {
-    const col = t.rows.map((r) => of(r[0] ?? "").join("; "));
-    return col.some(Boolean) && !t.head.includes("DETAIL")
+  return tables.map((t0) => {
+    const keep = t0.head.flatMap((h, i) => (CALC_COLUMNS.test(h) ? [] : [i]));
+    const t = { ...t0, head: keep.map((i) => t0.head[i]), rows: t0.rows.map((r) => keep.map((i) => r[i] ?? "")) };
+    if (t.head.includes("DETAIL")) return t;
+    const by = [0, t.head.indexOf("Calculation"), t.head.indexOf("Supported")].filter((i) => i >= 0);
+    const col = t.rows.map((r) => by.map((i) => of(r[i] ?? "").join("; ")).find(Boolean) ?? "");
+    return col.some(Boolean)
       ? { ...t, head: [...t.head, "DETAIL"], rows: t.rows.map((r, i) => [...r, col[i] || "-"]) }
       : t;
   });
 }
 
-/** schedule tables flowed down columns across ARCH D sheets; a long table continues in the next column */
+/** schedule text on the schedule sheets, in */
+const SCHD = 1 / 8;
+
+/**
+ * The schedule tables packed on ARCH D sheets, each at the first place it fits, column by column; a table taller than
+ * the space left goes on in the next column
+ */
 function drawScheduleSheets(w: Writer, tables: DxfTable[], info: SheetInfo, numbers: string[] | undefined, first = 0) {
   const width = DX1 - X0;
   const height = TOP - BOTTOM - 0.3;
   const GAP = 0.45;
-  // wrap harder until the table is no wider than the sheet
-  const fit = (t: DxfTable) => {
-    let max = MAX_CHARS;
-    while (max > 8 && measureTable(t, max).width > width) max -= 2;
-    return max;
-  };
-  let sheet = 0;
-  let x = 0;
-  let y = 0;
-  let colW = 0;
+  type Box = { x: number; y: number; w: number; h: number };
+  const sheets: Box[][] = [];
   const place: Array<{ t: DxfTable; max: number; sheet: number; x: number; y: number }> = [];
-  const newColumn = (need: number) => {
-    x += colW + GAP;
-    y = 0;
-    colW = 0;
-    if (x + need > width + 1e-6) {
-      sheet++;
-      x = 0;
-    }
+  /** the first free place of a sheet for a table this wide and high: leftmost, then highest */
+  const free = (on: Box[], tw: number, th: number) => {
+    const xs = [0, ...on.map((b) => b.x + b.w + GAP)].sort((a, b) => a - b);
+    const ys = [0, ...on.map((b) => b.y + b.h + GAP)].sort((a, b) => a - b);
+    for (const x of xs)
+      for (const y of ys)
+        if (
+          x + tw <= width + 1e-6 &&
+          y + th <= height + 1e-6 &&
+          on.every(
+            (b) =>
+              x + tw + GAP <= b.x + 1e-6 ||
+              b.x + b.w + GAP <= x + 1e-6 ||
+              b.y + b.h + GAP <= y + 1e-6 ||
+              y + th + GAP <= b.y + 1e-6,
+          )
+        )
+          return { x, y };
+    return undefined;
   };
-  for (const t0 of tables) {
-    const max = fit(t0);
+  for (const raw of tables) {
+    const t0: DxfTable = { title: up(raw.title), head: raw.head.map(up), rows: raw.rows.map((r) => r.map(up)) };
+    // wrap harder until the table is no wider than the sheet
+    let max = MAX_CHARS;
+    while (max > 8 && measureTable(t0, max, SCHD).width > width) max -= 2;
     let rest: DxfTable | undefined = t0;
     while (rest) {
-      const m = measureTable(rest, max);
-      if ((y > 0 && height - y < Math.min(m.height, 2)) || x + m.width > width + 1e-6) newColumn(m.width);
-      // rows that fit the space left; at least one, so a tall row cannot stall the flow
+      const m = measureTable(rest, max, SCHD);
+      const put = (t: DxfTable, th: number, sheet: number, at: { x: number; y: number }) => {
+        (sheets[sheet] ??= []).push({ ...at, w: m.width, h: th });
+        place.push({ t, max, sheet, ...at });
+      };
+      const whole = sheets.findIndex((on) => free(on, m.width, m.height));
+      if (whole >= 0 || m.height <= height) {
+        const k = whole >= 0 ? whole : sheets.length;
+        put(rest, m.height, k, free(sheets[k] ?? [], m.width, m.height)!);
+        break;
+      }
+      // taller than a sheet: as many rows as a new column takes, at least one so a tall row cannot stall the flow
       let used = m.heights[0];
       let n = 0;
-      while (n < rest.rows.length && used + m.heights[n + 1] <= height - y) used += m.heights[++n];
-      if (n < rest.rows.length && n === 0) n = Math.min(1, rest.rows.length);
-      const part: DxfTable = { ...rest, rows: rest.rows.slice(0, n) };
-      place.push({ t: part, max, sheet, x, y });
-      colW = Math.max(colW, m.width);
-      y += measureTable(part, max).height + GAP;
-      rest = n < rest.rows.length ? { ...rest, title: `${t0.title} (CONT.)`, rows: rest.rows.slice(n) } : undefined;
-      if (rest) newColumn(m.width);
+      while (n < rest.rows.length && used + m.heights[n + 1] <= height) used += m.heights[++n];
+      n = Math.max(1, n);
+      const k = sheets.findIndex((on) => free(on, m.width, used));
+      const sheet = k >= 0 ? k : sheets.length;
+      put(
+        { ...rest, rows: rest.rows.slice(0, n) },
+        used,
+        sheet,
+        free(sheets[sheet] ?? [], m.width, used) ?? { x: 0, y: 0 },
+      );
+      rest =
+        n < rest.rows.length
+          ? { ...rest, title: `${t0.title.replace(/ \(CONT\.\)$/, "")} (CONT.)`, rows: rest.rows.slice(n) }
+          : undefined;
     }
   }
-  const count = place.length ? sheet + 1 : 0;
   if (numbers) {
-    for (let k = 0; k < count; k++) titleBlock(w, (first + k) * (SH.w + 2), info, numbers[k], "STRUCTURAL SCHEDULES");
-    for (const q of place) drawTable(w, q.t, (first + q.sheet) * (SH.w + 2) + X0 + q.x, TOP - 0.3 - q.y, q.max);
+    sheets.forEach((_, k) => titleBlock(w, (first + k) * (SH.w + 2), info, numbers[k], "STRUCTURAL SCHEDULES"));
+    for (const q of place) drawTable(w, q.t, (first + q.sheet) * (SH.w + 2) + X0 + q.x, TOP - 0.3 - q.y, q.max, SCHD);
   }
-  return count;
+  return sheets.length;
 }
 
 /**
@@ -1415,10 +1569,20 @@ export function planPermitSet(p: Project, d: ProjectDesign, tables: DxfTable[] =
     drawScheduleSheets(new Writer(), withRefs, {} as SheetInfo, undefined),
     planTitles,
   );
-  const notes = generalNotesSheet(p, d, {
-    index: sheets.map((s) => [s.number, s.title]),
-    detailRef: (mark) => refs.get(mark) ?? "",
-  });
+  /** the notes with the drawing index; notes that run on have their further sheets (S-0.1 …) in it */
+  const notesWith = (more: number) =>
+    generalNotesSheet(p, d, {
+      index: sheets.flatMap((s, i): [string, string][] => [
+        [s.number, s.title],
+        ...(i
+          ? []
+          : Array.from({ length: more }, (_, k): [string, string] => [`${s.number}.${k + 1}`, `${s.title} (CONT.)`])),
+      ]),
+      detailRef: (mark) => refs.get(mark) ?? "",
+    });
+  const one = notesWith(0);
+  const more = notesLayout(one).sheets - 1;
+  const notes = more ? notesWith(more) : one;
   const planNumbers = planNumbersOf(sheets, planTitles);
   return {
     sheets,

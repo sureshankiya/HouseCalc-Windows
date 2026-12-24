@@ -7,7 +7,7 @@
  */
 
 import { getCycle } from "../core/codes";
-import { fmt } from "../core/fmt";
+import { fmt, markRanges } from "../core/fmt";
 import { DEFAULT_EXPOSURE, EXPOSURE_CLASSES, exposureRequirements } from "../data/concreteExposure";
 import { S0_TEMPLATE } from "../data/s0Template";
 import { TYPICAL_NAILING } from "../data/nailing";
@@ -283,16 +283,27 @@ export function generalNotesSheet(
 
   // ---------------------------------------------------------------- symbol legend
   const legend = new Map<string, string>();
+  const names = new Map<string, Set<string>>();
   for (const r of rs) {
+    if (r.kind === "handCalc") continue;
     const pre =
       r.mark
         .replace(/^\([EN]\)/, "")
         .replace(/^\d+/, "")
         .replace(/-?\d+[A-Z]?$/, "") || r.mark;
-    if (!legend.has(pre)) legend.set(pre, up(r.title));
+    const title =
+      r.kind === "wall"
+        ? r.input.nonBearing
+          ? "NON-BEARING STUD WALL"
+          : "BEARING STUD WALL"
+        : r.kind === "connector"
+          ? "CONNECTOR, SEE HARDWARE SCHEDULE"
+          : up(r.title).replace(/ [—-] [XY]-DIRECTION LOAD$/, "");
+    names.set(pre, (names.get(pre) ?? new Set()).add(title));
   }
+  for (const [pre, titles] of [...names].sort(([a], [b]) => a.localeCompare(b)))
+    legend.set(pre, [...titles].sort().join(" / "));
   const hw = hardwareSchedule(p, d);
-  for (const h of hw) if (!legend.has(up(h.model))) legend.set(up(h.model), up(h.description || h.model));
   for (const [k, v] of [
     ["PT", "PRESSURE-TREATED LUMBER"],
     ["TYP", "TYPICAL"],
@@ -344,28 +355,37 @@ export function generalNotesSheet(
     const key = rest.join("\u0000");
     merged.set(key, [...(merged.get(key) ?? []), mark]);
   }
-  const nailingRows = [...merged].map(([key, marks]) => [marks.join(", "), ...key.split("\u0000")].map(up));
+  const nailingRows = [...merged].map(([key, marks]) => [markRanges(marks).join(", "), ...key.split("\u0000")].map(up));
 
   // ---------------------------------------------------------------- shear wall schedule
   const walls = rs.flatMap((r) => (r.kind === "shearWall" ? [r] : []));
-  const wallRows = walls.map((r) =>
-    [
-      r.mark,
+  // one row per wall type, listing every shear wall built that way
+  const types = new Map<string, string[]>();
+  for (const r of walls) {
+    const key = [
       r.sides.map((s) => s.row.label).join(" + "),
       r.sides.map((s) => `${s.row.nail} @ ${s.spacing}/12`).join(" + "),
-      r.rod ? "Continuous rod" : r.holdown ? `${r.holdown.item.model} (${r.post.label})` : "-",
+      r.rod ? "Continuous rod" : r.holdown ? `${r.holdown.item.model}, ${r.post.label} end posts` : "-",
       r.input.sill.type === "framing"
-        ? "Sole plate to floor framing, see shear transfer"
+        ? "Sole plate, see shear transfer"
         : `${fmt(r.input.sill.d, 3)} in. dia. ${r.input.sill.type === "post-installed" ? "adhesive anchor" : "A.B."} @ ${fmt(r.input.sill.spacing, 0)} in. o.c., ${fmt(r.input.sill.embed, 0)} in. emb.`,
       ...(set ? [set.detailRef(r.mark) || "-"] : []),
-    ].map(up),
-  );
+    ].join("\u0000");
+    types.set(key, [...(types.get(key) ?? []), r.mark]);
+  }
+  const wallRows = [...types].map(([key, marks]) => [markRanges(marks).join(", "), ...key.split("\u0000")].map(up));
 
   // ---------------------------------------------------------------- hardware schedule
+  /** "2SW-1 hold-downs; 2SW-2 hold-downs" → "Hold-downs at 2SW-1, 2SW-2" */
+  const places = (at: string[]) => {
+    const holds = at.flatMap((x) => /^(\S+) hold-downs$/.exec(x)?.[1] ?? []);
+    return [
+      ...(holds.length ? [`Hold-downs at ${markRanges(holds).join(", ")}`] : []),
+      ...at.filter((x) => !/^\S+ hold-downs$/.test(x)),
+    ].join("; ");
+  };
   const hardware = hw.map((h) =>
-    [`${h.manufacturer} ${h.model}`.trim(), h.description, h.fasteners || "Per manufacturer", h.usedAt.join("; ")].map(
-      up,
-    ),
+    [`${h.manufacturer} ${h.model}`.trim(), h.description, h.fasteners || "Per manufacturer", places(h.usedAt)].map(up),
   );
 
   // generated sections not already covered by the standard text
@@ -402,7 +422,7 @@ export function generalNotesSheet(
             widths: [0.17, 0.19, 0.11, 0.11, 0.11, 0.11, 0.1, 0.1],
             rows: lapSpliceTable(cr.concrete.fc, cr.concrete.fy),
             foot: [
-              `TENSION LAP SPLICES PER ${c.aci318} 25.4.2.3 AND 25.5.2, GRADE ${fmt(cr.concrete.fy / 1000, 0)} UNCOATED BARS, NORMAL-WEIGHT CONCRETE. CLEAR SPACING AND COVER NOT LESS THAN d_b. TOP BARS: MORE THAN 12 IN. OF FRESH CONCRETE CAST BELOW THE SPLICE. USE CLASS B UNLESS NOTED OTHERWISE.`,
+              `TENSION LAP SPLICES PER ${c.aci318} 25.4.2.3 AND 25.5.2, GRADE ${fmt(cr.concrete.fy / 1000, 0)} UNCOATED BARS, NORMAL-WEIGHT CONCRETE. CLEAR SPACING AND COVER NOT LESS THAN 1 BAR DIAMETER. TOP BARS: MORE THAN 12 IN. OF FRESH CONCRETE CAST BELOW THE SPLICE. USE CLASS B UNLESS NOTED OTHERWISE.`,
             ],
           },
         ]
@@ -561,7 +581,7 @@ export function s0Values(p: Project, d: ProjectDesign, rs: AnyResult[]): Record<
     liveLoad("attic-no-storage", cr.liveBasis).psf,
     ...of("woodTruss").map((r) => r.input.atticLive),
   );
-  const snow = cr.snow.pg > 0 ? `, ground snow p_g = ${fmt(cr.snow.pg, 0)} psf` : "";
+  const snow = cr.snow.pg > 0 ? `, ground snow Pg = ${fmt(cr.snow.pg, 0)} psf` : "";
   const deadOf = (r: { assemblyId?: string; psf?: number }) => {
     const a = r.assemblyId ? p.assemblies.find((x) => x.id === r.assemblyId) : undefined;
     return a ? assemblyDesignValue(a) : (r.psf ?? 0);

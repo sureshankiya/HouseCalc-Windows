@@ -215,7 +215,7 @@ function madeOf(
   const r = recv.kind;
   const concrete = CONCRETE.has(r) || r === "masonryWall";
   if (s === "concreteSlab" || s === "concreteBeam")
-    return { code: "cast", type: "Cast with the support", by: "bars anchored in the support per the member design" };
+    return { code: "cast", type: "Cast with the support", by: "bars of the member anchored in the support per detail" };
   if (s === "purlin")
     return {
       code: "clip",
@@ -275,7 +275,11 @@ function madeOf(
         type: "Cap plate on the wood post",
         detail: "3/8 in. cap plate with side straps, (2) 5/8 in. bolts through the post",
       };
-    return { code: "studs", type: "Bearing plate on the stud pack", by: "wall stud-pack check" };
+    return {
+      code: "studs",
+      type: "Bearing plate on the stud pack",
+      by: "studs of the pack per the wall schedule, full bearing",
+    };
   }
   if (BEAMS.has(s)) {
     if (o.hip && POSTS.has(r))
@@ -305,9 +309,20 @@ function madeOf(
             kind: "hanger",
           }
         : { code: "bearing", type: "Bearing on top; toe-nailed", detail: NAILS.joist };
-    if (o.via === "jamb") return { code: "jamb", type: "Header on jack studs", by: "wall opening / stud-pack check" };
-    if (o.via === "gable") return { code: "gable", type: "Ridge post in the gable wall", by: "wall stud-pack check" };
-    if (WALLS.has(r)) return { code: "studs", type: "Bearing on stud pack", by: "wall stud-pack check" };
+    if (o.via === "jamb")
+      return { code: "jamb", type: "Header on jack studs", by: "jack and king studs per the wall schedule" };
+    if (o.via === "gable")
+      return {
+        code: "gable",
+        type: "Ridge post in the gable wall",
+        by: "studs of the pack per the wall schedule, full bearing",
+      };
+    if (WALLS.has(r))
+      return {
+        code: "studs",
+        type: "Bearing on stud pack",
+        by: "studs of the pack per the wall schedule, full bearing",
+      };
     return { code: "bearing", type: "Bearing; toe-nailed", detail: NAILS.joist };
   }
   if (s === "post") {
@@ -327,14 +342,15 @@ function madeOf(
           detail: "1/2 in. base plate, (4) 3/4 in. A325-N bolts",
         };
   if (s === "concreteColumn")
-    return { code: "dowels", type: "Column dowels", by: "dowels match the column bars, compression lap" };
+    return { code: "dowels", type: "Column dowels", by: "dowels to match the column bars, compression lap" };
   if (s === "shearWall")
     return concrete
       ? { code: "holddown", type: "Sill anchors and hold-downs", by: "shear wall design" }
       : { code: "holddown", type: "Sole plate nailing / hold-down strap", by: "shear wall design" };
   if (s === "masonryWall")
-    return { code: "dowels", type: "Wall dowels", by: "dowels match the wall bars, tension lap" };
-  if (s === "ledger") return { code: "ledger", type: "Ledger fasteners", by: "ledger design" };
+    return { code: "dowels", type: "Wall dowels", by: "dowels to match the wall bars, tension lap" };
+  if (s === "ledger")
+    return { code: "ledger", type: "Ledger fasteners", by: "ledger and fasteners per the ledger schedule" };
   if (s === "cfsWall")
     return {
       code: "track",
@@ -344,7 +360,11 @@ function madeOf(
         : "(2) #10 screws at 16 in. o.c.",
     };
   if (WALLS.has(s) && !o.line)
-    return { code: "studs", type: "Stud pack bearing (point load through the wall)", by: "wall stud-pack check" };
+    return {
+      code: "studs",
+      type: "Stud pack bearing (point load through the wall)",
+      by: "studs of the pack per the wall schedule, full bearing",
+    };
   if (WALLS.has(s))
     return concrete
       ? { code: "sill", type: "Sill plate anchor bolts", by: "sill anchor member (IBC 2308.3.1 / IRC R403.1.6)" }
@@ -619,6 +639,65 @@ function markJoints(joints: Joint[], p: Project): Joint[] {
     return x - y;
   });
   return joints.map((j) => ({ ...j, mark: `C${keys.indexOf(same(j)) + 1}` }));
+}
+
+export interface TypicalJoint {
+  mark: string;
+  name: string;
+  /** marks of the supported members, of the supports, and of the members that design the connection */
+  supported: string[];
+  receivers: string[];
+  designs: string[];
+  /** what makes it, without the mark and place of its design */
+  hardware: string;
+  /** when the hardware does not already say it */
+  fasteners?: string;
+  unit: Joint["unit"];
+  /** governing over all places; 0 when the joint carries no gravity or uplift load */
+  down: number;
+  uplift: number;
+  capacity?: number;
+  dc?: number;
+  status: Joint["status"];
+}
+
+/** one row for each connection mark, for the connection schedule */
+export function typicalJoints(joints: Joint[]): TypicalJoint[] {
+  const by = new Map<string, Joint[]>();
+  for (const j of joints) by.set(j.mark, [...(by.get(j.mark) ?? []), j]);
+  const max = (v: (number | undefined)[]) => {
+    const n = v.filter((x): x is number => x !== undefined);
+    return n.length ? Math.max(...n) : undefined;
+  };
+  return [...by]
+    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
+    .map(([mark, js]) => {
+      const [j] = js;
+      const made = /^([A-Z]+-\d+) — (.*)$/.exec(j.hardware);
+      const hardware = (made && j.status === "designed" ? made[2] : j.hardware)
+        .replace(` at ${j.sourceMark} ${j.supportName}`, "")
+        .replace(" (h_ef)", "");
+      const worst = js.filter((x) => x.dc !== undefined).sort((a, b) => b.dc! - a.dc!)[0];
+      return {
+        mark,
+        name: JOINT_NAME[j.code],
+        supported: [...new Set(js.map((x) => x.sourceMark))],
+        receivers: [...new Set(js.map((x) => x.receiverMark))],
+        designs: [
+          ...new Set(
+            js.flatMap((x) => (x.status === "designed" ? (/^([A-Z]+-\d+) — /.exec(x.hardware)?.[1] ?? []) : [])),
+          ),
+        ],
+        hardware,
+        fasteners: j.fasteners === j.hardware ? undefined : j.fasteners,
+        unit: j.unit,
+        down: max(js.map((x) => x.down.R)) ?? 0,
+        uplift: max(js.map((x) => x.uplift?.R)) ?? 0,
+        capacity: worst?.capacity,
+        dc: worst?.dc,
+        status: j.status,
+      };
+    });
 }
 
 type SpecOf<K extends MemberSpec["kind"]> = Extract<MemberSpec, { kind: K }>;

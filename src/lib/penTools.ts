@@ -12,9 +12,9 @@ const ARIAL = [
   556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334,
   260, 334, 584,
 ];
-/** plotted width of a text in style HC-TITLE: Arial, capitals h high (0.716 em), width factor 0.85 */
+/** plotted width of a text: Arial, width factor 0.85, capitals h high: 0.716 em, 0.69 in the fonts some viewers use */
 export const arialWidth = (s: string, h: number) =>
-  ([...s.replace(/′/g, "'").replace(/″/g, '"')].reduce((n, c) => n + (ARIAL[c.charCodeAt(0) - 32] ?? 600), 0) / 716) *
+  ([...s.replace(/′/g, "'").replace(/″/g, '"')].reduce((n, c) => n + (ARIAL[c.charCodeAt(0) - 32] ?? 600), 0) / 690) *
   h *
   0.85;
 
@@ -29,6 +29,17 @@ export function wrap(s: string, n: number): string[] {
   }
   if (line) out.push(line);
   return out.length ? out : [""];
+}
+
+/** lines of a text h high that plot no wider than width */
+export function wrapTo(s: string, width: number, h: number): string[] {
+  const out: string[] = [];
+  for (const w of s.replace(/\s+/g, " ").trim().split(" ")) {
+    const line = out.length ? `${out[out.length - 1]} ${w}` : w;
+    if (out.length && arialWidth(line, h) <= width) out[out.length - 1] = line;
+    else out.push(w);
+  }
+  return out;
 }
 
 /** the same scatter on every export */
@@ -69,11 +80,9 @@ export function earthBand(w: Pen, layer: string, x0: number, x1: number, y: numb
   }
 }
 
-/** feet and inches as lettered on a sheet: 9'-0 3/4", 0'-11 1/4" */
-export const ftIn = (ft: number) =>
-  fmtFtIn(ft)
-    .replace(/-(\d+)-(\d+\/\d+)/, "-$1 $2")
-    .replace(/′-(\d+\/\d+)/, "′-0 $1");
+/** feet and inches in a text as lettered on a sheet: 9'-0 3/4", 0'-11 1/4" */
+export const lettered = (s: string) => s.replace(/′-(\d+)-(\d+\/\d+)/g, "′-$1 $2").replace(/′-(\d+\/\d+)/g, "′-0 $1");
+export const ftIn = (ft: number) => lettered(fmtFtIn(ft));
 
 /** where a text of half width `half` goes on a dimension line from a to b: the middle, else beside the lines across it */
 export function clearMid(a: number, b: number, across: number[], half: number): number {
@@ -100,5 +109,5 @@ export function sectionMarker(w: Pen, at: P2, look: P2, name: string, sheet: str
   w.circle(layer, at[0], at[1], r);
   w.line(layer, at[0] - r, at[1], at[0] + r, at[1]);
   w.text(layer, at[0], at[1] + 0.09, 0.1, name, { center: true, style: "HC-TITLE" });
-  w.text(layer, at[0], at[1] - 0.08, 0.07, sheet, { center: true, style: "HC-TITLE" });
+  w.text(layer, at[0], at[1] - 0.075, 3 / 32, sheet, { center: true, style: "HC-TITLE" });
 }

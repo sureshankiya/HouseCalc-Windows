@@ -3246,7 +3246,50 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
                 onChange={(v) => upd({ holdownAnchor: { ...m.holdownAnchor!, omega: v } })}
                 label="Ω0 amplification (17.10.5.3d)"
               />
+              <Check
+                checked={!!m.holdownAnchor.reinf}
+                onChange={(v) =>
+                  upd({
+                    holdownAnchor: {
+                      ...m.holdownAnchor!,
+                      reinf: v ? { bar: "#5", n: 2, s: 3, clrTop: 2 } : undefined,
+                    },
+                  })
+                }
+                label="Hooked vertical bars beside the anchor (17.5.2.1)"
+              />
             </Grid>
+            {m.holdownAnchor.reinf ? (
+              <Grid cols={4}>
+                <Field label="Bars">
+                  <Select
+                    value={m.holdownAnchor.reinf.bar}
+                    options={["#4", "#5", "#6"]}
+                    onChange={(bar) =>
+                      upd({ holdownAnchor: { ...m.holdownAnchor!, reinf: { ...m.holdownAnchor!.reinf!, bar } } })
+                    }
+                  />
+                </Field>
+                {(
+                  [
+                    ["n", "Number (both sides)"],
+                    ["s", "From the anchor (in)"],
+                    ["clrTop", "Cover over hooks (in)"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <Field key={k} label={label}>
+                    <NumberInput
+                      value={m.holdownAnchor!.reinf![k]}
+                      min={0}
+                      onChange={(v) => {
+                        const reinf = m.holdownAnchor!.reinf!;
+                        upd({ holdownAnchor: { ...m.holdownAnchor!, reinf: { ...reinf, [k]: v ?? reinf[k] } } });
+                      }}
+                    />
+                  </Field>
+                ))}
+              </Grid>
+            ) : null}
           </>
         ) : null}
         <Grid>

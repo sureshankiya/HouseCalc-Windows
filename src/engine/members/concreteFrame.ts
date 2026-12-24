@@ -591,7 +591,7 @@ export function designConcreteBeam(ctx: DesignContext, i: ConcreteBeamInput): Co
     },
   );
   const governing = governingCheck(f.checks);
-  const callout = `${fmt(i.b, 0)}x${fmt(i.h, 0)} RC beam, (${i.bottom.count}) ${i.bottom.size} bottom, (${i.top.count}) ${i.top.size} top, ${i.stirrup.size} @ ${fmt(i.stirrup.end, 0)}/${fmt(i.stirrup.rest, 0)} in`;
+  const callout = `${fmt(i.b, 0)}x${fmt(i.h, 0)} RC beam, (${i.bottom.count}) ${i.bottom.size} bottom, (${i.top.count}) ${i.top.size} top, ${i.stirrup.size} stirrups @ ${fmt(i.stirrup.end, 0)} in${i.stirrup.rest === i.stirrup.end ? "" : ` ends, ${fmt(i.stirrup.rest, 0)} in middle`}`;
   return {
     id: i.id,
     mark: i.mark,

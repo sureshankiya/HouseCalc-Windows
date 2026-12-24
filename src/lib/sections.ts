@@ -9,7 +9,8 @@
 import type { ProjectDesign } from "@/engine/project";
 import type { MemberSpec, Project, SectionLine } from "@/engine/project/schema";
 import type { Pen } from "./dxf";
-import { describe, levelName, sizeText, tag, tagSize, upper } from "./framingPlans";
+import { up } from "./detailKit";
+import { describe, levelName, sizeText, tag, tagSize } from "./framingPlans";
 import { AREAS, FLOORS, ROOF, WALLS } from "./kinds";
 import { buildModel3D, type Model3D } from "./model3d";
 import type { P2 } from "./modelEdit";
@@ -130,7 +131,10 @@ function viewOf(p: Project, model: Model3D, line: SectionLine, fails: (id: strin
   ].filter((c) => ROOF.has(c.m.kind));
   const deck = tops.filter((c) => c.mat === "sheathing");
   const top = Math.max(...(deck.length ? deck : tops).map((c) => c.z));
-  level(deck.length ? "T.O. ROOF SHEATHING" : "T.O. ROOF FRAMING", top);
+  // cut below the ridge or the hip of its roof: the height is that of the section
+  const roofs = new Set(tops.map((c) => c.m));
+  const ridge = Math.max(...[...roofs].flatMap((m) => m.panels.flatMap((q) => q.pts.map((v) => v[2]))));
+  level(`${deck.length ? "T.O. ROOF SHEATHING" : "T.O. ROOF FRAMING"}${ridge > top + 0.3 ? " AT SECTION" : ""}`, top);
   levels.sort((a, b) => a.z - b.z);
 
   // a section line that ends inside the building
@@ -167,7 +171,7 @@ function viewOf(p: Project, model: Model3D, line: SectionLine, fails: (id: strin
         z: floor,
         t,
         spans,
-        text: upper(`${p.slab.thickness}" slab on grade, ${p.slab.reinforcement}, over ${p.slab.base}`),
+        text: up(`${p.slab.thickness}" slab on grade, ${p.slab.reinforcement}, over ${p.slab.base}`),
       };
   }
   return {
@@ -191,7 +195,7 @@ function viewOf(p: Project, model: Model3D, line: SectionLine, fails: (id: strin
   };
 }
 
-/** the sheets of building sections, two sections to a sheet; none until a section line is drawn */
+/** the sheets of building sections; none until a section line is drawn */
 export function sectionSheets(p: Project, d?: ProjectDesign): SectionSheet[] {
   const model = p.sections?.length ? buildModel3D(p, d) : undefined;
   if (!model) return [];
@@ -202,12 +206,24 @@ export function sectionSheets(p: Project, d?: ProjectDesign): SectionSheet[] {
   const views = p.sections!.map((l) => viewOf(p, model, l, fails)).filter((v) => v.shown.length);
   // an index row the engineer has for the sections ("TYPICAL SECTIONS") becomes this sheet
   const titles = (p.drawingIndex ?? []).map((r) => r.title).filter((t) => /\bsections?\b/i.test(t) && !/plan/i.test(t));
-  return Array.from({ length: Math.ceil(views.length / 2) }, (_, i) => {
-    const on = views.slice(2 * i, 2 * i + 2);
+  // two to a sheet where both are 1/4" or more
+  const half = (v: SectionView) => fitted(v, SHEET[0], SHEET[1] / 2)[0] >= 0.25;
+  const sheets: SectionView[][] = [];
+  for (const v of views) {
+    const last = sheets[sheets.length - 1];
+    if (last?.length === 1 && half(last[0]) && half(v)) last.push(v);
+    else sheets.push([v]);
+  }
+  return sheets.map((on, i) => {
     return {
       key: `sections:${i}`,
       kind: "sections" as const,
-      title: levelName(titles[i] ?? "BUILDING SECTIONS"),
+      title: levelName(
+        titles[i] ??
+          (sheets.length > 1
+            ? `BUILDING SECTION${on.length > 1 ? "S" : ""} ${on.map((v) => v.name).join(", ")}`
+            : "BUILDING SECTIONS"),
+      ),
       views: on,
       failing: [...new Set(on.flatMap((v) => v.failing))],
     };
@@ -236,6 +252,24 @@ const DIM_H = 1 / 8;
 const TITLE = { style: "HC-TITLE" };
 const elevation = (z: number) => `EL. ${z > 1e-3 ? "+" : ""}${ftIn(Math.abs(z) < 1e-3 ? 0 : z)}`;
 
+/** the drawing area of a sheet, in */
+const SHEET = [32.5, 22.5] as const;
+// left: heights and level elevations; right: room for notes; under it: dimensions, grid bubbles, title
+const LEVELS = 4.1;
+const NOTES = 3.3;
+const UNDER = 2.75;
+const OVER = 0.6;
+const boundsIn = (v: SectionView) =>
+  boundsOf([...v.cut.cuts.flatMap((c) => c.poly), ...v.cut.seen.flatMap((l) => [l.a, l.b])]);
+/** the largest scale at which a section fits an area w × h */
+function fitted(v: SectionView, w: number, h: number) {
+  const [s0, z0, s1, z1] = boundsIn(v);
+  return (
+    SCALES.find(([f]) => (s1 - s0) * f <= w - LEVELS - NOTES && (z1 - z0) * f <= h - UNDER - OVER) ??
+    SCALES[SCALES.length - 1]
+  );
+}
+
 /** draws the sections of a sheet in the area, one above the other; refs: mark → the details it is drawn in */
 export function drawSections(w: Pen, sheet: SectionSheet, area: Rect, number: string, refs?: Map<string, string>) {
   const n = sheet.views.length;
@@ -256,14 +290,9 @@ export function drawSection(
   const w = new Recorder(pen);
   const solid = [...v.cut.cuts.flatMap((c) => c.poly), ...v.cut.seen.flatMap((l) => [l.a, l.b])];
   const [s0, z0, s1, z1] = boundsOf(solid);
-  // left: heights and level elevations; right: room for notes; under it: dimensions, grid bubbles, title
-  const LEVELS = 4.1;
-  const NOTES = 3.3;
-  const UNDER = 2.75;
-  const OVER = 0.6;
   const aw = area[2] - area[0] - LEVELS - NOTES;
   const ah = area[3] - area[1] - UNDER - OVER;
-  const [k, scale] = SCALES.find(([f]) => (s1 - s0) * f <= aw && (z1 - z0) * f <= ah) ?? SCALES[SCALES.length - 1];
+  const [k, scale] = fitted(v, area[2] - area[0], area[3] - area[1]);
   const ox = area[0] + LEVELS + (aw - (s1 - s0) * k) / 2;
   const oy = area[1] + UNDER + (ah - (z1 - z0) * k) / 2;
   const P = ([s, z]: P2): P2 => [ox + (s - s0) * k, oy + (z - z0) * k];
@@ -317,6 +346,7 @@ export function drawSection(
       w.line(HATCH, ...q[0], ...q[2]);
       w.line(HATCH, ...q[1], ...q[3]);
     }
+    if (c.mat === "steel" && q.length === 4) w.solid(CUT, q);
     w.pline(CUT, [...q, q[0]], Math.min(0.02, 0.3 * thin));
   }
   for (const b of v.cut.bars) w.pline(CUT, [P(b.a), P(b.b)], 0.012);
@@ -533,8 +563,8 @@ function tagsOf(v: SectionView, P: (p: P2) => P2, k: number, w: Pen): TagAsk[] {
         spots.push({ at: [(x0 + x1) / 2 + half[0] + 0.08, y0 - half[1] - G] });
         spots.push({ at: [(x0 + x1) / 2 - half[0] - 0.08, y0 - half[1] - G] });
         // under it, with a leader to its bottom
-        for (const dx of [0.3, 0.8, 1.4, 2, 2.6])
-          for (const dy of [0.2, 0.4])
+        for (const dx of [0.3, 0.5, 0.8, 1.1])
+          for (const dy of [0.6 * dx, dx])
             for (const side of [1, -1]) {
               const to: P2 = [(x0 + x1) / 2, y0];
               spots.push({ at: [to[0] + side * (dx + half[0]), y0 - dy - half[1]], to });
@@ -550,7 +580,8 @@ function tagsOf(v: SectionView, P: (p: P2) => P2, k: number, w: Pen): TagAsk[] {
         ])
           // prettier-ignore
           for (const f of footing ? [0.5] : [0.5, 0.35, 0.65, 0.2, 0.8])
-            for (const dy of [0, -0.25, 0.25, -0.5]) {
+            // level, else a leg of 30 degrees or more
+            for (const dy of [0, -0.6 * far, 0.6 * far, -far]) {
               const to: P2 = [x, y0 + (y1 - y0) * f];
               spots.push({ at: [x + side * (far + half[0]), to[1] + dy], to });
             }

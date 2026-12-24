@@ -179,6 +179,8 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
   };
   const roofDead = p.assemblies.find((a) => a.kind === "roof")?.id;
   const wallDead = p.assemblies.find((a) => a.kind === "wall")?.id;
+  const partitionDead =
+    p.assemblies.find((a) => a.kind === "wall" && /interior|partition/i.test(a.name))?.id ?? wallDead;
   const floorDead = p.assemblies.find((a) => a.kind === "floor")?.id;
   const ceilDead = p.assemblies.find((a) => a.kind === "ceiling")?.id;
   switch (kind) {
@@ -300,7 +302,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         bottomPlates: 1,
         length: 12,
         sheathing: "both",
-        self: { assemblyId: wallDead },
+        self: { assemblyId: kind === "wall" ? wallDead : partitionDead },
         area: [],
         walls: [],
         extra: [],

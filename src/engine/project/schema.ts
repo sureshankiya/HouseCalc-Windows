@@ -548,6 +548,8 @@ export const shearWallSpecSchema = z.object({
       plate: pos,
       cracked: z.boolean(),
       omega: z.boolean(),
+      /** hooked vertical bars beside the anchor (ACI 318-19 17.5.2.1) */
+      reinf: z.object({ bar: z.string(), n: pos, s: pos, clrTop: nonneg }).optional(),
     })
     .optional(),
   ka: pos.optional(),
@@ -1890,7 +1892,7 @@ export const projectSchema = z.object({
     .record(
       z.object({
         on: z.boolean().optional(),
-        cat: z.enum(["foundation", "lateral", "wall", "floor", "roof", "steel"]).optional(),
+        cat: z.enum(["foundation", "lateral", "wall", "floor", "roof", "concrete", "steel"]).optional(),
       }),
     )
     .optional(),

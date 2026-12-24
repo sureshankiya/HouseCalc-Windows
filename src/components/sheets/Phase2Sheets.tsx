@@ -1680,6 +1680,21 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
           />
+          {r.hdAnchor.t.reinf ? (
+            <TR
+              desc="Anchor reinforcement — 17.5.2.1"
+              expr={
+                <>
+                  ({r.hdAnchor.t.reinf.bars.n}) {r.hdAnchor.t.reinf.bars.bar} hooked verticals at{" "}
+                  {f1(r.hdAnchor.t.reinf.bars.s)} in from the anchor; over the breakout surface{" "}
+                  {f1(r.hdAnchor.t.reinf.avail)} in {r.hdAnchor.t.reinf.avail >= r.hdAnchor.t.reinf.ldh ? "≥" : "<"} ℓ
+                  <sub>dh</sub> = {f1(r.hdAnchor.t.reinf.ldh)} in; 0.75 A<sub>s</sub> f<sub>y</sub> = 0.75 ×{" "}
+                  {f2(r.hdAnchor.t.reinf.As)} × {f0(r.hdAnchor.t.reinf.bars.fy)}
+                  {eq(`${f0(r.hdAnchor.t.reinf.phiN)} lb`)}
+                </>
+              }
+            />
+          ) : null}
           <TR
             desc="Pullout — 17.6.3"
             expr={
