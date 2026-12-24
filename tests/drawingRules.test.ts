@@ -8,14 +8,16 @@ import type { Project } from "@/engine/project/schema";
 import { connectionSchedule, typicalJoints } from "@/lib/connections";
 import { up } from "@/lib/detailKit";
 import { mergeValues } from "@/lib/details";
-import { permitSetDxf, planPermitSet, type DxfTable } from "@/lib/dxf";
+import { drawSetSheet, permitSetDxf, planPermitSet, setSheets, type DxfTable, type Pen } from "@/lib/dxf";
 import { headerStuds, WALL_HEAD, wallRow, wallsByLevel } from "@/lib/framingSchedules";
 import { planSheets } from "@/lib/framingPlans";
 import { hillsideHouseProject } from "@/lib/hillsideHouse";
 import { lapOf, masonryLap } from "@/lib/memberDetails";
+import { segBox, type Rect } from "@/lib/noteLayout";
 import { arialWidth, wrapTo } from "@/lib/penTools";
 import { sectionSheets } from "@/lib/sections";
 
+type P2 = [number, number];
 const INFO = { project: "P", address: "", client: "", jobRef: "", date: "2026-01-31", revision: "0", preparedBy: "" };
 
 describe("lettering of the drawings", () => {
@@ -196,6 +198,39 @@ describe("drawings of the hillside house", () => {
     expect(r.interior).toBe(5);
     // 5 psf at 16 in. on the typical stud
     expect(r.typical.windPlf).toBeCloseTo((5 * 16) / 12, 6);
+  });
+
+  it("no line runs through a note of a detail", () => {
+    const set = planPermitSet(p, d);
+    const bad: string[] = [];
+    setSheets(set).forEach((sheet, k) => {
+      const lines: [P2, P2][] = [];
+      const notes: { s: string; box: Rect }[] = [];
+      const pen: Pen = {
+        text: (layer, x, y, h, s, o = {}) => {
+          if (layer !== "S-ANNO-TEXT" || o.rot || o.center || o.ha === 4) return;
+          const wide = arialWidth(s, h);
+          const from = x - (o.ha === 1 ? wide / 2 : o.right || o.ha === 2 ? wide : 0);
+          const m = 0.15 * h;
+          notes.push({ s, box: [from + m, y + m, from + wide - m, y + h - m] });
+        },
+        line: (layer, x1, y1, x2, y2) =>
+          void (
+            layer === "S-DETL" &&
+            lines.push([
+              [x1, y1],
+              [x2, y2],
+            ])
+          ),
+        solid: () => {},
+        pline: () => {},
+        circle: () => {},
+        rect: () => {},
+      };
+      drawSetSheet(pen, set, INFO, k);
+      for (const n of notes) if (lines.some(([a, b]) => segBox(a, b, n.box))) bad.push(`${sheet.number} ${n.s}`);
+    });
+    expect(bad).toEqual([]);
   });
 
   it("connection schedule: one row to a mark, with what makes it and its calculation", () => {

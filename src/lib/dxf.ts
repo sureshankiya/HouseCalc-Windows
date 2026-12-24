@@ -12,7 +12,7 @@ import { up } from "./detailKit";
 import TEMPLATES from "./detailTemplates.json";
 import { layoutPackage } from "./exportLayout";
 import { drawLegend, drawPlan, planSheets, type PlanCut, type PlanSheet } from "./framingPlans";
-import { PITCH, placeNotes, Recorder } from "./noteLayout";
+import { PITCH, placeNotes, Recorder, segBox } from "./noteLayout";
 import { arialWidth, earthBand, random, stipple, wrapTo } from "./penTools";
 import { drawSections, sectionSheets, type SectionSheet } from "./sections";
 
@@ -923,6 +923,11 @@ interface Template {
   blocks: Array<{ x: number; y: number; h: number; rot: number; ha: number; ls: number; lines: string[] }>;
 }
 
+/** moves of a note off a line, in text heights, the shortest first */
+const STEPS = Array.from({ length: 17 * 17 }, (_, i) => [(i % 17) / 2 - 4, Math.floor(i / 17) / 2 - 4]).sort(
+  (a, b) => Math.hypot(...a) - Math.hypot(...b),
+);
+
 /** one of the engineer's library details, fitted to the area, with the calculated notes swapped in */
 function drawTemplate(w: Pen, tpl: NonNullable<Detail["tpl"]>, x: number, y: number, aw: number, ah: number) {
   const t = (TEMPLATES as unknown as Record<string, Template>)[tpl.id];
@@ -1006,8 +1011,16 @@ function drawTemplate(w: Pen, tpl: NonNullable<Detail["tpl"]>, x: number, y: num
         pitch: Math.max(1.6 * h, b.lines.length > 1 ? b.ls * k : 0),
       });
   }
+  /** a note where the library has it */
+  const drawn = (q: Para) => [
+    Math.min(...q.rows.map((r) => r.x)) - (q.ha === 1 ? q.width / 2 : q.ha === 2 ? q.width : 0),
+    q.rows[q.rows.length - 1].y,
+    q.right,
+    q.rows[0].y + q.base,
+  ];
   // from the top down; a note that grew pushes the ones under it
   const set: [number, number, number, number][] = [];
+  const ink = t.lines.map(([a, b, c, d]) => [P(a, b), P(c, d)] as const);
   for (const q of paras.sort((a, b) => b.rows[0].y - a.rows[0].y)) {
     const h = lettering(q.base);
     const x0 = Math.min(...q.rows.map((r) => r.x));
@@ -1025,13 +1038,28 @@ function drawTemplate(w: Pen, tpl: NonNullable<Detail["tpl"]>, x: number, y: num
     let top = q.rows[0].y + h;
     for (const [a, lo, b, hi] of [...set].sort((m, n) => n[3] - m[3]))
       if (left < b && right > a && top > lo - 0.05 && top - tall < hi) top = lo - 0.05;
-    set.push([left, top - tall, right, top]);
-    rows.forEach((r, i) => put(r.t, r.x, top - h - i * q.pitch, h, q.ha));
+    // a row on a line of the drawing: the note goes to the nearest clear place, if there is one close by
+    const [dx, dy] = STEPS.map((s) => [s[0] * h, s[1] * h]).find(([dx, dy]) => {
+      const free = (o: number[]) =>
+        left + dx >= o[2] || right + dx <= o[0] || top + dy <= o[1] || top - tall + dy >= o[3];
+      return (
+        ((!dx && !dy) || [...set, ...paras.filter((o) => o !== q).map(drawn)].every(free)) &&
+        ends.every(([x0, x1], i) => {
+          const y = top - h - i * q.pitch + dy;
+          // clear by a third of the text height where it moves to
+          const m = (dx || dy ? -0.33 : 0.12) * h;
+          return !ink.some(([a, b]) => segBox(a, b, [x0 + dx + m, y + m, x1 + dx - m, y + h - m]));
+        })
+      );
+    }) ?? [0, 0];
+    top += dy;
+    set.push([left + dx, top - tall, right + dx, top]);
+    rows.forEach((r, i) => put(r.t, r.x + dx, top - h - i * q.pitch, h, q.ha));
     q.rows.forEach((r, i) => {
       const at = numbers.findIndex((m) => Math.abs(m.y - r.y) < 0.6 * q.base && m.x < r.x && r.x - m.x < 9 * q.base);
       if (at < 0) return;
       const [m] = numbers.splice(at, 1);
-      put(m.t, m.x, top - h - Math.min(i, rows.length - 1) * q.pitch, h, 0);
+      put(m.t, m.x + dx, top - h - Math.min(i, rows.length - 1) * q.pitch, h, 0);
     });
   }
   for (const m of numbers) put(m.t, m.x, m.y, H, 0);
