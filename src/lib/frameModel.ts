@@ -41,7 +41,7 @@ import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads"
 import { steelShape } from "@/engine/data/steel";
 import type { FootingResult } from "@/engine/members/footing";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
-import type { MemberSpec, Project } from "@/engine/project/schema";
+import type { HoldownFootingSpec, MemberSpec, Project } from "@/engine/project/schema";
 import {
   CASE_IDS,
   combineCases,
@@ -423,6 +423,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   const meet: { a: Obj; s: number; b: Obj; t: number }[] = [];
   /** a pad cast with a strip: the strip is as wide and as thick as the pad from `from` to `to` */
   const padOn: { pad: Inst; o: Obj; s: number; wide: WidePart }[] = [];
+  /** the footing designed under a shear wall, drawn on the strip of its line: the strip has its section there */
+  const wallOn: { f: HoldownFootingSpec; o: Obj; wide: WidePart }[] = [];
+  const wideOf = (o: Obj) => [...padOn, ...wallOn].filter((q) => q.o === o).map((q) => q.wide);
   const sizeOf = (i: Inst) => {
     const f = spec(i);
     const size = f.types?.find((t) => t.mark === f.locations?.[i.k]?.type) ?? f;
@@ -464,6 +467,15 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       );
       a.stations.push(s, from, to);
       padOn.push({ pad, o: a, s, wide: { from, to, B: Math.abs(a.u[0]) > Math.abs(a.u[1]) ? L : B, ...cast } });
+    }
+    for (const i of springs ? insts : []) {
+      const f = i.m;
+      if (f.kind !== "holdownFooting" || !level(a.inst, i)) continue;
+      const off = Math.max(...[i.a, i.b].map((q) => Math.abs((q[0] - a.a[0]) * a.u[1] - (q[1] - a.a[1]) * a.u[0])));
+      const [from, to] = [recvX(a, i.a), recvX(a, i.b)].sort((x, y) => x - y);
+      if (off > Math.max(PLAN_TOL, spec(a.inst).B / 2) || to - from < 0.5) continue;
+      a.stations.push(from, to);
+      wallOn.push({ f, o: a, wide: { from, to, mark: f.mark, B: f.B, h: f.h, long: f.longitudinal } });
     }
   });
   const headerAt = (w: Obj, x: number) => headers.get(w.key)?.find((h) => x > h.lo + SNAP && x < h.hi - SNAP);
@@ -683,11 +695,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       const f = spec(o.inst);
       for (let k = 0; k + 1 < o.stations.length; k++) {
         const [s, t] = [o.stations[k], o.stations[k + 1]];
-        const at = widest(
-          f,
-          padOn.filter((q) => q.o === o).map((q) => q.wide),
-          (s + t) / 2,
-        );
+        const at = widest(f, wideOf(o), (s + t) / 2);
         const [b, d] = [at.B * 12, at.h];
         const gross = rect(concreteE(p.criteria.concrete.fc), b, d);
         // no torsional stiffness (1 % left, so that a strip on its own does not spin)
@@ -794,7 +802,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       at.set(node, { node, A: q.A + A, W: q.W + W });
     };
     const { density } = p.criteria.soil;
-    const weight = (f: ReturnType<typeof spec>) =>
+    const weight = (f: { h: number; depth: number; soilOver?: number }) =>
       (150 * f.h) / 12 + (density * (f.soilOver ?? Math.max(0, f.depth - f.h))) / 12;
     const weightOf = (f: ReturnType<typeof spec>, A: number) =>
       (design.outcomes.get(f.id)?.result as FootingResult | undefined)?.weights.total ?? weight(f) * A;
@@ -814,8 +822,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       soil.strips.push({
         ...{ key: o.key, mark: f.mark, k: o.inst.k, memberId: f.id, L: o.L, x: o.stations },
         nodes: o.stations.map((s) => idx(node(o, s))),
-        wide: padOn.filter((q) => q.o === o).map((q) => q.wide),
+        wide: wideOf(o),
       });
+    }
+    for (const { f, o, wide } of wallOn) {
+      const [s, len] = [spec(o.inst), wide.to - wide.from];
+      const more = Math.max(0, weight(f) * f.B - weight(s) * s.B);
+      spread(o, wide.from, wide.to, Math.max(0, f.B - s.B) * len, more * len);
     }
     for (const i of pads) {
       const f = spec(i);

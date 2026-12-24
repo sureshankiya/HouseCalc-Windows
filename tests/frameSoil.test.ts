@@ -154,8 +154,12 @@ describe("strip footings on soil springs in the 3D frame", () => {
     const at = (q: Project) => checkModel(q, designProject(q)).filter((f) => f.kind === "Footing");
     expect(at(house)).toEqual([]);
     const weak = structuredClone(house);
-    const f = weak.members.find((m) => m.mark === "F-6")!;
-    if (f.kind === "footing") f.longitudinal = { size: "#5", top: 2, bottom: 2 };
+    // the strip, and the footing of the same line under its shear walls
+    const both = ["F-6", ...r.model.soil!.strips.find((s) => s.mark === "F-6")!.wide.flatMap((q) => q.mark ?? [])];
+    expect(both.length).toBe(2);
+    for (const m of weak.members)
+      if ((m.kind === "footing" || m.kind === "holdownFooting") && both.includes(m.mark))
+        m.longitudinal = { size: "#5", top: 2, bottom: 2 };
     const [found, ...more] = at(weak);
     expect(more).toEqual([]);
     expect(found.text).toMatch(/^F-6 on soil springs fails: bending, bottom, D\/C 1\.\d\d/);
@@ -186,7 +190,7 @@ describe("strip footings on soil springs in the 3D frame", () => {
     const { springs, ks } = w.model.soil!;
     const lifted = w.combos.filter((c) => Object.keys(c.factors).some((t) => t.startsWith("~")));
     expect(lifted.length).toBeGreaterThan(0);
-    expect(Math.min(...w.soil!.strips.map((s) => s.contact.share))).toBeLessThan(0.9);
+    expect(Math.min(...w.soil!.strips.map((s) => s.contact.share))).toBeLessThan(1);
     const sum = (i: number) => w.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
     for (const c of lifted) {
       // the correction takes nothing from the total
@@ -207,6 +211,24 @@ describe("strip footings on soil springs in the 3D frame", () => {
         expect(Math.abs(R - Math.max(-hang, -k * u))).toBeLessThan(1 + 1e-3 * k * Math.abs(u));
       }
     }
+  });
+
+  it("the footing designed under a shear wall gives the strip of its line its size and bars", () => {
+    const p = houseWizard(newProject(), { ...DEFAULT_HOUSE });
+    const w = analyseFrame({ ...p, footingSprings: true }, designProject(p));
+    const strip = w.soil!.strips.find((s) => s.mark === "F-4")!;
+    const f = p.members.find((m) => m.mark === "F-4")!;
+    const under = p.members.find((m) => strip.under[0].startsWith(`${m.mark} `))!;
+    if (f.kind !== "footing" || under.kind !== "holdownFooting") throw new Error("not the footings");
+    expect(under.B).toBeGreaterThan(f.B);
+    expect(under.h).toBeGreaterThan(f.h);
+    const els = w.model.objs.find((o) => o.key === strip.key)!.els;
+    for (const e of els) expect(w.model.els[e].A).toBeCloseTo(under.B * 12 * under.h, 6);
+    // its bars: 2 #4 at the bottom, less than the minimum steel, cover 4/3 of the moment
+    const d = under.h - p.criteria.concrete.cover - 0.25;
+    const a = (0.4 * 60000) / (0.85 * p.criteria.concrete.fc * under.B * 12);
+    expect(under.longitudinal).toMatchObject({ size: "#4", bottom: 2 });
+    expect(strip.bottom.capacity).toBeCloseTo((0.75 * 0.9 * 0.4 * 60000 * (d - a / 2)) / 12, -1);
   });
 
   it("a short strip under one post presses evenly, and a wall with uplift on a light footing lifts off", () => {

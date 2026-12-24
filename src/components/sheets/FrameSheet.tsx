@@ -110,7 +110,7 @@ function StripDiagrams({ s }: { s: StripResult }) {
   const g = { total: s.L, supports: [], names: [] };
   return (
     <>
-      <SectionHead title={`${loc(s)} — strip footing nearest its limit, along its length`} />
+      <SectionHead title={`${loc(s)} — strip footing with the highest D/C, along its length`} />
       <Plot
         {...{ g, xs: s.x, hi: s.q, lo: s.qMin, color: DC.pressure, up: -1, digits: 0, unit: "psf", dashLo: true }}
         title={`Soil pressure (psf), ASD — allowable ${f0(s.pressure.capacity)} psf; dashed: least`}

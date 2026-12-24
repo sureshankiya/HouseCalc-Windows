@@ -3,7 +3,7 @@
  *
  * A strip footing is a beam on the soil (Winkler): elements ≤ 1 ft of B × h, E_c = 57,000 √f'c (ACI 318 19.2.2.1), gross
  * section, on springs k_s B s at their ends; a pad on its own is one spring k_s B L, and a pad cast with a strip makes the
- * strip as wide and as thick as the pad over its length. Strips that meet are joined; their torsional stiffness is left out,
+ * strip as wide and as thick as the pad over its length, and so does the footing under a shear wall. Strips that meet are joined; their torsional stiffness is left out,
  * so a corner passes shear and not moment.
  *
  *  - k_s: entered (geotechnical report), else 12 (SF) q_a (kcf, q_a in ksf) with SF = 3: q_ult at 1 in. of settlement
@@ -44,16 +44,24 @@ export interface SoilSpring {
   W: number;
 }
 
-/** a stretch of a strip cast with a pad: width across the strip, ft, thickness, in, and the bars of the pad */
+/** a stretch of a strip cast with a pad, or designed as the footing under a shear wall: width, ft, thickness, in, bars */
 export interface WidePart extends Pick<FootingSpec, "h" | "rebar" | "rebarTop"> {
+  /** the footing under a shear wall: its mark, and its bars along the strip in place of the strip's own */
+  mark?: string;
+  long?: FootingSpec["longitudinal"];
   from: number;
   to: number;
   B: number;
 }
-/** the section of a strip at x: its own, or with the pad cast there */
-export const widest = (m: { B: number; h: number }, wide: WidePart[], x: number) => {
-  const pad = wide.find((q) => x > q.from && x < q.to);
-  return { B: Math.max(m.B, pad?.B ?? 0), h: Math.max(m.h, pad?.h ?? 0), pad };
+/** the section of a strip at x: its own, or with the pad or the shear-wall footing there */
+export const widest = (m: Pick<FootingSpec, "B" | "h" | "longitudinal">, wide: WidePart[], x: number) => {
+  const at = wide.filter((q) => x > q.from && x < q.to);
+  return {
+    B: Math.max(m.B, ...at.map((q) => q.B)),
+    h: Math.max(m.h, ...at.map((q) => q.h)),
+    pad: at.find((q) => !q.mark),
+    long: at.find((q) => q.long)?.long ?? m.longitudinal,
+  };
 };
 
 export interface FrameSoil {
@@ -159,6 +167,8 @@ export interface StripResult {
   L: number;
   B: number;
   h: number;
+  /** shear-wall footings on its line with another size or other bars, which count over their length */
+  under: string[];
   /** no longitudinal bars: plain concrete */
   plain: boolean;
   /** along the footing: largest and least gross pressure, psf (ASD) */
@@ -194,9 +204,8 @@ export interface SoilResult {
 /** strength of a strip at x: its longitudinal bars and those of a pad cast there, or plain; shear without stirrups */
 function strengthOf(m: FootingSpec, p: Project, wide: WidePart[], x: number) {
   const { fc, fy, cover } = p.criteria.concrete;
-  const { B, h, pad } = widest(m, wide, x);
+  const { B, h, pad, long: l } = widest(m, wide, x);
   const b = B * 12;
-  const l = m.longitudinal;
   const face = (n: number, across: number, bars: WidePart["rebar"]) => {
     const own = l && n ? { d: bar(l.size).d, As: n * bar(l.size).A } : { d: 0, As: 0 };
     const more = bars
@@ -289,7 +298,16 @@ export function soilResult(
         env.Vmin.push(Math.min(...vs));
       });
     }
+    const bars = (l: FootingSpec["longitudinal"]) => (l ? `${l.top} T & ${l.bottom} B ${l.size}` : "no bars");
+    const under = st.wide.flatMap((q) => {
+      if (!q.mark) return [];
+      const at = widest(m, [q], (q.from + q.to) / 2);
+      return at.B > m.B || at.h > m.h || bars(at.long) !== bars(m.longitudinal)
+        ? [`${q.mark} ${fmt(at.B, 2)} ft × ${fmt(at.h, 0)} in, ${bars(at.long)}`]
+        : [];
+    });
     return {
+      under,
       ...{ key: st.key, memberId: st.memberId, mark: st.mark, k: st.k, L: st.L, B: m.B, h: m.h },
       ...{ plain: cap.plain, x: st.x, q, qMin, ...env, pressure, bottom, top, shear, settlement, contact, loose },
       pass: !loose && [pressure, bottom, top, shear].every((v) => v.demand <= v.capacity),
@@ -338,7 +356,7 @@ export function soilTables(r: SoilResult): LateralTable[] {
         id: s.memberId,
         cells: [
           name(s),
-          `${fmt(s.B, 2)} ft × ${n(s.h)} in`,
+          [`${fmt(s.B, 2)} ft × ${n(s.h)} in`, ...s.under].join("; "),
           of(s.pressure),
           s.loose ? `lifts off the soil in ${s.loose}` : where(s.pressure),
           fmt(s.pressure.demand / s.pressure.capacity, 2),
@@ -387,7 +405,7 @@ export function soilTables(r: SoilResult): LateralTable[] {
 /** what the footings on springs mean, for the panel and the sheet */
 export const soilNotes = (soil: FrameSoil, r: SoilResult): string[] => [
   `Footings on soil springs: modulus of subgrade reaction k_s = ${fmt(soil.ks, 1)} lb/in³ (${fmt(soil.ks * 1.728, 0)} kcf), ${soil.source}.`,
-  "Strip footings are beam elements of B × h, 1 ft or less, E_c = 57,000 √f'c (ACI 318 19.2.2.1), gross section, with a spring k_s B s at each node; a pad on its own is one spring k_s B L; a pad cast with a strip widens the strip over its length, with its bars. Footings that meet are joined at that point for settlement and shear, not for torsion. A stem wall counts as weight only.",
+  "Strip footings are beam elements of B × h, 1 ft or less, E_c = 57,000 √f'c (ACI 318 19.2.2.1), gross section, with a spring k_s B s at each node; a pad on its own is one spring k_s B L; a pad cast with a strip widens the strip over its length, with its bars; the footing designed under a shear wall of the line (HF) gives its width, depth and bars over its length. Footings that meet are joined at that point for settlement and shear, not for torsion. A stem wall counts as weight only.",
   "The pressure includes the footing and the soil over it and is compared with the allowable value without a one-third increase. Moments and shears are from the net pressure and are taken at the loads, not at a distance d from them.",
   "Bending along the strip: longitudinal bars (ACI 318 22.2, 13.3.2.1); with less than the minimum steel of 9.6.1.2 the bars cover 4/3 of the moment (9.6.1.3). Without bars: plain concrete (14.5.2, 14.5.5). Bending across the strip is in the footing's own design.",
   r.lifted

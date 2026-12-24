@@ -281,12 +281,13 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
       .filter((s) => !s.pass)
       .map((s) => {
         const [name, q] = stripWorst(s);
+        const mark = [s.mark, ...s.under].join(" with ");
         return {
           kind: "Footing" as const,
           refs: [{ id: s.memberId, k: s.k }],
           text: s.loose
-            ? `${s.mark} on soil springs lifts off the soil in ${s.loose}: not enough weight on it. See Supports under 3D frame analysis`
-            : `${s.mark} on soil springs fails: ${name}, D/C ${fmt(q.demand / q.capacity, 2)}, ${q.combo}, ${fmt(q.x, 1)} ft from its start. See Supports under 3D frame analysis`,
+            ? `${mark} on soil springs lifts off the soil in ${s.loose}: not enough weight on it. See Supports under 3D frame analysis`
+            : `${mark} on soil springs fails: ${name}, D/C ${fmt(q.demand / q.capacity, 2)}, ${q.combo}, ${fmt(q.x, 1)} ft from its start. See Supports under 3D frame analysis`,
         };
       }),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
