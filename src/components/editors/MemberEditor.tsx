@@ -3,7 +3,7 @@
 import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
 import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
-import { fmt, fmtInFraction } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
 import { GLULAM, SCL } from "@/engine/data/engineered";
@@ -2637,21 +2637,32 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
   const setSide = (i: number, patch: Partial<ShearWallSpec["sides"][number]>) =>
     upd({ sides: m.sides.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
   const hds = p.hardware.filter((h) => h.kind === "holdown" || h.kind === "strap");
+  const auto = !!p.lateral?.fromModel && !!m.plan;
+  const host = p.members.find((x) => x.id === m.topFrom?.id);
+  const above = p.members.find((x) => x.id === m.upliftFrom);
   const others = p.members.filter((x) => x.kind === "shearWall" && x.id !== m.id);
   return (
     <>
       <Section title="Shear wall">
         <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
-        <Field label="Wall line">
-          <Select
-            value={m.lineId}
-            options={[
-              { value: "", label: "— select —" },
-              ...lines.map((l) => ({ value: l.id, label: `${l.name} (${l.dir})` })),
-            ]}
-            onChange={(v) => upd({ lineId: v })}
-          />
-        </Field>
+        {auto ? (
+          <Hint>
+            From the 3D model: {lines.find((l) => l.id === m.lineId)?.name ?? "no wall line (at an angle to X and Y)"},{" "}
+            {fmtFtIn(m.x ?? 0)} to {fmtFtIn((m.x ?? 0) + m.b)} from the building corner
+            {above ? `; ${above.mark} stands on it` : ""}.
+          </Hint>
+        ) : (
+          <Field label="Wall line">
+            <Select
+              value={m.lineId}
+              options={[
+                { value: "", label: "— select —" },
+                ...lines.map((l) => ({ value: l.id, label: `${l.name} (${l.dir})` })),
+              ]}
+              onChange={(v) => upd({ lineId: v })}
+            />
+          </Field>
+        )}
         {!p.lateral?.enabled ? (
           <Hint>Enable the lateral analysis (Lateral panel) to give this wall its demand.</Hint>
         ) : null}
@@ -2663,9 +2674,11 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             <NumberInput value={m.h} min={2} onChange={(v) => upd({ h: v ?? m.h })} />
           </Field>
         </Grid>
-        <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
-          <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
-        </Field>
+        {auto ? null : (
+          <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
+            <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
+          </Field>
+        )}
         <Check
           checked={!!m.opening}
           onChange={(v) =>
@@ -2927,7 +2940,11 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             </Field>
           ))}
         </Grid>
-        <Hint>Gravity on the wall: entered values plus loads carried by links (below).</Hint>
+        <Hint>
+          {host
+            ? `Gravity on the wall: the line loads of ${host.mark}, the bearing wall it is a part of. Entered values replace them.`
+            : "Gravity on the wall: entered values plus loads carried by links (below)."}
+        </Hint>
         <DeadField p={p} value={m.self} kinds={["wall"]} onChange={(v) => upd({ self: v })} label="Wall self weight" />
         <Field label="Overturning resistance">
           <Select
@@ -2949,13 +2966,15 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
               onChange={(v) => upd({ holdownId: v || undefined })}
             />
           </Field>
-          <Field label="Shear wall above (stacked)">
-            <Select
-              value={m.upliftFrom ?? ""}
-              options={[{ value: "", label: "None" }, ...others.map((x) => ({ value: x.id, label: x.mark }))]}
-              onChange={(v) => upd({ upliftFrom: v || undefined })}
-            />
-          </Field>
+          {auto ? null : (
+            <Field label="Shear wall above (stacked)">
+              <Select
+                value={m.upliftFrom ?? ""}
+                options={[{ value: "", label: "None" }, ...others.map((x) => ({ value: x.id, label: x.mark }))]}
+                onChange={(v) => upd({ upliftFrom: v || undefined })}
+              />
+            </Field>
+          )}
         </Grid>
         <Check
           checked={!!m.rod}

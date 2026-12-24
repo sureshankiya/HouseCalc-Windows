@@ -1115,17 +1115,17 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     const span = lat.ridge === "X" ? lat.Ly : lat.Lx;
     roof = { ridge: lat.ridge, eave: z, rise: lat.roofRise > 0 ? lat.roofRise : (span / 2) * (lat.pitch / 12) };
 
-    // shortcut: a wall line starts at the plan origin of its axis (the schema stores no start); upgrade when lines get a start coordinate
+    const { x: ox, y: oy } = lat.origin ?? { x: 0, y: 0 };
     for (const l of lat.lines) {
       const st = base.get(l.storyId);
       if (!st) continue;
-      const pos = l.pos ?? 0;
+      const [pos, start] = [l.pos ?? 0, l.start ?? 0];
       lines.push({
         id: l.id,
         label: l.name,
         dir: l.dir,
-        x0: l.dir === "X" ? 0 : pos,
-        y0: l.dir === "X" ? pos : 0,
+        x0: ox + (l.dir === "X" ? start : pos),
+        y0: oy + (l.dir === "X" ? pos : start),
         z0: st.z,
         length: l.length ?? (l.dir === "X" ? lat.Lx : lat.Ly),
         height: st.h,
@@ -1140,7 +1140,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
         unplaced.push(m.mark);
         continue;
       }
-      const start = m.x ?? 0;
+      const start = (m.x ?? 0) - (lat.lines.find((l) => l.id === line.id)!.start ?? 0);
       const c = check(m.id);
       shearWalls.push({
         id: m.id,
@@ -1161,7 +1161,9 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     }
   }
   if (!members.length && !levels.length && !p.grids?.length) return undefined;
-  const framing = lat?.stories.length && roof ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
+  // a lateral model taken from the drawn members adds nothing to them
+  const framing =
+    lat?.stories.length && roof && !lat.fromModel ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
 
   const nodes = mergeNodes(
     members.flatMap((m) => [...m.analytical.lines.flat(), ...m.analytical.supports.map((s) => s.at)]),
@@ -1170,7 +1172,10 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
   const pts: Vec[] = members.flatMap((m) => m.physical.flatMap((s) => [s.a, s.b]));
   // the lateral model's extents only where it is drawn
   if (lat?.stories.length && roof && (framing.length || !members.length))
-    pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
+    pts.push(
+      [lat.origin?.x ?? 0, lat.origin?.y ?? 0, 0],
+      [(lat.origin?.x ?? 0) + lat.Lx, (lat.origin?.y ?? 0) + lat.Ly, roof.eave + roof.rise],
+    );
   // grids only (a model being set up): the grid extents, one story high
   if (!pts.length) for (const g of p.grids ?? []) pts.push([g.x1, g.y1, 0], [g.x2, g.y2, MIN_HEIGHT]);
   const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
@@ -1235,7 +1240,8 @@ function frameLateral(
   ctx: PlanContext,
 ): ModelMember[] {
   const lat = p.lateral!;
-  const center: [number, number] = [lat.Lx / 2, lat.Ly / 2];
+  const { x: ox, y: oy } = lat.origin ?? { x: 0, y: 0 };
+  const center: [number, number] = [ox + lat.Lx / 2, oy + lat.Ly / 2];
   const out: ModelMember[] = [];
   const add = (m: MemberSpec, label: string, opts?: Parameters<typeof buildMember>[4]) => {
     const o = design?.outcomes.get(m.id);
@@ -1350,7 +1356,7 @@ function frameLateral(
 
   // roof framing over the plan from the rafter / truss member, and the ceiling joists, when none is placed
   const top = Math.max(...lines.map((w) => w.z0 + w.height), roof.eave);
-  const area = { x1: 0, y1: 0, x2: lat.Lx, y2: lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
+  const area = { x1: ox, y1: oy, x2: ox + lat.Lx, y2: oy + lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
   const depth = (size: string) => (dressed(size)?.d ?? 7.25) * IN;
   if (!placed.some((m) => ROOF_KINDS.has(m.kind))) {
     const rf = p.members.find((m) => ROOF_KINDS.has(m.kind) && m.status !== "existing");
@@ -1363,12 +1369,13 @@ function frameLateral(
   if (rb?.kind === "beam" && rr?.kind === "rafter" && !placed.some((m) => m.kind === "beam" && m.role === "ridge")) {
     const zt = top + depth(rr.size) + roof.rise;
     const along: [number, number, number, number] =
-      roof.ridge === "X" ? [0, lat.Ly / 2, lat.Lx, lat.Ly / 2] : [lat.Lx / 2, 0, lat.Lx / 2, lat.Ly];
+      roof.ridge === "X" ? [ox, center[1], ox + lat.Lx, center[1]] : [center[0], oy, center[0], oy + lat.Ly];
     add({ ...rb, plan: { x1: along[0], y1: along[1], x2: along[2], y2: along[3], z: zt } }, rb.mark);
   }
   if (!placed.some((m) => m.kind === "ceilingJoist")) {
     const cj = p.members.find((m) => m.kind === "ceilingJoist" && m.status !== "existing");
-    if (cj?.kind === "ceilingJoist") add({ ...cj, plan: { ...area, x1: 0.125, z: top + depth(cj.size) } }, cj.mark);
+    if (cj?.kind === "ceilingJoist")
+      add({ ...cj, plan: { ...area, x1: ox + 0.125, z: top + depth(cj.size) } }, cj.mark);
   }
 
   // strip footing under the perimeter lines of the lowest story, when no footing is placed
@@ -1377,7 +1384,7 @@ function frameLateral(
     const z0 = Math.min(...lines.map((w) => w.z0));
     if (ft?.kind === "footing")
       for (const w of lines.filter((q) => q.z0 === z0)) {
-        const pos = w.dir === "X" ? w.y0 : w.x0;
+        const pos = w.dir === "X" ? w.y0 - oy : w.x0 - ox;
         if (pos > 0.01 && pos < (w.dir === "X" ? lat.Ly : lat.Lx) - 0.01) continue;
         const [x1, y1] = end(w, 0);
         const [x2, y2] = end(w, w.length);

@@ -188,6 +188,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "ceilingJoist" && m.tensionFrom) ids.add(m.tensionFrom);
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
+  if (m.kind === "shearWall" && m.topFrom) ids.add(m.topFrom.id);
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "steelBeam" && m.collector) ids.add(m.collector.diaphragmId);
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
@@ -360,9 +361,22 @@ const lineWeight = (p: Project, m: ShearWallSpec | ShearPanelSpec) =>
         p.hardware.find((h) => h.id === m.panelId),
       );
 
-/** Gravity on top of a shear wall: entered plus linked loads (line w; point P spread over the wall). */
-function shearWallTop(s: ShearWallSpec, linked: ExtraLoad[]) {
+/**
+ * Gravity on top of a shear wall: entered plus linked loads (line w; point P spread over the wall), plus the line
+ * loads of the bearing wall it is a part of, averaged over its length, unless a load is entered (point loads stay on
+ * their stud packs).
+ */
+function shearWallTop(p: Project, s: ShearWallSpec, linked: ExtraLoad[], outcomes: Map<string, DesignOutcome>) {
   const top = { ...s.top };
+  if (s.topFrom && !Object.values(s.top).some((v) => v > 0)) {
+    const { id, x } = s.topFrom;
+    const wall = outcomes.get(id)?.result;
+    if (wall?.kind !== "wall") throw new Error(`Bearing wall ${markOf(p, id)} it is a part of has an error`);
+    for (const g of wall.segments) {
+      const on = Math.min(g.x2, x + s.b) - Math.max(g.x1, x);
+      if (on > 0) for (const t of ["D", "L", "Lr", "S"] as const) top[t] += (Math.max(0, g.w[t]) * on) / s.b;
+    }
+  }
   for (const e of linked) {
     const w = e.kind === "line" ? (e.w ?? 0) : (e.P ?? 0) / s.b;
     if (e.type === "D" || e.type === "L" || e.type === "Lr" || e.type === "S") top[e.type] += w;
@@ -477,7 +491,11 @@ function designOne(
       return designFootingSet(ctx, base, types, locs);
     }
     case "shearWall":
-      return designShearWall(ctx, { ...m, top: shearWallTop(m, linked) }, shearWallDemand(p, m, lateral, outcomes));
+      return designShearWall(
+        ctx,
+        { ...m, top: shearWallTop(p, m, linked, outcomes) },
+        shearWallDemand(p, m, lateral, outcomes),
+      );
     case "shearPanel":
       return designShearPanel(ctx, m, shearWallDemand(p, m, lateral, outcomes));
     case "steelBeam": {

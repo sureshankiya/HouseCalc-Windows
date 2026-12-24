@@ -123,7 +123,9 @@ export function drawOn(
     let ref: LocRef | undefined;
     let next = q;
     const key = b ? (shape === "area" ? `${r3(b[0] - t.a[0])}x${r3(b[1] - t.a[1])}` : dist(t.a, b).toFixed(2)) : "";
-    const same = loc ?? (o.marks === "typical" ? made.find((m) => m.key === key)?.id : undefined);
+    // a shear wall has the force of its own line and place: a mark each
+    const same =
+      loc ?? (o.marks === "typical" && sample.kind !== "shearWall" ? made.find((m) => m.key === key)?.id : undefined);
     if (same) {
       const m = q.members.find((x) => x.id === same)!;
       next = addLocation(q, same, t.a, b, loc ? (m.plan ? undefined : o.z + (o.offset ?? 0)) : undefined);

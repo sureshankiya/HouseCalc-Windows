@@ -1,8 +1,10 @@
 /** Sidebar panels: project, criteria, dead-load assemblies, levels, and the member navigator. */
 
 import { CYCLE_LIST, getCycle } from "@/engine/core/codes";
+import { takeLateral } from "@/lib/lateralModel";
+import { follow } from "@/lib/modelFollow";
 import { geocodeAddress, usgsSeismic, type SeismicLookup } from "@/lib/usgs";
-import { fmt } from "@/engine/core/fmt";
+import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import { DEAD_COMPONENTS, assemblySum } from "@/engine/loads/dead";
 import { CE_TABLE } from "@/engine/loads/snow";
 import { SOIL_CLASSES, soilClass } from "@/engine/data/soil";
@@ -1467,13 +1469,30 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
     upd({ stories: lat.stories.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
   const setLine = (i: number, patch: Partial<LateralSpec["lines"][number]>) =>
     upd({ lines: lat.lines.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
+  const drawn = (kinds: MemberSpec["kind"][]) => p.members.some((m) => m.plan && kinds.includes(m.kind));
+  const auto = !!lat.fromModel;
+  const take = () => set((x) => follow(x, takeLateral(x)).project);
   return (
     <Collapsible open title={`Lateral — seismic, wind, wall lines (${lat.enabled ? "on" : "off"})`}>
       <Check
         checked={lat.enabled}
-        onChange={(v) => upd({ enabled: v })}
+        onChange={(v) => (v && !lat.lines.length && drawn(["shearWall"]) ? take() : upd({ enabled: v }))}
         label="Run the lateral analysis (shear walls need it)"
       />
+      {auto || drawn(["wall", "shearWall", "masonryWall"]) ? (
+        <>
+          <Check
+            checked={auto}
+            onChange={(v) => (v ? take() : upd({ fromModel: undefined }))}
+            label="Take plan size, stories, weights and wall lines from the 3D model"
+          />
+          <Hint>
+            {auto
+              ? "They follow the model: move a wall and its line, tributary width, shear and hold-down force change with it. Turn this off to type them."
+              : "Replaces the plan size, stories, area and wall weights and wall lines below with those of the drawn walls, floors and roof. Lump weights stay."}
+          </Hint>
+        </>
+      ) : null}
       <Field label="Seismic force-resisting system">
         <Select
           value={lat.system}
@@ -1498,24 +1517,35 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         label="Drift limit 0.025 h_sx (≤ 4 stories, systems accommodate drift, Table 12.12-1)"
       />
       <div className="text-xs font-semibold text-muted-foreground">Building geometry</div>
+      {auto ? (
+        <div className="text-xs">
+          {fmtFtIn(lat.Lx)} along X by {fmtFtIn(lat.Ly)} along Y, ridge along {lat.ridge}, slope {fmt(lat.pitch, 1)} in
+          12, roof rise {fmtFtIn(lat.roofRise)}
+        </div>
+      ) : (
+        <Grid cols={3}>
+          <Field label="L_x (ft)">
+            <NumberInput value={lat.Lx} min={1} onChange={(v) => upd({ Lx: v ?? lat.Lx })} />
+          </Field>
+          <Field label="L_y (ft)">
+            <NumberInput value={lat.Ly} min={1} onChange={(v) => upd({ Ly: v ?? lat.Ly })} />
+          </Field>
+          <Field label="Ridge along">
+            <Select value={lat.ridge} options={["X", "Y"] as const} onChange={(v) => upd({ ridge: v })} />
+          </Field>
+        </Grid>
+      )}
       <Grid cols={3}>
-        <Field label="L_x (ft)">
-          <NumberInput value={lat.Lx} min={1} onChange={(v) => upd({ Lx: v ?? lat.Lx })} />
-        </Field>
-        <Field label="L_y (ft)">
-          <NumberInput value={lat.Ly} min={1} onChange={(v) => upd({ Ly: v ?? lat.Ly })} />
-        </Field>
-        <Field label="Ridge along">
-          <Select value={lat.ridge} options={["X", "Y"] as const} onChange={(v) => upd({ ridge: v })} />
-        </Field>
-      </Grid>
-      <Grid cols={3}>
-        <Field label="Pitch (in 12)">
-          <NumberInput value={lat.pitch} min={0} onChange={(v) => upd({ pitch: v ?? 4 })} />
-        </Field>
-        <Field label="Roof rise (ft)">
-          <NumberInput value={lat.roofRise} min={0} onChange={(v) => upd({ roofRise: v ?? 0 })} />
-        </Field>
+        {auto ? null : (
+          <>
+            <Field label="Pitch (in 12)">
+              <NumberInput value={lat.pitch} min={0} onChange={(v) => upd({ pitch: v ?? 4 })} />
+            </Field>
+            <Field label="Roof rise (ft)">
+              <NumberInput value={lat.roofRise} min={0} onChange={(v) => upd({ roofRise: v ?? 0 })} />
+            </Field>
+          </>
+        )}
         <Field label="K_e">
           <NumberInput value={lat.Ke} min={0.5} onChange={(v) => upd({ Ke: v ?? 1 })} />
         </Field>
@@ -1528,7 +1558,11 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
               <TextInput value={st.name} onChange={(v) => setStory(i, { name: v })} />
             </Field>
             <Field label="Height (ft)">
-              <NumberInput value={st.height} min={1} onChange={(v) => setStory(i, { height: v ?? st.height })} />
+              {auto ? (
+                <span className="py-1">{fmtFtIn(st.height)}</span>
+              ) : (
+                <NumberInput value={st.height} min={1} onChange={(v) => setStory(i, { height: v ?? st.height })} />
+              )}
             </Field>
             {lat.distribution === "semirigid" ? (
               <Field label="Diaphragm G_a (kips/in)" hint="SDPWS Table 4.2A, diaphragm above this story">
@@ -1540,43 +1574,56 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
                 />
               </Field>
             ) : null}
-            <SmallButton
-              title="Regenerate weights from the geometry"
-              onClick={() => setStory(i, { items: generateWeights(p, lat, i) })}
-            >
-              ↻ weights
-            </SmallButton>
-          </Grid>
-          {st.items.map((it, k) => (
-            <Grid key={k} cols={4}>
-              <TextInput
-                value={it.label}
-                onChange={(v) => setStory(i, { items: st.items.map((y, j) => (j === k ? { ...y, label: v } : y)) })}
-              />
-              <NumberInput
-                value={it.kind === "lump" ? it.W : it.qty}
-                min={0}
-                onChange={(v) =>
-                  setStory(i, {
-                    items: st.items.map((y, j) =>
-                      j === k ? (y.kind === "lump" ? { ...y, W: v ?? 0 } : { ...y, qty: v ?? 0 }) : y,
-                    ),
-                  })
-                }
-              />
-              <span className="self-center text-muted-foreground">
-                {it.kind === "area" ? "ft²" : it.kind === "wall" ? `ft × ${it.height ?? 0} ft` : "lb"}{" "}
-                {it.assemblyId ?? (it.psf !== undefined ? `${it.psf} psf` : "")}
-              </span>
+            {auto ? null : (
               <SmallButton
-                tone="danger"
-                title="Remove"
-                onClick={() => setStory(i, { items: st.items.filter((_, j) => j !== k) })}
+                title="Regenerate weights from the geometry"
+                onClick={() => setStory(i, { items: generateWeights(p, lat, i) })}
               >
-                ✕
+                ↻ weights
               </SmallButton>
-            </Grid>
-          ))}
+            )}
+          </Grid>
+          {st.items.map((it, k) =>
+            auto && it.fromModel ? (
+              <div key={k} className="flex justify-between gap-2 border-b border-border/50 pb-1">
+                <span>{it.label}</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {fmt(it.qty, it.kind === "area" ? 0 : 1)}{" "}
+                  {it.kind === "area" ? "ft²" : `ft × ${fmt(it.height ?? 0, 2)} ft`}
+                  {it.assemblyId ? "" : ` × ${fmt(it.psf ?? 0, 1)} psf`}
+                </span>
+              </div>
+            ) : (
+              <Grid key={k} cols={4}>
+                <TextInput
+                  value={it.label}
+                  onChange={(v) => setStory(i, { items: st.items.map((y, j) => (j === k ? { ...y, label: v } : y)) })}
+                />
+                <NumberInput
+                  value={it.kind === "lump" ? it.W : it.qty}
+                  min={0}
+                  onChange={(v) =>
+                    setStory(i, {
+                      items: st.items.map((y, j) =>
+                        j === k ? (y.kind === "lump" ? { ...y, W: v ?? 0 } : { ...y, qty: v ?? 0 }) : y,
+                      ),
+                    })
+                  }
+                />
+                <span className="self-center text-muted-foreground">
+                  {it.kind === "area" ? "ft²" : it.kind === "wall" ? `ft × ${it.height ?? 0} ft` : "lb"}{" "}
+                  {it.assemblyId ?? (it.psf !== undefined ? `${it.psf} psf` : "")}
+                </span>
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => setStory(i, { items: st.items.filter((_, j) => j !== k) })}
+                >
+                  ✕
+                </SmallButton>
+              </Grid>
+            ),
+          )}
           <AddButton
             onClick={() =>
               setStory(i, { items: [...st.items, { label: "Additional weight", kind: "lump", qty: 0, W: 1000 }] })
@@ -1586,25 +1633,27 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
           </AddButton>
         </div>
       ))}
-      <Grid>
-        <AddButton
-          onClick={() =>
-            upd({
-              stories: [
-                ...lat.stories,
-                { id: newId("st"), name: `Story ${lat.stories.length + 1}`, height: 9, items: [] },
-              ],
-            })
-          }
-        >
-          + Add story
-        </AddButton>
-        {lat.stories.length > 1 ? (
-          <AddButton onClick={() => upd({ stories: lat.stories.slice(0, -1) })}>− Remove top story</AddButton>
-        ) : (
-          <span />
-        )}
-      </Grid>
+      {auto ? null : (
+        <Grid>
+          <AddButton
+            onClick={() =>
+              upd({
+                stories: [
+                  ...lat.stories,
+                  { id: newId("st"), name: `Story ${lat.stories.length + 1}`, height: 9, items: [] },
+                ],
+              })
+            }
+          >
+            + Add story
+          </AddButton>
+          {lat.stories.length > 1 ? (
+            <AddButton onClick={() => upd({ stories: lat.stories.slice(0, -1) })}>− Remove top story</AddButton>
+          ) : (
+            <span />
+          )}
+        </Grid>
+      )}
       <Grid>
         <Field label="Seismic procedure">
           <Select
@@ -1659,33 +1708,44 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         </Field>
       </Grid>
       <div className="text-xs font-semibold text-muted-foreground">Wall lines</div>
-      {lat.lines.map((l, i) => (
-        <div key={l.id} className="space-y-1">
-          <Grid cols={4}>
+      {lat.lines.map((l, i) =>
+        auto && l.start !== undefined ? (
+          <div key={l.id} className="space-y-0.5 text-xs">
             <TextInput value={l.name} onChange={(v) => setLine(i, { name: v })} />
-            <div className="flex gap-1">
-              <Select
-                value={l.storyId}
-                options={lat.stories.map((s) => ({ value: s.id, label: s.name }))}
-                onChange={(v) => setLine(i, { storyId: v })}
-              />
-              <Select value={l.dir} options={["X", "Y"] as const} onChange={(v) => setLine(i, { dir: v })} />
+            <div className="tabular-nums text-muted-foreground">
+              {l.dir === "X" ? "y" : "x"} ={" "}
+              {fmtFtIn((l.pos ?? 0) + ((l.dir === "X" ? lat.origin?.y : lat.origin?.x) ?? 0))}, {fmtFtIn(l.trib)}{" "}
+              tributary: {p.members.flatMap((m) => ("lineId" in m && m.lineId === l.id ? [m.mark] : [])).join(", ")}
             </div>
-            <NumberInput value={l.pos} allowEmpty min={0} onChange={(v) => setLine(i, { pos: v })} />
-            <div className="flex gap-1">
-              <NumberInput value={l.trib} min={0.5} onChange={(v) => setLine(i, { trib: v ?? l.trib })} />
-              <SmallButton
-                tone="danger"
-                title="Remove"
-                onClick={() => upd({ lines: lat.lines.filter((_, j) => j !== i) })}
-              >
-                ✕
-              </SmallButton>
-            </div>
-          </Grid>
-          <LineOpenings line={l} onChange={(patch) => setLine(i, patch)} />
-        </div>
-      ))}
+          </div>
+        ) : (
+          <div key={l.id} className="space-y-1">
+            <Grid cols={4}>
+              <TextInput value={l.name} onChange={(v) => setLine(i, { name: v })} />
+              <div className="flex gap-1">
+                <Select
+                  value={l.storyId}
+                  options={lat.stories.map((s) => ({ value: s.id, label: s.name }))}
+                  onChange={(v) => setLine(i, { storyId: v })}
+                />
+                <Select value={l.dir} options={["X", "Y"] as const} onChange={(v) => setLine(i, { dir: v })} />
+              </div>
+              <NumberInput value={l.pos} allowEmpty min={0} onChange={(v) => setLine(i, { pos: v })} />
+              <div className="flex gap-1">
+                <NumberInput value={l.trib} min={0.5} onChange={(v) => setLine(i, { trib: v ?? l.trib })} />
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => upd({ lines: lat.lines.filter((_, j) => j !== i) })}
+                >
+                  ✕
+                </SmallButton>
+              </div>
+            </Grid>
+            <LineOpenings line={l} onChange={(patch) => setLine(i, patch)} />
+          </div>
+        ),
+      )}
       <AddButton
         onClick={() =>
           upd({
@@ -1699,6 +1759,9 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         + Add wall line
       </AddButton>
       <Hint>
+        {auto
+          ? "The shear walls that stand in one line make a wall line. Add one here only for a line without a drawn shear wall, as a portal frame. "
+          : ""}
         Name · story / direction (forces along X or Y) · plan position (ft: y of an X line, x of a Y line) · tributary
         width (ft, used when positions are blank). With positions on every line of a story and direction, tributary
         widths are computed and diaphragms, collectors and the rigid option become available.

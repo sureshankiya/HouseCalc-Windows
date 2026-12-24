@@ -351,18 +351,20 @@ export function entered(recv: MemberSpec, src: MemberSpec): boolean {
   return (own.extra ?? []).some((e) => e.kind === "point" && !/^(STAAD\.Pro|ETABS) /.test(e.label));
 }
 
+type Standing = Pick<Inst, "m" | "a" | "b" | "bottom">;
+/** the bearing wall a shear-wall segment is drawn in, and where the segment starts along it, ft */
+export function hostOf<T extends Standing>(w: Standing, all: T[]): { wall: T; x: number } | undefined {
+  if (w.m.kind !== "shearWall") return undefined;
+  for (const h of all) {
+    if (h.m.kind !== "wall" || Math.abs(h.bottom - w.bottom) >= 0.1) continue;
+    const ends = [w.a, w.b].map((pt) => along(pt, h.a, h.b));
+    if (ends.every((q) => q.off < 0.5 && q.s > -0.5 && q.s < q.L + 0.5))
+      return { wall: h, x: r3(Math.max(0, Math.min(...ends.map((q) => q.s)))) };
+  }
+  return undefined;
+}
 /** a shear-wall segment inside a bearing wall drawn as its own member: the wall carries the gravity */
-export const hosted = (w: Inst, all: Inst[]) =>
-  w.m.kind === "shearWall" &&
-  all.some(
-    (h) =>
-      h.m.kind === "wall" &&
-      Math.abs(h.bottom - w.bottom) < 0.1 &&
-      [w.a, w.b].every((pt) => {
-        const q = along(pt, h.a, h.b);
-        return q.off < 0.5 && q.s > -0.5 && q.s < q.L + 0.5;
-      }),
-  );
+export const hosted = (w: Inst, all: Inst[]) => !!hostOf(w, all);
 
 export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult {
   const every = instances(p, design);

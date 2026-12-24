@@ -442,6 +442,12 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
               l.governs,
             ])}
           />
+          {p.lateral!.origin && (p.lateral!.origin.x || p.lateral!.origin.y) ? (
+            <TextRow italic>
+              Positions are measured from the building corner at plan x = {f2(p.lateral!.origin.x)} ft, y ={" "}
+              {f2(p.lateral!.origin.y)} ft.
+            </TextRow>
+          ) : null}
           {L.lines.some((l) => l.line.bays) ? (
             <>
               <SectionHead title="Braced bays — tension-only X-bracing (strength level)" />

@@ -6,11 +6,12 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
+import { lateralGaps } from "./lateralModel";
 import { findLoadPath, instances, type Inst } from "./loadPath";
 import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
 
 export interface Finding {
-  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span" | "Load path";
+  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span" | "Load path" | "Lateral";
   refs: LocRef[];
   text: string;
 }
@@ -143,6 +144,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
       text: `${m.mark} is designed for its own weight only: the loads over its opening are still on the wall. Use Connect the load path in Grids & stories`,
     })),
     ...throughBeams(instances(p, design)),
+    ...lateralGaps(p).map((g) => ({ kind: "Lateral" as const, ...g })),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
     ...all
       .filter((l) => l.k === 0 && design.outcomes.get(l.id)?.error)

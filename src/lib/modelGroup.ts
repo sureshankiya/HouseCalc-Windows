@@ -246,7 +246,8 @@ export function matchMembers(
 /**
  * Copy everything placed on one level to other levels, at the same height above each datum.
  * "new": members with their own marks and the load path among them; "typical": more locations of the
- * same marks. Shear walls are left out: each belongs to a wall line of its own story.
+ * same marks. Shear walls get marks of their own; with a lateral model entered by hand they are left out, each
+ * belongs to a wall line of its own story there (taken from the model, the copy gets its line too).
  */
 export function replicateStory(
   p: Project,
@@ -258,8 +259,9 @@ export function replicateStory(
   const rows = levelRows(p, inferred);
   const from = rows.find((r) => r.id === fromId);
   const src = p.members.filter((m) => m.levelId === fromId && m.plan);
-  const skipped = src.filter((m) => m.kind === "shearWall" || m.kind === "shearPanel").map((m) => m.mark);
-  const set = src.filter((m) => m.kind !== "shearWall" && m.kind !== "shearPanel");
+  const byHand = (m: MemberSpec) => m.kind === "shearPanel" || (m.kind === "shearWall" && !p.lateral?.fromModel);
+  const skipped = src.filter(byHand).map((m) => m.mark);
+  const set = src.filter((m) => !byHand(m));
   /** a typical member may stand on other stories too: only the locations of this one are copied */
   const here = (m: MemberSpec, z: number) => Math.abs(z - m.plan!.z) < (from?.height ?? 10) / 2;
   let q = p;
@@ -271,7 +273,7 @@ export function replicateStory(
     const map = new Map<string, string>();
     for (const m of set) {
       const lift = (z: number) => Math.round((z + dz) * 1000) / 1000;
-      if (mode === "typical") {
+      if (mode === "typical" && m.kind !== "shearWall") {
         for (const l of locations(p).filter((x) => x.id === m.id && here(m, x.z))) {
           q = addLocation(q, m.id, l.a, m.plan!.x2 === undefined ? undefined : l.b, lift(l.z));
           added++;

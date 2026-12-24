@@ -7,6 +7,7 @@
 
 import { fmtFtIn } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { lateralFromModel, ownShearWalls, takeLateral } from "./lateralModel";
 import { autoLink } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
 import { addPacks } from "./modelBuilder";
@@ -165,19 +166,42 @@ function settle(before: Project, after: Project, sizesOnly = false): { project: 
   return { project: p, notes: [...new Set(notes)] };
 }
 
-/** an edit of the model, with the design lengths and the load path brought along */
-export function follow(before: Project, after: Project): { project: Project; notes: string[] } {
-  if (after === before) return { project: after, notes: [] };
-  const r = settle(before, after);
-  if (!isConnected(before)) return r;
+const shearWalls = (p: Project) => p.members.filter((m) => m.kind === "shearWall" && m.plan).length;
+
+/** the lateral model brought along; the links between the members are as they were */
+function withLateral(r: { project: Project; notes: string[] }): { project: Project; notes: string[] } {
+  const l = lateralFromModel(r.project);
+  const v = connected.get(r.project);
+  if (v !== undefined) connected.set(l.project, v);
+  return { project: l.project, notes: [...r.notes, ...l.notes] };
+}
+
+/**
+ * An edit of the model, with the design lengths, the load path and the lateral model (when it is taken from
+ * the model) brought along. The first shear wall drawn switches the lateral analysis on: it has no design without.
+ */
+export function follow(before: Project, edited: Project): { project: Project; notes: string[] } {
+  if (edited === before) return { project: edited, notes: [] };
+  const first = !edited.lateral?.enabled && shearWalls(edited) > 0 && !shearWalls(before);
+  const after = first ? takeLateral(edited) : edited;
+  const r = settle(before, after.lateral?.fromModel ? ownShearWalls(after) : after);
+  if (first) r.notes.unshift("wind and seismic analysis on, from the drawn walls, floors and roof");
+  if (!isConnected(before)) return withLateral(r);
   const project = reconnect(r.project);
   const had = new Map(r.project.members.map((m) => [m.id, m.kind === "wall" ? m.packs.length : 0]));
   for (const m of project.members)
     if (m.kind === "wall" && m.packs.length > had.get(m.id)!)
       r.notes.push(`${m.mark} ${m.packs.slice(had.get(m.id)).map((k) => `${k.label} at ${fmtFtIn(k.x)}`)}`);
-  return { ...r, project };
+  return withLateral({ ...r, project });
 }
 
-/** any other edit: a size changed in the properties changes the clear height of the walls and posts below */
-export const followSizes = (before: Project, after: Project): Project =>
-  after.members === before.members || !after.members.some((m) => m.plan) ? after : settle(before, after, true).project;
+/**
+ * Any other edit: a size changed in the properties changes the clear height of the walls and posts below, and
+ * the lateral model taken from the members.
+ */
+export function followSizes(before: Project, after: Project): Project {
+  if (after === before || !after.members.some((m) => m.plan)) return after;
+  if (after.lateral?.fromModel && ownShearWalls(after) !== after) return follow(before, after).project;
+  const project = after.members === before.members ? after : settle(before, after, true).project;
+  return withLateral({ project, notes: [] }).project;
+}

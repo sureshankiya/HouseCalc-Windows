@@ -32,6 +32,7 @@ import {
   type NewMemberKind,
   type Project,
 } from "../src/engine/project";
+import { lateralFromModel } from "../src/lib/lateralModel";
 import { packageChecks, validationItems } from "../src/components/report/package";
 
 const EXAMPLES = {
@@ -72,7 +73,8 @@ function merge(base: unknown, patch: unknown): unknown {
 function commit(candidate: unknown): string[] | undefined {
   const r = projectSchema.safeParse(candidate);
   if (!r.success) return r.error.issues.slice(0, 10).map(issueText);
-  project = r.data;
+  // a lateral model taken from the 3D model follows the drawn members here too
+  project = lateralFromModel(r.data).project;
   return undefined;
 }
 
@@ -264,7 +266,7 @@ tool(
   async ({ member }) => {
     const m = findMember(member);
     if (!m) return fail(`No member '${member}'.`);
-    project = { ...project, members: project.members.filter((x) => x.id !== m.id) };
+    project = lateralFromModel({ ...project, members: project.members.filter((x) => x.id !== m.id) }).project;
     const linkedFrom = project.members.filter((x) => x.links.some((l) => l.sourceId === m.id)).map((x) => x.mark);
     return ok({ deleted: m.mark, stillLinkedFrom: linkedFrom });
   },

@@ -14,13 +14,12 @@
  * footings and the first-story plates. Sizes are entered here and checked by tests/twoStoryHouse.test.ts.
  */
 
-import { designProject } from "@/engine/project/design";
 import { newProject } from "@/engine/project/example";
-import { defaultLateral, generateWeights } from "@/engine/project/lateral";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { newId, newMemberSpec } from "@/engine/project/templates";
 import { minKings } from "@/engine/members/wall";
 import { drawOn, type Target } from "./modelDraw";
+import { lateralFromModel, takeLateral } from "./lateralModel";
 import { levelRows, type DrawKind } from "./modelEdit";
 import { reconnect } from "./modelFollow";
 import { storyLevels } from "./modelGroup";
@@ -60,8 +59,6 @@ interface Line {
   pos: number;
   from: number;
   length: number;
-  /** tributary width of the lateral load, ft */
-  trib: number;
   /** its strip footing: width (ft), depth and bottom below grade (in), #5 bars top and bottom */
   footing: { B: number; h: number; depth: number; bars: number };
 }
@@ -73,9 +70,6 @@ const HEIGHTS = [10, 9];
 const JOIST = 11.25 * IN;
 const PLATE = [r3(HEIGHTS[0] - JOIST), HEIGHTS[1]];
 const STORY = ["first story", "second story"];
-/** floor area and outside wall length of the L, sf and ft */
-const AREA = 48 * 28 + 24 * 16;
-const PERIMETER = 184;
 
 const door = (x: number, w: number, head = 6.875): Opening => ({ type: "door", x, w, head });
 const window = (x: number, w: number): Opening => ({ type: "window", x, w, head: 6.875, sill: 3 });
@@ -144,15 +138,13 @@ const RUNS: WallRun[][] = [
 
 const strip = (B: number, h: number, bars: number) => ({ B, h, depth: h + 6, bars });
 const LINES: Record<LineKey, Line> = {
-  "1": { dir: "X", pos: 0, from: 0, length: 48, trib: 17.2, footing: strip(3, 18, 3) },
-  "2": { dir: "X", pos: 28, from: 0, length: 48, trib: 22, footing: strip(3, 18, 3) },
-  "3": { dir: "X", pos: 44, from: 0, length: 24, trib: 8, footing: strip(1.75, 24, 3) },
-  A: { dir: "Y", pos: 0, from: 0, length: 44, trib: 14.7, footing: strip(1.5, 18, 2) },
-  B: { dir: "Y", pos: 24, from: 14, length: 30, trib: 24, footing: strip(2.5, 24, 3) },
-  C: { dir: "Y", pos: 48, from: 0, length: 28, trib: 12, footing: strip(1.5, 18, 2) },
+  "1": { dir: "X", pos: 0, from: 0, length: 48, footing: strip(3, 18, 3) },
+  "2": { dir: "X", pos: 28, from: 0, length: 48, footing: strip(3, 18, 3) },
+  "3": { dir: "X", pos: 44, from: 0, length: 24, footing: strip(1.75, 24, 3) },
+  A: { dir: "Y", pos: 0, from: 0, length: 44, footing: strip(1.5, 18, 2) },
+  B: { dir: "Y", pos: 24, from: 14, length: 30, footing: strip(2.5, 24, 3) },
+  C: { dir: "Y", pos: 48, from: 0, length: 28, footing: strip(1.5, 18, 2) },
 };
-const lineId = (k: LineKey, s: number) => `L${k}-${s + 1}`;
-
 const KEYS = Object.keys(LINES) as LineKey[];
 /** a stretch of a wall line, on plan */
 const along = (k: LineKey, from: number, length: number): Seg => {
@@ -213,7 +205,6 @@ export function twoStoryHouseProject(): Project {
     base: "4 in. crushed rock",
     joints: "Sawcut contraction joints at 15 ft max. each way",
   };
-  p.lateral = lateralOf(p);
   const levels = levelRows(p);
 
   /** draw a kind at places on a level (one mark for all of one size), with values over the template's */
@@ -314,27 +305,24 @@ export function twoStoryHouseProject(): Project {
   );
 
   // ---------------------------------------------------------------- bearing walls and headers, top down
-  const walls: string[][] = [[], []];
   for (const s of [1, 0])
     for (const w of RUNS[s]) {
       const ext = w.type.startsWith("exterior");
-      walls[s].push(
-        draw<"wall">("wall", s, [target(w.at)], `${w.name}, ${w.type} wall, ${STORY[s]}`, {
-          size: ext || s === 0 ? "2x6" : "2x4",
-          grade: "No.2",
-          self: { assemblyId: ext ? "WD1" : "WD2" },
-          wind: ext ? { mode: "computed", zone: 4 } : { mode: "none" },
-          openings: w.openings.map((o, i) => ({
-            label: `${o.type === "door" ? "D" : "W"}${i + 1}`,
-            type: o.type,
-            x1: o.x,
-            x2: r3(o.x + o.w),
-            head: o.head,
-            sill: o.sill,
-            kings: minKings(o.w) ?? 5,
-          })),
-        }),
-      );
+      draw<"wall">("wall", s, [target(w.at)], `${w.name}, ${w.type} wall, ${STORY[s]}`, {
+        size: ext || s === 0 ? "2x6" : "2x4",
+        grade: "No.2",
+        self: { assemblyId: ext ? "WD1" : "WD2" },
+        wind: ext ? { mode: "computed", zone: 4 } : { mode: "none" },
+        openings: w.openings.map((o, i) => ({
+          label: `${o.type === "door" ? "D" : "W"}${i + 1}`,
+          type: o.type,
+          x1: o.x,
+          x2: r3(o.x + o.w),
+          head: o.head,
+          sill: o.sill,
+          kings: minKings(o.w) ?? 5,
+        })),
+      });
       for (const o of w.openings)
         draw<"beam">(
           "header",
@@ -375,41 +363,32 @@ export function twoStoryHouseProject(): Project {
     footing(along(k, LINES[k].from, LINES[k].length), `Strip footing on line ${k}`, LINES[k].footing);
   footing([0, 14, 24, 14], "Strip footing under the center wall", strip(2, 18, 2));
   p = reconnect(p);
-  const gravity = designProject(p);
 
-  // ---------------------------------------------------------------- shear walls: segments of the walls above, stacked
+  // ---------------------------------------------------------------- shear walls: segments of the walls above, stacked.
+  // their wall lines, weights and gravity loads are taken from the model
   const hardware = (model: string) => p.hardware.find((h) => h.model.startsWith(model))!.id;
-  const upper = new Map<string, string>();
   const ground = new Map<LineKey, string[]>();
   for (const s of [1, 0])
-    RUNS[s].forEach((w, i) => {
+    for (const w of RUNS[s])
       for (const g of w.shear) {
-        const line = LINES[w.line!];
-        const at = part(w.at, g.from, g.b);
-        const key = at.join();
         const id = draw<"shearWall">(
           "shearWall",
           s,
-          [target(at)],
+          [target(part(w.at, g.from, g.b))],
           `${w.name} shear wall on line ${w.line}, ${STORY[s]}`,
           {
-            lineId: lineId(w.line!, s),
-            x: r3(at[line.dir === "X" ? 0 : 1] - line.from),
             sides: [{ key: "SI-15/32-8d", spacing: g.nail }],
             stud: { species: "DF-L", grade: "No.2", size: "2x6", spacing: 16 },
             endPost: { size: "2x6", plies: g.holdown === "HDU11" ? 3 : 2, holeDia: 0.75 },
             sillSize: "2x6",
             self: { assemblyId: w.type.startsWith("exterior") ? "WD1" : "WD2" },
-            top: onTop(gravity, walls[s][i], g),
             holdownId: hardware(g.holdown),
-            upliftFrom: s ? undefined : upper.get(key),
             sill: s
               ? { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 }
               : { type: "cast-in", d: 0.625, spacing: 24, embed: 7, edge: 2.75 },
           },
         );
         if (s) {
-          upper.set(key, id);
           add<"transfer">("transfer", s, `${w.name} shear wall on line ${w.line}: sole plate to the floor framing`, {
             interface: "sole-plate",
             source: { kind: "wall", id },
@@ -426,7 +405,7 @@ export function twoStoryHouseProject(): Project {
           });
         } else ground.set(w.line!, [...(ground.get(w.line!) ?? []), id]);
       }
-    });
+  p = lateralFromModel(takeLateral(p)).project;
 
   // the strip footings under them, one rigid length under all shear walls of a line
   for (const k of KEYS) {
@@ -453,7 +432,7 @@ export function twoStoryHouseProject(): Project {
   ] as const)
     for (const dir of ["X", "Y"] as const)
       add<"diaphragm">(kind, level, `${level === 2 ? "Roof" : "Second-floor"} diaphragm, ${dir}-direction load`, {
-        storyId: `ST${level}`,
+        storyId: p.lateral!.stories[level - 1].id,
         dir,
         unblockedCase: dir === "X" ? 1 : 2,
       });
@@ -476,69 +455,3 @@ const set = (p: Project, id: string, patch: Partial<MemberSpec>): Project => ({
   ...p,
   members: p.members.map((m) => (m.id === id ? ({ ...m, ...patch } as MemberSpec) : m)),
 });
-
-/** gravity load of a bearing wall on a shear wall in it, plf: the average over its length */
-function onTop(design: ReturnType<typeof designProject>, wallId: string, g: Shear): Of<"shearWall">["top"] {
-  const r = design.outcomes.get(wallId)?.result;
-  const top = { D: 0, L: 0, Lr: 0, S: 0 };
-  if (r?.kind !== "wall") return top;
-  for (const seg of r.segments) {
-    const on = Math.min(seg.x2, g.from + g.b) - Math.max(seg.x1, g.from);
-    if (on > 0) for (const t of ["D", "L", "Lr", "S"] as const) top[t] += (seg.w[t] * on) / g.b;
-  }
-  return { D: r3(top.D), L: r3(top.L), Lr: r3(top.Lr), S: r3(top.S) };
-}
-
-/** the building for the lateral loads: seismic weights from the floor area of the L, six wall lines a story */
-function lateralOf(p: Project): Project["lateral"] {
-  const stories = HEIGHTS.map((height, s) => ({
-    id: `ST${s + 1}`,
-    name: ["First story", "Second story"][s],
-    height,
-    items: [],
-  }));
-  const lateral: NonNullable<Project["lateral"]> = {
-    ...defaultLateral(p),
-    enabled: true,
-    Lx: 48,
-    Ly: 44,
-    ridge: "X",
-    pitch: 4,
-    roofRise: 4.67,
-    stories,
-    lines: HEIGHTS.flatMap((_, s) =>
-      KEYS.map((k) => {
-        const { dir, pos, from, length, trib } = LINES[k];
-        return {
-          id: lineId(k, s),
-          name: `Line ${k}, ${STORY[s]}`,
-          storyId: stories[s].id,
-          dir,
-          trib,
-          pos,
-          length,
-          openings: RUNS[s]
-            .filter((w) => w.line === k)
-            .flatMap((w) =>
-              w.openings.map((o, i) => ({
-                id: `${lineId(k, s)}-${w.name}-${i}`,
-                label: "",
-                type: o.type,
-                x: r3(w.at[dir === "X" ? 0 : 1] - from + o.x),
-                w: o.w,
-                h: r3(o.head - (o.sill ?? 0)),
-                sill: o.sill ?? 0,
-              })),
-            ),
-        };
-      }),
-    ),
-  };
-  lateral.stories.forEach((st, i) => {
-    st.items = generateWeights(p, lateral, i).map((it) => ({
-      ...it,
-      qty: it.kind === "area" ? AREA : it.assemblyId === "WD1" ? PERIMETER : PERIMETER / 2,
-    }));
-  });
-  return lateral;
-}

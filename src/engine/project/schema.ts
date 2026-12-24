@@ -505,6 +505,8 @@ export const shearWallSpecSchema = z.object({
   /** built-up post of up to 5 plies (NDS 15.3) */
   endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(5), holeDia: nonneg }),
   top: z.object({ D: nonneg, L: nonneg, Lr: nonneg, S: nonneg }),
+  /** the bearing wall this shear wall is a part of, from x ft along it: its line loads act on top, unless `top` is entered */
+  topFrom: z.object({ id: z.string(), x: nonneg }).optional(),
   self: deadRefSchema,
   overturning: z.enum(["full", "endpost"]),
   holdownId: z.string().optional(),
@@ -1495,6 +1497,8 @@ export const weightItemSchema = z.object({
   psf: nonneg.optional(),
   sloped: z.boolean().optional(),
   W: nonneg.optional(),
+  /** taken from the 3D model (lateral.fromModel), replaced when it changes */
+  fromModel: z.boolean().optional(),
 });
 
 export const wallLineOpeningSchema = z.object({
@@ -1512,6 +1516,13 @@ export const wallLineOpeningSchema = z.object({
 
 export const lateralSchema = z.object({
   enabled: z.boolean(),
+  /**
+   * plan size, roof, stories, seismic weights and wall lines are taken from the placed members and follow them
+   * (src/lib/lateralModel.ts); origin: the plan point of the building corner that line positions and
+   * shear wall x are measured from (absent: 0, 0)
+   */
+  fromModel: z.boolean().optional(),
+  origin: z.object({ x: num, y: num }).optional(),
   system: z.enum(["wsp", "other"]),
   rho: pos,
   TL: pos,
@@ -1541,8 +1552,9 @@ export const lateralSchema = z.object({
       dir: z.enum(["X", "Y"]),
       trib: pos,
       pos: nonneg.optional(),
-      /** wall line length, ft (elevation of the line on the shear-wall sheets) */
+      /** wall line length, ft (elevation of the line on the shear-wall sheets), and its start from the building corner */
       length: pos.optional(),
+      start: nonneg.optional(),
       /** door / window openings along the line, ft from the line start */
       openings: z.array(wallLineOpeningSchema).optional(),
       /** braced frame line: n tension-only X-braced bays of width b and height h, ft */

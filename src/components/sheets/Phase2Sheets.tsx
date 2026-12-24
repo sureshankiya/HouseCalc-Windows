@@ -1120,10 +1120,15 @@ function wallLineView(p: Project, memberId: string): { x?: number; line?: WallLi
   const lineId = me?.lineId;
   const l = p.lateral?.lines.find((x) => x.id === lineId);
   if (!me || !l) return {};
+  // the elevation starts at the first wall of the line, x at the building corner
+  const start = l.start ?? 0;
   const segments = p.members
     .filter((k): k is ShearWallSpec => k.kind === "shearWall" && k.lineId === lineId && k.x !== undefined)
-    .map((k) => ({ mark: k.mark, x: k.x!, b: k.b, holdown: !!k.holdownId, opening: k.opening }));
-  return { x: me.x, line: { name: l.name, length: l.length, openings: l.openings ?? [], segments } };
+    .map((k) => ({ mark: k.mark, x: k.x! - start, b: k.b, holdown: !!k.holdownId, opening: k.opening }));
+  return {
+    x: me.x === undefined ? undefined : me.x - start,
+    line: { name: l.name, length: l.length, openings: l.openings ?? [], segments },
+  };
 }
 
 function PerforatedBlock({ r }: { r: ShearWallResult }) {
@@ -1222,6 +1227,11 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
   const d = r.demand;
   const col = r.compression.col;
   const F = d.stacked ? " + F_u" : "";
+  const spec = m.project.members.find((x): x is ShearWallSpec => x.id === r.id && x.kind === "shearWall");
+  const host =
+    spec && !spec.links.length && !Object.values(spec.top).some((v) => v > 0)
+      ? m.project.members.find((x) => x.id === spec.topFrom?.id)?.mark
+      : undefined;
   return (
     <Frame
       m={m}
@@ -1348,7 +1358,16 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           </>
         }
       />
-      <LoadLines lines={r.loadLines} title="Loading on the wall" />
+      <LoadLines
+        lines={
+          host
+            ? r.loadLines.map((l) =>
+                l.label.endsWith("on top of wall") ? { ...l, expr: `line load of bearing wall ${host}` } : l,
+              )
+            : r.loadLines
+        }
+        title="Loading on the wall"
+      />
       {r.psw ? (
         <PerforatedBlock r={r} />
       ) : r.ftao ? (

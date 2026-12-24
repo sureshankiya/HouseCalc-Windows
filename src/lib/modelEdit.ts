@@ -580,7 +580,8 @@ export function copyLocation(
   const c = m && getLoc(m, ref.k);
   if (!m?.plan || !c) return { project: p, id: ref.id };
   const at = shift(c, d, m.plan.z);
-  if (mode === "typical") {
+  // a shear wall has the force of its own line and place: its copy is a mark of its own
+  if (mode === "typical" && m.kind !== "shearWall") {
     const { z, ...loc } = at;
     return {
       project: addLocation(
@@ -648,7 +649,7 @@ export function mirrorLocation(
       return {
         ...x,
         plan:
-          mode === "new" ? { ...pl, ...set(pl) } : { ...pl, also: [...also.slice(0, -1), set(also[also.length - 1])] },
+          r.id !== ref.id ? { ...pl, ...set(pl) } : { ...pl, also: [...also.slice(0, -1), set(also[also.length - 1])] },
       } as MemberSpec;
     }),
   };
@@ -704,6 +705,7 @@ export function removeMember(p: Project, id: string): Project {
         links: m.links.filter((l) => l.sourceId !== id),
         ...(m.kind === "ceilingJoist" && m.tensionFrom === id ? { tensionFrom: undefined } : {}),
         ...(m.kind === "shearWall" && m.upliftFrom === id ? { upliftFrom: undefined } : {}),
+        ...(m.kind === "shearWall" && m.topFrom?.id === id ? { topFrom: undefined } : {}),
         ...(m.kind === "basePlate" && m.sourceId === id ? { sourceId: undefined } : {}),
         ...(m.kind === "holdownFooting" && m.alsoIds ? { alsoIds: m.alsoIds.filter((x) => x !== id) } : {}),
         ...(m.kind === "footing" && m.locations
