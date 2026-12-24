@@ -29,6 +29,7 @@ import {
   door,
   IN,
   lvl,
+  patched,
   r3,
   run,
   sawn,
@@ -227,6 +228,14 @@ export function hillsideHouseProject(): Project {
         header: (b) => (b > 6 ? lvl(3, 11.875) : sawn("4x10")),
         roof: k > 0 || w.name.startsWith("Wing"),
       });
+  // the gable end of the wing stands on its north wall: wall up to the ridge and half a truss space of roof
+  const gable = {
+    walls: [{ label: "Gable end above, height at the ridge", dead: { assemblyId: "WD1" }, height: 4.5 }],
+    area: [
+      { label: "Roof at the gable end", trib: 1, dead: { assemblyId: "RD1" }, roofLive: true, snow: true, rise: 4 },
+    ],
+  };
+  for (const m of s.p.members.filter((x) => x.description?.startsWith("Wing north"))) s.p = patched(s.p, m.id, gable);
   s.draw<"wall">("partition", UPPER, [target([12, 14, 12, 28])], "Bedroom partition, non-bearing");
   s.draw<"wall">("partition", MAIN, [target([14, 14, 14, 28])], "Study partition, non-bearing");
   s.draw<"steelColumn">("steelColumn", MAIN, [{ a: [24, 14] }, { a: [48, 14] }], "Great-room column in the wall");
@@ -537,7 +546,7 @@ function garage(s: Sketch) {
     { h: 6, spans: [12, 12], live: { use: "deck" }, dead: { psf: 25 } },
     { dir: "X" },
   );
-  const beam = (at: Seg, what: string) =>
+  const beam = (at: Seg, what: string, patch: Partial<Of<"concreteBeam">> = {}) =>
     s.draw<"concreteBeam">(
       "concreteBeam",
       TERRACE,
@@ -551,11 +560,15 @@ function garage(s: Sketch) {
         bottom: { size: "#6", count: 3 },
         top: { size: "#6", count: 3 },
         deflection: { preset: "floor" },
+        ...patch,
       },
       { offset: -SLAB },
     );
   beam([x1, 0, x1, y2], "Terrace beam, continuous over the garage columns");
-  beam([x0, 0, x2, 0], "Garage front beam over the two doors");
+  // the slab spans past it: the strip that hangs on to the beam at the edge, 6 in slab and the finish
+  beam([x0, 0, x2, 0], "Garage front beam over the two doors", {
+    area: [{ label: "Terrace slab, 2 ft edge strip", trib: 2, dead: { psf: 100 }, live: { use: "deck" } }],
+  });
   const columns = [0, y1].map((y) => ({ a: [x1, y] as [number, number] }));
   s.draw<"concreteColumn">("concreteColumn", FLOOR, columns, "Garage column");
   const walls: [Seg, string][] = [

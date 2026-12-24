@@ -82,7 +82,7 @@ import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
-import { reportFileName } from "@/lib/exportLayout";
+import { jobFileName, reportFileName } from "@/lib/exportLayout";
 import { CheckCommand, Command, RibbonGroup, RibbonTabs, SmallCommand, Stack } from "@/components/shell/Ribbon";
 import { MemberHeader, ResultsTable, StatusBar } from "@/components/shell/Docks";
 import { getCycle } from "@/engine/core/codes";
@@ -443,7 +443,7 @@ function Index() {
 
   async function exportDxf() {
     if (printBlocked() || exporting) return;
-    const name = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "-schedules.dxf");
+    const name = `${jobFileName(deferred)}-schedules.dxf`;
     try {
       const text = await (await import("@/lib/dxf")).scheduleDxf(deferred, design, entries);
       setMessage(saveMessage(name, await saveFile(name, text, "application/dxf")));
@@ -455,7 +455,7 @@ function Index() {
   /** the framing plans and building sections drawn from the 3D model, numbered as in the permit set */
   async function exportPlans() {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
+    const base = jobFileName(deferred);
     const name = `${base}-framing-plans.dxf`;
     try {
       const text = (await import("@/lib/dxf")).framingPlansDxf(deferred, design, info);
@@ -468,7 +468,7 @@ function Index() {
   /** one of the drawing-set DXFs; all three share the set's sheet numbers, drawing index and detail references */
   async function exportSet(what: "set" | "notes" | "details", kind: "pdf" | "dxf" = "dxf") {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
+    const base = jobFileName(deferred);
     let name = `${base}-permit-set.${kind}`;
     if (what === "set") setMessage({ tone: "info", text: `Preparing ${name}…` });
     try {
