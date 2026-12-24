@@ -1119,11 +1119,12 @@ function wallLineView(p: Project, memberId: string): { x?: number; line?: WallLi
   const me = p.members.find((k): k is ShearWallSpec => k.kind === "shearWall" && k.id === memberId);
   const lineId = me?.lineId;
   const l = p.lateral?.lines.find((x) => x.id === lineId);
-  if (!me || !l) return {};
+  // a wall at an angle stands beside its lines, not in their elevation
+  if (!me || !l || me.skew) return {};
   // the elevation starts at the first wall of the line, x at the building corner
   const start = l.start ?? 0;
   const segments = p.members
-    .filter((k): k is ShearWallSpec => k.kind === "shearWall" && k.lineId === lineId && k.x !== undefined)
+    .filter((k): k is ShearWallSpec => k.kind === "shearWall" && k.lineId === lineId && k.x !== undefined && !k.skew)
     .map((k) => ({ mark: k.mark, x: k.x! - start, b: k.b, holdown: !!k.holdownId, opening: k.opening }));
   return {
     x: me.x === undefined ? undefined : me.x - start,
@@ -1261,14 +1262,56 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
       <SectionHead title="Panel details" />
       <TR desc="Member" expr={<B>{`${r.mark} — ${r.title}`}</B>} />
       {s.description ? <TR desc="Description" expr={<>{s.description}</>} /> : null}
-      <TR
-        desc="Wall line"
-        expr={
-          <>
-            {d.lineName} — share of the line force {f1(d.share * 100)} %
-          </>
-        }
-      />
+      {d.skew ? (
+        <>
+          <DataTable
+            caption={`Wall at ${f1(d.skew.angle)}° to X: force along the wall V = share × line force / cos θ (strength)`}
+            head={["Wall line", "Dir.", "cos θ", "b cos θ (ft)", "Share (%)", "E_h (lb)", "W (lb)"].map((h) => rich(h))}
+            align={["left", "center", "right", "right", "right", "right", "right"]}
+            small
+            rows={[
+              ...d.skew.lines.map((l) => [
+                l.name,
+                l.dir,
+                f3(l.cos),
+                f2(s.b * l.cos),
+                f1(l.share * 100),
+                f0(l.Eh),
+                f0(l.W),
+              ]),
+              ...(d.skew.spring
+                ? [
+                    [
+                      "Rigid diaphragm, spring along the wall",
+                      "—",
+                      "—",
+                      "—",
+                      "—",
+                      f0(d.skew.spring.Eh),
+                      f0(d.skew.spring.W),
+                    ],
+                  ]
+                : []),
+              ["Design force", "", "", "", "", <B key="e">{f0(d.Eh)}</B>, <B key="w">{f0(d.W)}</B>],
+            ]}
+          />
+          {d.skew.lines.length > 1 || d.skew.spring ? (
+            <TextRow italic>
+              Nonparallel system (ASCE 7 Table 12.3-1, Type 5): seismic 100% of one direction with 30% of the other
+              (§12.5.3.1); wind one direction, or 75% of both together (Fig. 27.3-8, Case 3).
+            </TextRow>
+          ) : null}
+        </>
+      ) : (
+        <TR
+          desc="Wall line"
+          expr={
+            <>
+              {d.lineName} — share of the line force {f1(d.share * 100)} %
+            </>
+          }
+        />
+      )}
       <TR
         desc="Panel height / length"
         expr={

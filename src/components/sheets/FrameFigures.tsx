@@ -10,7 +10,7 @@ import { combine, type Combination } from "@/engine/core/combos";
 import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
 import type { Project } from "@/engine/project";
 import type { FrameResult } from "@/lib/frameModel";
-import type { Model3D, ModelMember, Stick } from "@/lib/model3d";
+import { areaBox, areaCorners, type Model3D, type ModelMember, type Stick } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
 import { STATUS } from "../report/primitives";
 
@@ -467,34 +467,23 @@ function areaOutlines(p: Project): Prim[] {
       ...(m.plan.also ?? []).map((c) => ({ x1: c.x1, y1: c.y1, x2: c.x2 ?? c.x1, y2: c.y2 ?? c.y1 })),
     ];
     for (const q of locs) {
+      const box = areaBox(m.plan, [q.x1, q.y1], [q.x2, q.y2]);
       out.push({
-        pts: [
-          [q.x1, q.y1, z],
-          [q.x2, q.y1, z],
-          [q.x2, q.y2, z],
-          [q.x1, q.y2, z],
-        ],
+        pts: areaCorners(box).map((v): P3 => [...v, z]),
         close: true,
         stroke: COL.area,
         w: 0.5,
         dash: "3 2",
       });
-      const dir = m.plan.dir ?? (Math.abs(q.x2 - q.x1) >= Math.abs(q.y2 - q.y1) ? "X" : "Y");
       const cx = (q.x1 + q.x2) / 2;
       const cy = (q.y1 + q.y2) / 2;
-      const h = dir === "X" ? Math.abs(q.x2 - q.x1) / 2 : Math.abs(q.y2 - q.y1) / 2;
+      const h = ((box.s[1] - box.s[0]) / 2) * 0.6;
       // one-way span arrow
       out.push({
-        pts:
-          dir === "X"
-            ? [
-                [cx - h * 0.6, cy, z],
-                [cx + h * 0.6, cy, z],
-              ]
-            : [
-                [cx, cy - h * 0.6, z],
-                [cx, cy + h * 0.6, z],
-              ],
+        pts: [
+          [cx - h * box.u[0], cy - h * box.u[1], z],
+          [cx + h * box.u[0], cy + h * box.u[1], z],
+        ],
         stroke: COL.area,
         w: 0.5,
       });

@@ -11,6 +11,7 @@ import { findLoadPath, type RawHit } from "@/lib/loadPath";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
+import { onLine } from "@/engine/project/skew";
 
 export type SheetKind =
   | "cover"
@@ -369,9 +370,7 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
     if (design.lateralError) out.push({ ok: false, text: `Lateral analysis: ${design.lateralError}` });
     for (const w of design.lateral?.warnings ?? []) out.push({ ok: false, text: `Lateral: ${w}` });
     const lines = design.lateral?.lines ?? [];
-    const empty = lines.filter(
-      (l) => !p.members.some((m) => (m.kind === "shearWall" || m.kind === "shearPanel") && m.lineId === l.line.id),
-    );
+    const empty = lines.filter((l) => !p.members.some((m) => onLine(m, l.line.id)));
     out.push({
       ok: empty.length === 0,
       text: empty.length

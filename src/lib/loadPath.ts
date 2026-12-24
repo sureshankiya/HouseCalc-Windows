@@ -21,7 +21,7 @@ import { LOAD_TYPES, type LoadVector } from "@/engine/core/loads";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { LinkedLoad, MemberSpec, Project } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
-import { analysisOf, buildMember, placedMembers, type Vec } from "./model3d";
+import { analysisOf, areaBox, beamRise, buildMember, placedMembers, type Vec } from "./model3d";
 
 export const PLAN_TOL = 0.75;
 export const MAX_GAP = 1.5;
@@ -59,6 +59,8 @@ interface Bearing {
   zMax: number;
   line: boolean;
   r: Reaction;
+  /** the reaction comes down more than once: rafters on both sides of a ridge beam */
+  factor?: number;
 }
 
 export interface LinkProposal {
@@ -170,6 +172,20 @@ export function instances(p: Project, design?: ProjectDesign): Inst[] {
   });
 }
 
+/** how far a sloped beam or a roof of one slope is up from its low end at a plan point, ft (else 0) */
+export function liftAt(i: Inst, q: P2): number {
+  const pl = i.m.plan!;
+  if (i.m.kind === "rafter" && pl.roof === "shed") {
+    const { s, of } = areaBox(pl, i.a, i.b);
+    return ((pl.rise ?? 0) * clamp(Math.abs(of(q)[0] - of(i.a)[0]), 0, s[1] - s[0])) / (s[1] - s[0]);
+  }
+  if (i.m.kind !== "beam" || !i.m.pitch) return 0;
+  const g = along(q, i.a, i.b);
+  return beamRise(i.m, clamp(g.s, 0, g.L));
+}
+/** top of a member at a plan point */
+export const topAt = (i: Inst, q: P2): number => i.top - liftAt(i, i.b) + liftAt(i, q);
+
 /** analysis length of a receiving beam (centred on its plan line) */
 function analysisLength(i: Inst, design: ProjectDesign): number {
   const L = len2(sub(i.b, i.a));
@@ -201,6 +217,8 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
   const pl = m.plan!;
   const standing = STANDING.has(m.kind);
   const base = { z: i.bottom, zMax: standing ? i.bottom + FLUSH_TOL : i.top + FLUSH_TOL };
+  // top of rafters over their eave (the highest point of the roof is its ridge)
+  const eave = m.kind === "rafter" && pl.rise ? pl.z : i.top;
   const out: Bearing[] = [];
   const L = len2(sub(i.b, i.a));
   const u: P2 = L > 0 ? [(i.b[0] - i.a[0]) / L, (i.b[1] - i.a[1]) / L] : [1, 0];
@@ -219,43 +237,30 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
   } else if (m.kind === "beam" || m.kind === "steelBeam") {
     const seg = designSeg(i, design);
     const du: P2 = [(seg.b[0] - seg.a[0]) / (seg.T || 1), (seg.b[1] - seg.a[1]) / (seg.T || 1)];
-    rx.forEach((r, k) =>
+    rx.forEach((r, k) => {
+      const a: P2 = [seg.a[0] + du[0] * r.x, seg.a[1] + du[1] * r.x];
       out.push({
         support: k,
         name: r.name,
-        a: [seg.a[0] + du[0] * r.x, seg.a[1] + du[1] * r.x],
+        a,
         line: false,
         r,
-        ...base,
-      }),
-    );
+        z: base.z + liftAt(i, a),
+        zMax: topAt(i, a) + FLUSH_TOL,
+      });
+    });
   } else if (AREA.has(m.kind)) {
-    const dir = pl.dir ?? (Math.abs(i.b[0] - i.a[0]) >= Math.abs(i.b[1] - i.a[1]) ? "X" : "Y");
-    const [s0, s1] =
-      dir === "X"
-        ? [Math.min(i.a[0], i.b[0]), Math.max(i.a[0], i.b[0])]
-        : [Math.min(i.a[1], i.b[1]), Math.max(i.a[1], i.b[1])];
-    const [c0, c1] =
-      dir === "X"
-        ? [Math.min(i.a[1], i.b[1]), Math.max(i.a[1], i.b[1])]
-        : [Math.min(i.a[0], i.b[0]), Math.max(i.a[0], i.b[0])];
+    const box = areaBox(pl, i.a, i.b);
+    const [s0, s1] = box.s;
     const mid = (s0 + s1) / 2;
     const rise = pl.rise ?? 0;
-    const edge = (s: number, k: number, z = base.z, zMax = base.zMax) => {
+    const edge = (s: number, k: number, up = 0, factor = 1) => {
       const r = rx[k];
-      const ends: [P2, P2] =
-        dir === "X"
-          ? [
-              [s, c0],
-              [s, c1],
-            ]
-          : [
-              [c0, s],
-              [c1, s],
-            ];
+      const ends = [box.at(s, box.c[0]), box.at(s, box.c[1])];
+      const [z, zMax] = [base.z + up, eave + FLUSH_TOL + up];
       out.push(
         r.perFoot
-          ? { support: k, name: r.name, a: ends[0], b: ends[1], line: true, r, z, zMax }
+          ? { support: k, name: r.name, a: ends[0], b: ends[1], line: true, r, z, zMax, factor }
           : {
               support: k,
               name: r.name,
@@ -267,12 +272,17 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
             },
       );
     };
-    if (m.kind === "rafter" && rise > 0) {
-      // gable rafters: plate reaction at both eaves, ridge reaction (ridge beam) at the middle; at a ridge
-      // board the opposite rafter takes it
+    if (m.kind === "rafter" && rise > 0 && pl.roof === "shed") {
+      // one slope: the plate at its low side, the upper support at its high side
+      const low = box.of(i.a)[0];
+      edge(low, 0);
+      if (rx[1]) edge(low === s0 ? s1 : s0, 1, rise);
+    } else if (m.kind === "rafter" && rise > 0) {
+      // gable rafters: plate reaction at both eaves, the ridge reaction of the two slopes (ridge beam) at the
+      // middle; at a ridge board the opposite rafter takes it
       edge(s0, 0);
       edge(s1, 0);
-      if (rx[1] && m.ridge === "beam") edge(mid, 1, base.z + rise, base.zMax + rise);
+      if (rx[1] && m.ridge === "beam") edge(mid, 1, rise, 2);
     } else if (m.kind === "truss" || m.kind === "woodTruss") {
       rx.forEach((r, k) => edge(k === 0 ? s0 : k === rx.length - 1 ? s1 : clamp(s0 + r.x, s0, s1), k));
     } else {
@@ -291,7 +301,7 @@ interface Hit {
 
 /** link geometry on a receiver for a point bearing, or undefined when it does not land there */
 function pointOn(b: Bearing, recv: Inst, design: ProjectDesign): Omit<LinkedLoad, "id"> | undefined {
-  const base = { sourceId: "", support: b.support, label: "", factor: 1 };
+  const base = { sourceId: "", support: b.support, label: "", factor: b.factor ?? 1 };
   if (isPointReceiver(recv.m)) {
     if (len2(sub(b.a, recv.a)) > PLAN_TOL) return undefined;
     return { ...base, kind: "point", x: 0 };
@@ -328,7 +338,7 @@ function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectD
   const g = designSeg(recv, design);
   const T = g.T;
   const xs = [lo, hi].map((s) => clamp(along(p(s), g.a, g.b).s, 0, T)).sort((a, c) => a - c);
-  const base = { sourceId: "", support: b.support, label: "", factor: 1 };
+  const base = { sourceId: "", support: b.support, label: "", factor: b.factor ?? 1 };
   if (!b.r.perFoot) return { ...base, kind: "point", x: r3((xs[0] + xs[1]) / 2) };
   // a bearing covering the whole receiver needs no extent
   return xs[0] < 0.05 && xs[1] > T - 0.05
@@ -376,11 +386,12 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const byRecv = new Map<string, Map<number, (Hit & { src: Inst; b: Bearing })[]>>();
   const raw: RawHit[] = [];
   // a support truly below (a post under a beam corner) wins over flush framing at the same point; then the highest
-  const rank = (r: Inst, b: Bearing) => (r.top <= b.z + FLUSH_TOL ? 1000 : 0) + r.top;
+  const under = (r: Inst, b: Bearing) => topAt(r, b.b ? [(b.a[0] + b.b[0]) / 2, (b.a[1] + b.b[1]) / 2] : b.a);
+  const rank = (r: Inst, b: Bearing) => (under(r, b) <= b.z + FLUSH_TOL ? 1000 : 0) + under(r, b);
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
     recv.m.id !== src.m.id &&
-    recv.top <= b.zMax + 1e-9 &&
-    recv.top >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP);
+    under(recv, b) <= b.zMax + 1e-9 &&
+    under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP);
 
   // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
@@ -479,15 +490,15 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       const misfitOf = () =>
         all
           .filter((r) => r.m.id !== src.m.id && !fits(b, r, src))
-          .filter((r) => Math.abs(r.top - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
-          .sort((x, y) => Math.abs(x.top - b.z) - Math.abs(y.top - b.z))[0];
+          .filter((r) => Math.abs(under(r, b) - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
+          .sort((x, y) => Math.abs(under(x, b) - b.z) - Math.abs(under(y, b) - b.z))[0];
       const misfit = () => {
         const near = all
           .filter((r) => r.m.id !== src.m.id && !fits(b, r, src))
-          .filter((r) => Math.abs(r.top - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
-          .sort((x, y) => Math.abs(x.top - b.z) - Math.abs(y.top - b.z))[0];
+          .filter((r) => Math.abs(under(r, b) - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
+          .sort((x, y) => Math.abs(under(x, b) - b.z) - Math.abs(under(y, b) - b.z))[0];
         return near
-          ? ` (${near.m.mark} is below in plan but its top is at EL ${r3(near.top)} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
+          ? ` (${near.m.mark} is below in plan but its top is at EL ${r3(under(near, b))} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
           : "";
       };
       const fail = (text: string, a: P2 = b.a, e?: P2) =>
@@ -517,7 +528,8 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       for (const c of cands) {
         const [lo, hi] = c.ov!;
         const parts = free.map(([f0, f1]) => [Math.max(f0, lo), Math.min(f1, hi)]).filter(([x, y]) => y - x > 0.5);
-        for (const [x, y] of parts) add(c.r, lineOn(b, c.r, x, y, design), total(b.r.perFoot) * (y - x), [x, y]);
+        for (const [x, y] of parts)
+          add(c.r, lineOn(b, c.r, x, y, design), (b.factor ?? 1) * total(b.r.perFoot) * (y - x), [x, y]);
         free = free.flatMap(([f0, f1]) =>
           [
             [f0, Math.min(f1, lo)],

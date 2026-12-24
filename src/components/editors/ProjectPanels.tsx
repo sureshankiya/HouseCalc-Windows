@@ -24,6 +24,7 @@ import {
   type Office,
   type WallLineOpening,
 } from "@/engine/project";
+import { onLine } from "@/engine/project/skew";
 import {
   NEW_MEMBER_LABEL,
   newId,
@@ -1715,7 +1716,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             <div className="tabular-nums text-muted-foreground">
               {l.dir === "X" ? "y" : "x"} ={" "}
               {fmtFtIn((l.pos ?? 0) + ((l.dir === "X" ? lat.origin?.y : lat.origin?.x) ?? 0))}, {fmtFtIn(l.trib)}{" "}
-              tributary: {p.members.flatMap((m) => ("lineId" in m && m.lineId === l.id ? [m.mark] : [])).join(", ")}
+              tributary: {p.members.flatMap((m) => (onLine(m, l.id) ? [m.mark] : [])).join(", ")}
             </div>
           </div>
         ) : (

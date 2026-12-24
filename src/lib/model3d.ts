@@ -198,13 +198,60 @@ const TJI_FLANGE: Record<string, number> = {
   "TJI 360": 2.3125,
   "TJI 560": 3.5,
 };
-const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", ".5").replace("-7/8", ".875"));
+export const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", ".5").replace("-7/8", ".875"));
 
 const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
 const lerp = (a: Vec, b: Vec, t: number): Vec => add(a, mul([b[0] - a[0], b[1] - a[1], b[2] - a[2]], t));
 
 const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"]);
+
+type P2 = [number, number];
+/** a framing area in its own axes: s along the members (up the slope of a shed roof or down it), c across them, ft */
+export interface AreaBox {
+  dir: "X" | "Y";
+  s: P2;
+  c: P2;
+  /** plan point at (s, c), and back */
+  at: (s: number, c: number) => P2;
+  of: (q: P2) => P2;
+  /** plan direction of the members */
+  u: P2;
+}
+/** the rectangle between two opposite corners, its sides turned by plan.angle; no span direction: the longer side */
+export function areaBox(pl: { dir?: "X" | "Y"; angle?: number } | undefined, a: P2, b: P2): AreaBox {
+  const t = ((pl?.angle ?? 0) * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(t), Math.sin(t)];
+  const own = ([x, y]: P2): P2 => [x * cos + y * sin, y * cos - x * sin];
+  const [p, q] = [own(a), own(b)];
+  const dir = pl?.dir ?? (Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1]) ? "X" : "Y");
+  const [i, j] = dir === "X" ? [0, 1] : [1, 0];
+  const range = (k: number): P2 => [Math.min(p[k], q[k]), Math.max(p[k], q[k])];
+  return {
+    dir,
+    s: range(i),
+    c: range(j),
+    at: (s, c) => {
+      const [x, y] = dir === "X" ? [s, c] : [c, s];
+      return [x * cos - y * sin, x * sin + y * cos];
+    },
+    of: (v) => {
+      const o = own(v);
+      return [o[i], o[j]];
+    },
+    u: dir === "X" ? [cos, sin] : [-sin, cos],
+  };
+}
+/** the four corners of a framing area on plan */
+export const areaCorners = ({ s, c, at }: AreaBox): P2[] => [
+  at(s[0], c[0]),
+  at(s[1], c[0]),
+  at(s[1], c[1]),
+  at(s[0], c[1]),
+];
+
+/** how far end 2 of a sloped beam is above end 1, ft */
+export const beamRise = (m: MemberSpec, length: number) => (m.kind === "beam" ? ((m.pitch ?? 0) * length) / 12 : 0);
 
 /** the beam analysis and governing diagrams a member result carries, if any */
 export function analysisOf(result: unknown): { analysis: BeamAnalysis; diagrams?: ElementDiagrams } | undefined {
@@ -759,17 +806,19 @@ export function buildMember(
     const b = s.b * IN;
     const d = s.d * IN;
     const zc = z - d / 2;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const up = beamRise(m, len);
     physical.push({
       a: [x1, y1, zc],
-      b: [x2, y2, zc],
+      b: [x2, y2, zc + up],
       w: b,
       d,
       mat: m.material.kind === "sawn" ? "wood" : "engineered",
     });
-    const len = Math.hypot(x2 - x1, y2 - y1);
     const total = ana?.analysis.totalLength ?? len;
-    const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
-    const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, 0] : [1, 0, 0];
+    const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc + up / 2];
+    // per horizontal ft: the design span of a sloped beam is its horizontal projection
+    const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, up / len] : [1, 0, 0];
     // the design span starts at s0 along the plan line when given, else it is centred on the line
     const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
     const e = add(a, mul(u, total));
@@ -790,11 +839,11 @@ export function buildMember(
   if (!AREA_KINDS.has(m.kind)) return undefined;
 
   // framing area: one member at each spacing across the rectangle, spanning along dir
-  const dir = pl.dir ?? (Math.abs(x2 - x1) >= Math.abs(y2 - y1) ? "X" : "Y");
+  const box = areaBox(pl, [x1, y1], [x2, y2]);
   const spacingIn = "spacing" in m && m.spacing > 0 ? m.spacing : 24;
-  const [s0, s1] = dir === "X" ? [Math.min(x1, x2), Math.max(x1, x2)] : [Math.min(y1, y2), Math.max(y1, y2)];
-  const [c0, c1] = dir === "X" ? [Math.min(y1, y2), Math.max(y1, y2)] : [Math.min(x1, x2), Math.max(x1, x2)];
-  const P3 = (s: number, c: number, zz: number): Vec => (dir === "X" ? [s, c, zz] : [c, s, zz]);
+  const [s0, s1] = box.s;
+  const [c0, c1] = box.c;
+  const P3 = (s: number, c: number, zz: number): Vec => [...box.at(s, c), zz];
   const n = Math.min(400, Math.floor((c1 - c0) / (spacingIn * IN) + 1e-6) + 1);
   const cs = Array.from({ length: n }, (_, i) => Math.min(c0 + i * spacingIn * IN, c1));
   const rep = cs[Math.floor((n - 1) / 2)];
@@ -929,17 +978,20 @@ export function buildMember(
   const b = sec.b * IN;
   const d = sec.d * IN;
   const zc = z - d / 2;
-  const slopeZ = (s: number) => (rise > 0 ? zc + rise * (1 - Math.abs(s - mid) / (span / 2)) : zc);
+  const shed = m.kind === "rafter" && rise > 0 && pl.roof === "shed";
+  const low = box.of([x1, y1])[0];
+  const slopeZ = (s: number) =>
+    shed ? zc + (rise * Math.abs(s - low)) / span : rise > 0 ? zc + rise * (1 - Math.abs(s - mid) / (span / 2)) : zc;
+  const slopes: [number, number][] =
+    rise > 0 && !shed
+      ? [
+          [s0, mid],
+          [mid, s1],
+        ]
+      : [[s0, s1]];
   for (const c of cs) {
     if (physical.length > MAX_PARTS) break;
-    const pieces: [number, number][] =
-      rise > 0
-        ? [
-            [s0, mid],
-            [mid, s1],
-          ]
-        : [[s0, s1]];
-    for (const [sa, sb] of pieces) {
+    for (const [sa, sb] of slopes) {
       const a = P3(sa, c, slopeZ(sa));
       const e = P3(sb, c, slopeZ(sb));
       if (ij) {
@@ -964,7 +1016,7 @@ export function buildMember(
   if (rise > 0) {
     const cm = (c0 + c1) / 2;
     const th = 0.625 * IN;
-    if (m.kind === "rafter" && m.ridge === "board")
+    if (m.kind === "rafter" && m.ridge === "board" && !shed)
       physical.push({
         a: P3(mid, c0, slopeZ(mid)),
         b: P3(mid, c1, slopeZ(mid)),
@@ -972,10 +1024,7 @@ export function buildMember(
         d: d + 2 * IN,
         mat: "wood",
       });
-    for (const [sa, sb] of [
-      [s0, mid],
-      [mid, s1],
-    ])
+    for (const [sa, sb] of slopes)
       physical.push({
         a: P3(sa, cm, slopeZ(sa) + d / 2 + th),
         b: P3(sb, cm, slopeZ(sb) + d / 2 + th),
@@ -988,7 +1037,7 @@ export function buildMember(
     const total = ana.analysis.totalLength;
     const a = P3(mid - total / 2, rep, zc);
     const e = P3(mid + total / 2, rep, zc);
-    const u: Vec = dir === "X" ? [1, 0, 0] : [0, 1, 0];
+    const u: Vec = [...box.u, 0];
     an.element = elementResult(ana.analysis, ana.diagrams, a, e, true);
     ana.analysis.supports.forEach((sx, i) =>
       an.supports.push({ at: add(a, mul(u, sx)), kind: i === 0 ? "pin" : "roller", dir: u }),

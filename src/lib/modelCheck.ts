@@ -8,6 +8,7 @@ import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { lateralGaps } from "./lateralModel";
 import { findLoadPath, instances, type Inst } from "./loadPath";
+import { areaBox, areaCorners } from "./model3d";
 import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
 
 export interface Finding {
@@ -31,12 +32,32 @@ function shared(x: Located, y: Located): number {
   const s = [y.a, y.b].map((v) => (v[0] - x.a[0]) * u[0] + (v[1] - x.a[1]) * u[1]);
   return Math.min(L, Math.max(...s)) - Math.max(0, Math.min(...s));
 }
-/** plan area two framing areas share, sf */
+/** plan area two framing areas share, sf: the first cut by the four sides of the second */
 function sharedArea(x: Located, y: Located): number {
-  const over = (c: 0 | 1) =>
-    Math.min(Math.max(x.a[c], x.b[c]), Math.max(y.a[c], y.b[c])) -
-    Math.max(Math.min(x.a[c], x.b[c]), Math.min(y.a[c], y.b[c]));
-  return Math.max(0, over(0)) * Math.max(0, over(1));
+  const box = areaBox(y.m.plan, y.a, y.b);
+  let poly = areaCorners(areaBox(x.m.plan, x.a, x.b)).map(box.of);
+  for (const [k, lim, sgn] of [
+    [0, box.s[0], 1],
+    [0, box.s[1], -1],
+    [1, box.c[0], 1],
+    [1, box.c[1], -1],
+  ] as const) {
+    const inside = (v: P2) => (v[k] - lim) * sgn;
+    poly = poly.flatMap((v, i) => {
+      const w = poly[(i + 1) % poly.length];
+      const [d, e] = [inside(v), inside(w)];
+      const t = d / (d - e);
+      return [
+        ...(d >= 0 ? [v] : []),
+        ...(d * e < 0 ? [[v[0] + t * (w[0] - v[0]), v[1] + t * (w[1] - v[1])] as P2] : []),
+      ];
+    });
+  }
+  return (
+    Math.abs(
+      poly.reduce((s, v, i) => s + v[0] * poly[(i + 1) % poly.length][1] - v[1] * poly[(i + 1) % poly.length][0], 0),
+    ) / 2
+  );
 }
 
 /** what the drawing alone shows */
@@ -95,7 +116,8 @@ function throughBeams(all: Inst[]): Finding[] {
       const c = centreline(j);
       const L = dist(c.a, c.b);
       const u: P2 = [(c.b[0] - c.a[0]) / L, (c.b[1] - c.a[1]) / L];
-      const half = (u[0] ? Math.abs(j.b[1] - j.a[1]) : Math.abs(j.b[0] - j.a[0])) / 2;
+      const { c: width } = areaBox(j.m.plan, j.a, j.b);
+      const half = (width[1] - width[0]) / 2;
       const on = (v: P2) => [
         (v[0] - c.a[0]) * u[0] + (v[1] - c.a[1]) * u[1],
         (v[0] - c.a[0]) * u[1] - (v[1] - c.a[1]) * u[0],
@@ -119,6 +141,8 @@ function throughBeams(all: Inst[]): Finding[] {
 }
 
 /** the drawing, the design of each placed member and the load path */
+const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
+
 export function checkModel(p: Project, design: ProjectDesign): Finding[] {
   const all = locations(p);
   // an issue names a point: the nearest location of a mark drawn at several places
@@ -136,8 +160,23 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
       .filter((m) => m.kind === "beam" && !m.links.length && !m.area.length && !m.walls.length && !m.extra.length)
       .map((m) => [m.id, m]),
   );
+  // connected before both slopes of a gable roof were counted on its ridge beam
+  const half = path.proposals.flatMap((q) => {
+    const m = p.members.find((x) => x.id === q.receiverId)!;
+    const has = m.links.filter((l) => l.sourceId === q.sourceId && l.support === q.support);
+    return q.link.factor === 2 && has.length && sum(has.map((l) => l.factor)) === 1
+      ? [
+          {
+            kind: "Load path" as const,
+            refs: [{ id: m.id, k: 0 }],
+            text: `${m.mark} has the ridge reaction of ${q.sourceMark} from one slope only, and rafters bear on it from both sides. Use Connect the load path in Grids & stories, then check ${m.mark} and what carries it`,
+          },
+        ]
+      : [];
+  });
   return [
     ...drawingSlips(p),
+    ...half,
     ...[...bare.values()].map((m) => ({
       kind: "Load path" as const,
       refs: [{ id: m.id, k: 0 }],

@@ -14,8 +14,9 @@ import { getCycle } from "../core/codes";
 import { LOAD_TYPES, zeroLoads, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
-import { analyseLateral, bayForces, type Dir, type LateralResult } from "../lateral/analysis";
-import { rigidDistribution, type RigidStoryResult } from "../lateral/rigid";
+import { analyseLateral, bayForces, type Dir, type LateralResult, type LineForce } from "../lateral/analysis";
+import { rigidDistribution, type RigidLine, type RigidLineForce, type RigidStoryResult } from "../lateral/rigid";
+import { along, bothWays, onLine } from "./skew";
 import { semiRigidDistribution } from "../lateral/semiRigid";
 import { resolveWood } from "../design/wood";
 import { driftLimitFactor } from "../loads/seismic";
@@ -311,8 +312,50 @@ function shearWallDemand(
     );
   const lf = lateral.lines.find((x) => x.line.id === s.lineId);
   if (!lf) throw new Error("Wall line not found — assign the shear wall to a wall line");
-  const total = p.members.reduce((a, m) => a + (isLineMember(m) && m.lineId === s.lineId ? lineWeight(p, m) : 0), 0);
-  const share = total > 0 ? lineWeight(p, s) / total : 0;
+  /** force along the wall from one of its lines: its share by capacity along the line, over the cosine between them */
+  const from = (l: LineForce) => {
+    const dir = l.line.dir;
+    // a rigid diaphragm gives the walls at an angle forces of their own (springs), so they leave the line
+    const sprung = l.skewed && !(s.kind === "shearWall" && s.skew);
+    const sharing = p.members.filter(isLineMember).filter((m) => onLine(m, l.line.id));
+    const weigh = (ms: typeof sharing) => ms.reduce((a, m) => a + lineWeight(p, m) * along(m, dir), 0);
+    const total = weigh(sharing);
+    const cos = along(s, dir);
+    const share = total > 0 ? (lineWeight(p, s) * cos) / total : 0;
+    const flex = l.skewed ? l.flex : l;
+    let [Eh, W] = [(flex.Eh * share) / cos, (flex.W * share) / cos];
+    if (sprung && l.rigid) {
+      const part = lineWeight(p, s) / weigh(sharing.filter((m) => !(m.kind === "shearWall" && m.skew)));
+      const r = { Eh: (l.rigid.Eh - l.skewed!.Eh) * part, W: (l.rigid.W - l.skewed!.W) * part };
+      [Eh, W] = l.method === "envelope" ? [Math.max(Eh, r.Eh), Math.max(W, r.W)] : [r.Eh, r.W];
+    }
+    return { share, Eh, W };
+  };
+  const main = from(lf);
+  let { Eh, W } = main;
+  const { share } = main;
+  let skew: ShearWallDemand["skew"];
+  if (s.kind === "shearWall" && s.skew) {
+    const other = lateral.lines.find((x) => x.line.id === s.skew!.lineId);
+    const second = other && from(other);
+    const spring = lateral.skewed?.[s.id];
+    if (second) {
+      Eh = bothWays("seismic", main.Eh, second.Eh, true);
+      W = bothWays("wind", main.W, second.W, true);
+    }
+    if (spring)
+      [Eh, W] = lf.method === "envelope" ? [Math.max(Eh, spring.Eh), Math.max(W, spring.W)] : [spring.Eh, spring.W];
+    skew = {
+      angle: s.skew.angle,
+      lines: [
+        { name: lf.line.name, dir: lf.line.dir, cos: along(s, lf.line.dir), ...main },
+        ...(other && second
+          ? [{ name: other.line.name, dir: other.line.dir, cos: along(s, other.line.dir), ...second }]
+          : []),
+      ],
+      spring,
+    };
+  }
   const story = p.lateral.stories.find((x) => x.id === lf.line.storyId)!;
   let stacked: ShearWallDemand["stacked"];
   if (s.kind === "shearWall" && s.upliftFrom) {
@@ -332,11 +375,12 @@ function shearWallDemand(
     };
   }
   return {
-    lineName: lf.line.name,
+    lineName: skew ? skew.lines.map((l) => l.name).join(" and ") : lf.line.name,
     share,
-    Eh: lf.Eh * share,
-    QE: (lf.Eh / lateral.rho) * share,
-    W: lf.W * share,
+    Eh,
+    QE: Eh / lateral.rho,
+    W,
+    skew,
     rho: lateral.rho,
     SDS: p.criteria.seismic.SDS,
     Cd: lateral.system.Cd,
@@ -770,23 +814,25 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
       name: l.name,
       pos: l.pos!,
       walls: p.members
-        .filter((m): m is ShearWallSpec | ShearPanelSpec => isLineMember(m) && m.lineId === l.id)
+        .filter((m): m is ShearWallSpec | ShearPanelSpec => isLineMember(m) && onLine(m, l.id))
         .flatMap((w) =>
           w.kind === "shearPanel"
             ? [{ mark: w.mark, L: panelLength(p, w), x: w.x }]
-            : // FTAO wall: its two full-height piers (the opening is spanned by the strap / header)
-              w.opening
-              ? [
-                  { mark: `${w.mark} pier 1`, L: w.opening.L1, x: w.x },
-                  {
-                    mark: `${w.mark} pier 2`,
-                    L: w.opening.L2,
-                    x: w.x === undefined ? undefined : w.x + w.opening.L1 + w.opening.Lo,
-                  },
-                ]
-              : w.perforated
-                ? perforatedSegments(w)
-                : [{ mark: w.mark, L: wallLength(w), x: w.x }],
+            : w.skew
+              ? [{ mark: w.mark, L: wallLength(w) * along(w, l.dir), x: w.lineId === l.id ? w.x : w.skew.x }]
+              : // FTAO wall: its two full-height piers (the opening is spanned by the strap / header)
+                w.opening
+                ? [
+                    { mark: `${w.mark} pier 1`, L: w.opening.L1, x: w.x },
+                    {
+                      mark: `${w.mark} pier 2`,
+                      L: w.opening.L2,
+                      x: w.x === undefined ? undefined : w.x + w.opening.L1 + w.opening.Lo,
+                    },
+                  ]
+                : w.perforated
+                  ? perforatedSegments(w)
+                  : [{ mark: w.mark, L: wallLength(w), x: w.x }],
         ),
     })),
     Omega0: lateral.system.Omega0,
@@ -942,21 +988,35 @@ export function designProject(p: Project): ProjectDesign {
  * the flexible and rigid forces. Returns false when the rigid distribution
  * cannot be formed (positions or stiffness missing).
  */
-/** Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. */
-export function wallLineStiffness(outcomes: Map<string, DesignOutcome>): Map<string, number> {
+/** Secant stiffness Q_E / δ_xe of a designed shear wall or panel along its length, lb/in. */
+export function wallStiffness(o: DesignOutcome): number | undefined {
+  const r = o.result;
+  if ((r?.kind !== "shearWall" && r?.kind !== "shearPanel") || !(r.drift.dxe > 0)) return undefined;
+  return r.demand.QE / r.drift.dxe;
+}
+
+/**
+ * Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. Walls at an
+ * angle are springs of their own; `dirs` adds their part along each line (k cos²).
+ */
+export function wallLineStiffness(outcomes: Map<string, DesignOutcome>, dirs?: Map<string, Dir>): Map<string, number> {
   const k = new Map<string, number>();
   for (const o of outcomes.values()) {
-    const r = o.result;
-    if ((r?.kind !== "shearWall" && r?.kind !== "shearPanel") || !(r.drift.dxe > 0)) continue;
-    const id = (o.spec as ShearWallSpec | ShearPanelSpec).lineId;
-    k.set(id, (k.get(id) ?? 0) + r.demand.QE / r.drift.dxe);
+    const kw = wallStiffness(o);
+    if (kw === undefined) continue;
+    const m = o.spec as ShearWallSpec | ShearPanelSpec;
+    const add = (id: string, v: number) => k.set(id, (k.get(id) ?? 0) + v);
+    if (m.kind !== "shearWall" || !m.skew) add(m.lineId, kw);
+    else
+      for (const id of [m.lineId, m.skew.lineId]) if (id && dirs?.has(id)) add(id, kw * along(m, dirs.get(id)!) ** 2);
   }
   return k;
 }
 
 function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
   const lat = p.lateral!;
-  const k = wallLineStiffness(outcomes);
+  const k = wallLineStiffness(outcomes, new Map(lat.lines.map((l) => [l.id, l.dir])));
+  const square = wallLineStiffness(outcomes);
   const results: Array<RigidStoryResult & { storyId: string; storyName: string; kind: "seismic" | "wind" }> = [];
   const semi: NonNullable<LateralResult["semiRigid"]> = [];
   let applied = false;
@@ -969,9 +1029,23 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
       continue;
     }
     const rl = ls.map((l) => ({ id: l.id, dir: l.dir as Dir, pos: l.pos!, k: k.get(l.id)! }));
+    // walls at an angle: springs of their own, beside the walls square to the line
+    const angled = p.members.filter(
+      (m): m is ShearWallSpec => m.kind === "shearWall" && !!m.skew && ls.some((l) => l.id === m.lineId),
+    );
+    const springs: RigidLine[] = angled.length
+      ? [
+          ...rl.map((l) => ({ ...l, k: square.get(l.id) ?? 0 })).filter((l) => l.k > 0),
+          ...angled.flatMap((m) => {
+            const kw = wallStiffness(outcomes.get(m.id)!);
+            return kw ? [{ id: m.id, dir: "X" as const, pos: 0, k: kw, skew: m.skew }] : [];
+          }),
+        ]
+      : rl;
     const cm = lat.com ?? { x: lat.Lx / 2, y: lat.Ly / 2 };
     const plan = { Lx: lat.Lx, Ly: lat.Ly };
     const per = new Map<string, { E: number; W: number; dE: number; tE: number; dW: number; tW: number }>();
+    const both = new Map<string, Record<"E" | "W", Partial<Record<Dir, RigidLineForce>>>>();
     for (const dir of ["X", "Y"] as Dir[]) {
       if (!rl.some((l) => l.dir === dir)) continue;
       if (lat.distribution === "semirigid") {
@@ -984,25 +1058,50 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
         for (const [id, v] of sr.per) per.set(id, v);
         continue;
       }
-      const rs = rigidDistribution(rl, sf.VE, dir, cm, plan, true);
-      const rw = rigidDistribution(rl, sf.VW[dir], dir, { x: lat.Lx / 2, y: lat.Ly / 2 }, plan, false);
+      const rs = rigidDistribution(springs, sf.VE, dir, cm, plan, true);
+      const rw = rigidDistribution(springs, sf.VW[dir], dir, { x: lat.Lx / 2, y: lat.Ly / 2 }, plan, false);
       results.push({ ...rs, storyId: sf.storyId, storyName: sf.name, kind: "seismic" });
       results.push({ ...rw, storyId: sf.storyId, storyName: sf.name, kind: "wind" });
       for (const l of rs.lines) {
-        const w = rw.lines.find((x) => x.id === l.id)!;
-        const cur = per.get(l.id) ?? { E: 0, W: 0, dE: 0, tE: 0, dW: 0, tW: 0 };
-        if (l.total > cur.E) Object.assign(cur, { E: l.total, dE: l.direct, tE: l.torsion });
-        if (w.total > cur.W) Object.assign(cur, { W: w.total, dW: w.direct, tW: w.torsion });
-        per.set(l.id, cur);
+        const cur = both.get(l.id) ?? { E: {}, W: {} };
+        cur.E[dir] = l;
+        cur.W[dir] = rw.lines.find((x) => x.id === l.id)!;
+        both.set(l.id, cur);
       }
       if (rs.torsionRatio > 1.2) {
         const msg = `${sf.name}, ${dir} direction: δmax/δavg = ${rs.torsionRatio.toFixed(2)} > 1.2 — torsional irregularity (ASCE 7 Table 12.3-1 Type 1a${rs.torsionRatio > 1.4 ? ", extreme 1b" : ""}); amplification A_x (§12.8.4.3) not applied — EOR review`;
         if (!lateral.warnings.includes(msg)) lateral.warnings.push(msg);
       }
     }
+    for (const [id, v] of both) {
+      const of = (t: "E" | "W") => {
+        const kind = t === "E" ? "seismic" : "wind";
+        const total = bothWays(kind, v[t].X?.total ?? 0, v[t].Y?.total ?? 0, angled.length > 0);
+        const main = (v[t].X?.total ?? 0) >= (v[t].Y?.total ?? 0) ? v[t].X : v[t].Y;
+        return { total, direct: main?.direct ?? 0, torsion: total - (main?.direct ?? 0) };
+      };
+      const [E, W] = [of("E"), of("W")];
+      per.set(id, { E: E.total, dE: E.direct, tE: E.torsion, W: W.total, dW: W.direct, tW: W.torsion });
+    }
+    if (lat.distribution !== "semirigid")
+      for (const m of angled) {
+        const r = per.get(m.id);
+        if (r) (lateral.skewed ??= {})[m.id] = { Eh: lateral.rho * r.E, W: r.W };
+      }
     for (const lf of lateral.lines) {
-      const r = per.get(lf.line.id);
-      if (!r || lf.line.storyId !== sf.storyId) continue;
+      if (lf.line.storyId !== sf.storyId) continue;
+      const own = per.get(lf.line.id);
+      const with_ =
+        lat.distribution === "semirigid" ? [] : angled.filter((m) => onLine(m, lf.line.id) && per.has(m.id));
+      if (!own && !with_.length) continue;
+      const r = { E: 0, W: 0, dE: 0, tE: 0, dW: 0, tW: 0, ...own };
+      lf.skewed = undefined;
+      if (with_.length) {
+        const part = (t: "E" | "W") => with_.reduce((a, m) => a + per.get(m.id)![t] * along(m, lf.line.dir), 0);
+        const [E, W] = [part("E"), part("W")];
+        lf.skewed = { Eh: lateral.rho * E, W };
+        Object.assign(r, { E: r.E + E, dE: r.dE + E, W: r.W + W, dW: r.dW + W });
+      }
       const rigid = { Eh: lateral.rho * r.E, W: r.W, directE: r.dE, torsionE: r.tE, directW: r.dW, torsionW: r.tW };
       const env = lat.distribution === "envelope";
       lf.rigid = rigid;

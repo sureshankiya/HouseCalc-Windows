@@ -36,6 +36,8 @@ export function useModelTools(project: Project) {
     levelId: project.structures[0]?.levels[0]?.id ?? "",
     offset: 0,
     dir: "auto",
+    areaAngle: 0,
+    roof: "gable",
     ortho: true,
     copy: "typical",
     dz: 0,

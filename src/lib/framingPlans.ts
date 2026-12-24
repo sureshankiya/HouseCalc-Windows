@@ -13,7 +13,7 @@ import { fmtFtIn } from "@/engine/core/fmt";
 import { steelShape } from "@/engine/data/steel";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
-import { buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
+import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
 import { locations, type P2 } from "./modelEdit";
 
 type Loc = { m: MemberSpec; k: number; a: P2; b: P2; z: number };
@@ -163,7 +163,8 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     else if (i === 0) fnd.push(l);
     else framing[i].push(l);
   }
-  const latLines = levels.map((_, i) => model.lines.filter((w) => levelOfZ(w.z0) === i));
+  // wall lines taken from the drawn walls are not walls of their own
+  const latLines = levels.map((_, i) => (p.lateral?.fromModel ? [] : model.lines.filter((w) => levelOfZ(w.z0) === i)));
   const latShear = levels.map((_, i) => model.shearWalls.filter((w) => levelOfZ(w.z0) === i));
 
   const grids = model.grids.map((g) => ({ name: g.name, a: g.a as P2, b: g.b as P2 }));
@@ -359,7 +360,8 @@ function extents(s: PlanSheet): [number, number, number, number] {
       const L = (l.m.L ?? l.m.B) / 2;
       pt(l.a[0] - B, l.a[1] - L);
       pt(l.a[0] + B, l.a[1] + L);
-    } else {
+    } else if (AREAS.has(l.m.kind)) for (const v of areaCorners(areaBox(l.m.plan, l.a, l.b))) pt(...v);
+    else {
       pt(...l.a);
       pt(...l.b);
     }
@@ -555,6 +557,12 @@ function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
   w.text("S-ANNO-TEXT", at[0], at[1], TAG_H, text, { center: true });
 }
 
+/** the callout of a member drawn `L` paper inches long: its mark alone where the text would run past it */
+const calloutOn = (m: MemberSpec, L: number) => {
+  const text = `${m.mark}: ${upper(sizeTag(m))}`;
+  return tw(text, TAG_H) <= 0.9 * L ? text : m.mark;
+};
+
 /** text along a → b (paper), above it, reading left to right or bottom to top */
 function along(w: Pen, a: P2, b: P2, text: string, h: number, off: number) {
   let ang = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
@@ -692,75 +700,51 @@ function drawMember(w: Pen, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean
   if (hidden) w.line("S-HIDN", ...a, ...b);
   else {
     w.pline("S-BEAM", [a, b], 0.035);
-    along(w, a, b, `${mark}: ${upper(sizeTag(m))}`, TAG_H, 0.06);
+    along(w, a, b, calloutOn(m, len(sub(b, a))), TAG_H, 0.06);
   }
 }
 
 /** a framing area: outline, the members at their spacing, ridge / hips of a roof, span arrow with the callout */
 function drawArea(w: Pen, l: Loc, P: Map2, hidden: boolean) {
   const m = l.m;
-  const x0 = Math.min(l.a[0], l.b[0]);
-  const x1 = Math.max(l.a[0], l.b[0]);
-  const y0 = Math.min(l.a[1], l.b[1]);
-  const y1 = Math.max(l.a[1], l.b[1]);
-  const p0 = P(x0, y0);
-  const p1 = P(x1, y1);
+  const box = areaBox(m.plan, l.a, l.b);
+  const [s0, s1] = box.s;
+  const [c0, c1] = box.c;
+  const at = (s: number, c: number) => P(...box.at(s, c));
   const J = hidden ? "S-HIDN" : "S-JOIS";
-  w.rect(J, p0[0], p0[1], p1[0], p1[1]);
+  const q = areaCorners(box).map((v) => P(...v));
+  q.forEach((v, i) => w.line(J, ...v, ...q[(i + 1) % 4]));
   if (hidden) return;
-  const dir = m.plan?.dir ?? (x1 - x0 <= y1 - y0 ? "X" : "Y");
   const spacing = ("spacing" in m && typeof m.spacing === "number" ? m.spacing : 24) / 12;
   // members run in the span direction, spaced across it
-  const across = dir === "X" ? [y0, y1] : [x0, x1];
   let step = spacing;
-  while ((across[1] - across[0]) / step > 300) step *= 2;
-  for (let s = across[0] + step; s < across[1] - 1e-6; s += step)
-    if (dir === "X") w.line(J, ...P(x0, s), ...P(x1, s));
-    else w.line(J, ...P(s, y0), ...P(s, y1));
-  // roof: ridge across the middle of the span; hips from the corners
-  const rise = m.plan?.rise ?? 0;
-  if (ROOF.has(m.kind) && rise > 0) {
+  while ((c1 - c0) / step > 300) step *= 2;
+  for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
+  // roof: ridge across the middle of the span, hips from the corners; one slope has neither
+  const ridge = ROOF.has(m.kind) && (m.plan?.rise ?? 0) > 0 && m.plan?.roof !== "shed";
+  if (ridge) {
     const R = "S-BEAM";
-    if (dir === "X") {
-      const xm = (x0 + x1) / 2;
-      const half = (x1 - x0) / 2;
-      const hip = m.plan?.roof === "hip";
-      const ya = hip ? Math.min(y0 + half, (y0 + y1) / 2) : y0;
-      const yb = hip ? Math.max(y1 - half, (y0 + y1) / 2) : y1;
-      w.pline(R, [P(xm, ya), P(xm, yb)], 0.02);
-      if (hip)
-        for (const [cx, cy, ey] of [
-          [x0, y0, ya],
-          [x1, y0, ya],
-          [x0, y1, yb],
-          [x1, y1, yb],
-        ])
-          w.line(R, ...P(cx, cy), ...P(xm, ey));
-    } else {
-      const ym = (y0 + y1) / 2;
-      const half = (y1 - y0) / 2;
-      const hip = m.plan?.roof === "hip";
-      const xa = hip ? Math.min(x0 + half, (x0 + x1) / 2) : x0;
-      const xb = hip ? Math.max(x1 - half, (x0 + x1) / 2) : x1;
-      w.pline(R, [P(xa, ym), P(xb, ym)], 0.02);
-      if (hip)
-        for (const [cx, cy, ex] of [
-          [x0, y0, xa],
-          [x0, y1, xa],
-          [x1, y0, xb],
-          [x1, y1, xb],
-        ])
-          w.line(R, ...P(cx, cy), ...P(ex, ym));
-    }
+    const sm = (s0 + s1) / 2;
+    const half = (s1 - s0) / 2;
+    const hip = m.plan?.roof === "hip";
+    const ca = hip ? Math.min(c0 + half, (c0 + c1) / 2) : c0;
+    const cb = hip ? Math.max(c1 - half, (c0 + c1) / 2) : c1;
+    w.pline(R, [at(sm, ca), at(sm, cb)], 0.02);
+    if (hip)
+      for (const [s, c, e] of [
+        [s0, c0, ca],
+        [s1, c0, ca],
+        [s0, c1, cb],
+        [s1, c1, cb],
+      ])
+        w.line(R, ...at(s, c), ...at(sm, e));
   }
-  // span arrow through the middle of the area, the callout along it
-  const c: P2 = [(x0 + x1) / 2, (y0 + y1) / 2];
-  // off the ridge: a quarter of the way across
-  const cc: P2 = dir === "X" ? [c[0], y0 + (y1 - y0) * 0.35] : [x0 + (x1 - x0) * 0.35, c[1]];
-  const a = dir === "X" ? P(x0, cc[1]) : P(cc[0], y0);
-  const b = dir === "X" ? P(x1, cc[1]) : P(cc[0], y1);
+  // span arrow through the area, the callout along it; off the middle: a third of the way across
+  const cc = c0 + (c1 - c0) * 0.35;
+  const [a, b] = [at(s0, cc), at(s1, cc)];
   const A = "S-ANNO-SYMB";
-  const u: P2 = dir === "X" ? [1, 0] : [0, 1];
+  const Lp = len(sub(b, a)) || 1;
+  const u: P2 = [(b[0] - a[0]) / Lp, (b[1] - a[1]) / Lp];
   const ins = 0.08;
   const ea: P2 = [a[0] + u[0] * ins, a[1] + u[1] * ins];
   const eb: P2 = [b[0] - u[0] * ins, b[1] - u[1] * ins];
@@ -773,7 +757,10 @@ function drawArea(w: Pen, l: Loc, P: Map2, hidden: boolean) {
     ]);
   head(ea, 1);
   head(eb, -1);
-  along(w, ea, eb, `${m.mark}: ${upper(sizeTag(m))}`, TAG_H, 0.07);
+  // on one slope, clear of the ridge, where it fits
+  const text = calloutOn(m, Lp);
+  const slope = ridge && tw(text, TAG_H) <= 0.45 * Lp;
+  along(w, ea, slope ? at((s0 + s1) / 2, cc) : eb, text, TAG_H, 0.07);
 }
 
 /** the symbols used on the sheet, boxed under the notes (as the engineer's WALL LEGEND); returns the bottom y */

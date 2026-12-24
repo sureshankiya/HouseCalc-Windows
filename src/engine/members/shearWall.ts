@@ -203,6 +203,15 @@ export interface ShearWallDemand {
   driftFactor: number;
   seismicSDC: string;
   /**
+   * a wall at an angle to X and Y (degrees from X): the lines it works along, its share of each, the cosine between
+   * them and the force along the wall from each, lb; `spring`: the force a rigid diaphragm gives it
+   */
+  skew?: {
+    angle: number;
+    lines: Array<{ name: string; dir: "X" | "Y"; cos: number; share: number; Eh: number; W: number }>;
+    spring?: { Eh: number; W: number };
+  };
+  /**
    * the wall above: the force of its overturning in each of its chords, lb (strength: E = ρQ_E, Q_E, W; no dead
    * load), at its own arm (ft), and its hold-down force (ASD) for the increment of this story. The dead load on
    * top of this wall holds down both walls, so it is counted once, here.
@@ -538,17 +547,20 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       value: s.top.S,
       unit: "plf",
     });
+  const part = dem.skew
+    ? `${dem.lineName}, along the wall at ${fmt(dem.skew.angle, 1)}°`
+    : `${dem.lineName} share ${fmt(dem.share * 100, 1)} %`;
   lines.push({
     type: "E",
-    label: `Seismic — ${dem.lineName} share ${fmt(dem.share * 100, 1)} % (E_h = ρ Q_E)`,
+    label: `Seismic — ${part} (E_h = ρ Q_E)`,
     expr: `${fmt(dem.rho, 2)} × ${fmt(dem.QE, 0)} lb`,
     value: dem.Eh,
     unit: "lb",
   });
   lines.push({
     type: "W",
-    label: `Wind — ${dem.lineName} share ${fmt(dem.share * 100, 1)} %`,
-    expr: "MWFRS story shear × line share",
+    label: `Wind — ${part}`,
+    expr: dem.skew ? "MWFRS story shear × line share / cos θ" : "MWFRS story shear × line share",
     value: dem.W,
     unit: "lb",
   });
@@ -1019,6 +1031,14 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     `Blocked panels; edge nailing at all panel edges, ${sides.map((x) => `${x.row.nail} @ ${x.spacing} in. edge / 12 in. field`).join("; ")}`,
   );
   if (dem.stacked) flags.push(`Overturning of ${dem.stacked.mark} above carried down through this wall`);
+  if (dem.skew)
+    assumptions.push(
+      fromDefault(
+        "Wall at an angle",
+        `At ${fmt(dem.skew.angle, 1)}° to X the wall works along ${dem.skew.lines.map((l) => `${l.name} by b cos θ = ${fmt(s.b * l.cos, 2)} ft`).join(" and ")}. ${dem.skew.lines.length > 1 || dem.skew.spring ? "Seismic: 100 % of one direction with 30 % of the other; wind: one direction, or 75 % of both" : "The other direction is carried by the wall lines square to it"}`,
+        "ASCE 7 Table 12.3-1 Type 5, §12.5.3.1; Fig. 27.3-8 Case 3",
+      ),
+    );
   assumptions.push(
     fromDefault(
       "Distribution",

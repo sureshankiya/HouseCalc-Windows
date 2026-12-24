@@ -26,13 +26,14 @@ import {
   setLengthFromModel,
   setLocation,
   shapeOfMember,
+  skewOf,
   spacingsOf,
   type DrawKind,
   type Located,
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
-import { generateFrame, replicateStory, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
+import { generateFrame, replicateStory, sameLoc, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
 import { GridTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
@@ -48,6 +49,7 @@ export type Tool =
   | "mirror"
   | "divide"
   | "opening"
+  | "cut"
   | "measure"
   | "sheetMove"
   | "sheetScale";
@@ -71,6 +73,9 @@ export interface EditState {
   /** beams, framing areas, footings: top above the datum, ft */
   offset: number;
   dir: "auto" | "X" | "Y";
+  /** framing areas by points: their sides turned from X and Y, degrees */
+  areaAngle: number;
+  roof: "gable" | "hip" | "shed";
   ortho: boolean;
   copy: "typical" | "new";
   /** move / copy: rise or drop, ft */
@@ -164,6 +169,7 @@ export const TOOL_NAME: Record<Tool, string> = {
   mirror: "Mirror",
   divide: "Divide",
   opening: "Door / window",
+  cut: "Floor / roof opening",
   sheetMove: "Move the plan",
   sheetScale: "Scale the plan",
 };
@@ -175,6 +181,7 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   divide: "Cut a beam, bearing wall or strip footing in two, or into equal parts",
   rotate: "Turn the selection about a point, or copy it around the point at equal angles",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
+  cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
 };
 /** tools that act on the selected members */
 export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
@@ -301,6 +308,10 @@ export function ModelEditor({
   const shape = loc ? shapeOfMember(project, loc) : DRAW_SHAPE[ed.draw as DrawKind];
   const drawing = ed.tool === "draw" || ed.tool === "quick";
   const mark = (id: string) => project.members.find((m) => m.id === id)?.mark;
+  /** the angle that puts a framing area square to the selected wall or beam */
+  const at = drawing && shape === "area" && ed.sel ? locations(project).find((l) => sameLoc(l, ed.sel!)) : undefined;
+  const square =
+    at && shapeOfMember(project, at.id) === "line" ? { mark: at.m.mark, angle: skewOf(at.a, at.b) } : undefined;
   /** take the result of a divide / join / own mark into the selection */
   const take = (fn: (p: Project) => { project: Project; refs: LocRef[] }) => {
     let made: LocRef[] = [];
@@ -419,6 +430,43 @@ export function ModelEditor({
               <option value="Y">Y</option>
             </select>
           </label>
+        ) : null}
+        {drawing && ed.draw === "rafter" ? (
+          <label className={chk} title="One slope rises from the side of the first corner to the opposite side">
+            Roof
+            <select
+              className={sel_}
+              value={ed.roof}
+              onChange={(e) => setEd({ roof: e.target.value as EditState["roof"] })}
+            >
+              <option value="gable">Gable</option>
+              <option value="hip">Hip</option>
+              <option value="shed">One slope</option>
+            </select>
+          </label>
+        ) : null}
+        {ed.tool === "draw" && shape === "area" && !loc ? (
+          <>
+            <label className={chk} title="Turns the sides of the area from X and Y, counter-clockwise">
+              Angle (°)
+              <input
+                className={inp}
+                type="number"
+                step="any"
+                value={ed.areaAngle}
+                onChange={(e) => setEd({ areaAngle: Number(e.target.value) || 0 })}
+              />
+            </label>
+            {square && square.angle !== ed.areaAngle ? (
+              <button
+                type="button"
+                className={`${sel_} shrink-0 hover:bg-muted`}
+                onClick={() => setEd({ areaAngle: square.angle })}
+              >
+                Square to {square.mark} ({square.angle}°)
+              </button>
+            ) : null}
+          </>
         ) : null}
         {ed.tool === "joint" ? (
           <select

@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import { designProject } from "@/engine/project/design";
 import { exampleProject, newProject } from "@/engine/project/example";
 import { applyMarkdown, projectToMarkdown } from "@/engine/project/markdown";
+import { rigidDistribution, type RigidLine } from "@/engine/lateral/rigid";
+import { analyseProjectBuilding } from "@/engine/project/building";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import type { ShearWallResult } from "@/engine/members/shearWall";
+import { planSheets } from "@/lib/framingPlans";
 import { lateralFromModel, lateralGaps, takeLateral } from "@/lib/lateralModel";
 import { checkModel } from "@/lib/modelCheck";
 import { drawOn, type Target } from "@/lib/modelDraw";
@@ -180,14 +183,89 @@ describe("lateral model from the 3D model", () => {
 
   it("says what is missing for lateral loads", () => {
     let p = draw(box(), "shearWall", 0, SHEAR.slice(0, 3));
-    p = draw(p, "shearWall", 0, [seg(20, 10, 26, 16)]);
-    expect(of(p, "shearWall")[3].lineId).toBe("");
+    // 18° from X: a wall line of its own in X, and little use in Y
+    p = draw(p, "shearWall", 0, [seg(20, 10, 26, 12)]);
+    expect(of(p, "shearWall")[3].lineId).toBe(line(p, "X", 6).id);
     const text = checkModel(p, designProject(p))
       .filter((f) => f.kind === "Lateral")
       .map((f) => f.text);
-    expect(text).toHaveLength(2);
+    expect(text).toHaveLength(1);
     expect(text[0]).toContain("no shear wall runs in the Y direction");
-    expect(text[1]).toContain("at an angle");
+  });
+
+  it("a wall at an angle takes its projected share of the lines in X and Y", () => {
+    // across the corner at (50, 5): 4 ft along X and 4 ft along Y
+    const p = draw(house(), "shearWall", 0, [seg(46, 5, 50, 9)]);
+    const w = of(p, "shearWall")[5];
+    const [lx, ly] = [line(p, "X", 0), line(p, "Y", 40)];
+    expect(p.lateral!.lines).toHaveLength(4);
+    expect(w.skew).toEqual({ angle: 45, at: { x: 38, y: 2 }, lineId: ly.id, x: 0 });
+    expect([w.lineId, w.x]).toEqual([lx.id, 36]);
+    const d = designProject(p);
+    const at = (id: string) => d.lateral!.lines.find((l) => l.line.id === id)!;
+    const of1 = (m: Of<"shearWall">) => (d.outcomes.get(m.id)!.result as ShearWallResult).demand;
+    // by hand: 8 + 8 + 4 ft on the X line, 8 + 4 ft on the Y line; V = F × share / cos 45°
+    const [X, Y] = [(at(lx.id).Eh * 4) / 20 / Math.SQRT1_2, (at(ly.id).Eh * 4) / 12 / Math.SQRT1_2];
+    expect(of1(w).Eh).toBeCloseTo(Math.max(X + 0.3 * Y, 0.3 * X + Y), 0);
+    const [WX, WY] = [(at(lx.id).W * 4) / 20 / Math.SQRT1_2, (at(ly.id).W * 4) / 12 / Math.SQRT1_2];
+    expect(of1(w).W).toBeCloseTo(Math.max(WX, WY, 0.75 * (WX + WY)), 0);
+    // the straight walls keep the rest of their line
+    expect(of1(of(p, "shearWall")[0]).Eh).toBeCloseTo((at(lx.id).Eh * 8) / 20, 0);
+    expect(checkModel(p, d).filter((f) => f.kind === "Lateral")).toEqual([]);
+  });
+
+  it("a rigid diaphragm gives a wall at an angle a spring of its own", () => {
+    const p = draw(house(), "shearWall", 0, [seg(46, 5, 50, 9)]);
+    const d = designProject({ ...p, lateral: { ...p.lateral!, distribution: "rigid" } });
+    const w = of(p, "shearWall")[5];
+    const spring = d.lateral!.skewed![w.id];
+    const { demand } = d.outcomes.get(w.id)!.result as ShearWallResult;
+    expect([demand.Eh, demand.W]).toEqual([spring.Eh, spring.W]);
+    expect(spring.Eh).toBeGreaterThan(0);
+    // the walls in X hold at least the story shear, along X
+    const sum = d.lateral!.lines.filter((l) => l.line.dir === "X").reduce((s, l) => s + l.Eh, 0);
+    expect(sum).toBeGreaterThan(d.lateral!.rho * d.lateral!.stories[0].VE * 0.999);
+    const b = analyseProjectBuilding(p, designProject(p));
+    expect(b.compare.map((l) => l.name)).toContain(`${w.mark} at 45°`);
+    expect(b.skipped).toEqual([]);
+  });
+
+  it("springs at an angle: the same as lines at 0° and 90°, and by hand for a pair at ± 45°", () => {
+    const plan = { Lx: 40, Ly: 30 };
+    const lines: RigidLine[] = [
+      { id: "1", dir: "X", pos: 0, k: 9 },
+      { id: "2", dir: "X", pos: 30, k: 5 },
+      { id: "A", dir: "Y", pos: 0, k: 7 },
+      { id: "B", dir: "Y", pos: 40, k: 3 },
+    ];
+    const asSkew = lines.map((l) => ({
+      ...l,
+      skew: l.dir === "X" ? { angle: 0, at: { x: 11, y: l.pos } } : { angle: 90, at: { x: l.pos, y: 13 } },
+    }));
+    const run = (ls: RigidLine[], dir: "X" | "Y") => rigidDistribution(ls, 1000, dir, { x: 20, y: 15 }, plan, true);
+    for (const dir of ["X", "Y"] as const) {
+      const [a, b] = [run(lines, dir), run(asSkew, dir)];
+      a.lines.forEach((l, i) => expect(b.lines[i].total).toBeCloseTo(l.total, 6));
+      expect([b.J, b.e]).toEqual([expect.closeTo(a.J, 6), expect.closeTo(a.e, 6)]);
+    }
+    const pair = [45, -45].map((angle, i) => ({
+      id: `${i}`,
+      dir: "X" as const,
+      pos: 0,
+      k: 4,
+      skew: { angle, at: { x: 20, y: 15 } },
+    }));
+    for (const l of run(pair, "X").lines) expect(l.direct).toBeCloseTo(1000 / 2 / Math.SQRT1_2, 6);
+    // one wall at 45° beside one along Y: the load in X loads both
+    const [w, y] = run([pair[0], { id: "y", dir: "Y", pos: 20, k: 2 }], "X").lines;
+    expect([w.direct, y.direct]).toEqual([expect.closeTo(1000 * Math.SQRT2, 6), expect.closeTo(1000, 6)]);
+  });
+
+  it("the plans show the drawn walls once: wall lines taken from them are not drawn as walls too", () => {
+    const p = house();
+    const sheets = planSheets(p, designProject(p));
+    expect(sheets.some((x) => x.items.some((l) => l.m.kind === "wall"))).toBe(true);
+    expect(sheets.flatMap((x) => [...x.walls, ...x.belowWalls])).toEqual([]);
   });
 
   it("leaves a lateral model entered by hand alone until it is asked for", () => {

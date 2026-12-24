@@ -19,6 +19,7 @@ import {
   moveLocation,
   setLocation,
   shapeOfMember,
+  turned,
   type LocRef,
   type P2,
 } from "./modelEdit";
@@ -171,7 +172,7 @@ export function mirrorGroup(
 
 /**
  * Turn the selection about a point by deg (counter-clockwise on plan): moved (copies 0), or copied at
- * equal angles. Framing areas stay square to the grid, so they turn by 90 degrees only.
+ * equal angles.
  */
 export function rotateGroup(
   p: Project,
@@ -184,8 +185,6 @@ export function rotateGroup(
   if (!Number.isFinite(deg) || Math.abs(deg % 360) < 0.01) throw new Error("Rotate: enter an angle other than 0");
   if (!Number.isInteger(copies) || copies < 0 || copies > 100) throw new Error("Rotate: 0 to 100 copies");
   const areas = new Set(refs.filter((r) => shapeOfMember(p, r.id) === "area").map((r) => r.id));
-  if (areas.size && Math.abs(deg / 90 - Math.round(deg / 90)) > 1e-6)
-    throw new Error("Framing areas turn by 90, 180 or 270 degrees: their sides stay parallel to X and Y");
   const markOf = (id: string) => p.members.find((m) => m.id === id)!.mark;
   let q = p;
   let last = refs;
@@ -201,23 +200,18 @@ export function rotateGroup(
       const l = locations(p).find((x) => sameLoc(x, r))!;
       q = setLocation(q, made.refs[n], turn(l.a), turn(l.b), l.z);
     });
-    // a quarter turn swaps the span direction, which all locations of a mark share
-    if (Math.round((deg * (i || 1)) / 90) % 2)
-      for (const id of areas) {
-        const n = refs.findIndex((r) => r.id === id);
-        const to = q.members.find((m) => m.id === made.refs[n].id)!;
-        if (!to.plan?.dir) continue;
-        const mine = made.refs.filter((r) => r.id === to.id).length;
-        if (mine !== 1 + (to.plan.also?.length ?? 0))
-          throw new Error(
-            `The span of ${markOf(id)} turns too: use new marks, or give this location its own mark first`,
-          );
-        const dir = to.plan.dir === "X" ? "Y" : "X";
-        q = {
-          ...q,
-          members: q.members.map((m) => (m === to ? ({ ...m, plan: { ...m.plan!, dir } } as MemberSpec) : m)),
-        };
-      }
+    // the span direction and the angle are shared by all locations of a mark
+    for (const id of areas) {
+      const n = refs.findIndex((r) => r.id === id);
+      const to = q.members.find((m) => m.id === made.refs[n].id)!;
+      const pl = to.plan!;
+      const next = turned(pl, (pl.angle ?? 0) + deg * (i || 1));
+      if (next.dir === pl.dir && (next.angle ?? 0) === (pl.angle ?? 0)) continue;
+      const mine = made.refs.filter((r) => r.id === to.id).length;
+      if (mine !== 1 + (pl.also?.length ?? 0))
+        throw new Error(`The span of ${markOf(id)} turns too: use new marks, or give this location its own mark first`);
+      q = { ...q, members: q.members.map((m) => (m === to ? ({ ...m, plan: { ...pl, ...next } } as MemberSpec) : m)) };
+    }
     last = made.refs;
   }
   return { project: q, refs: last };

@@ -128,8 +128,10 @@ const common = {
    * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
    * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a
    * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
-   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area;
-   * roof the roof form of a rafter area (hip: all four sides slope); a retaining wall holds its soil on
+   * top of footing; dir the span direction of a framing area; angle its own X and Y turned from the plan's,
+   * degrees counter-clockwise (x1, y1 and x2, y2 stay its opposite corners); rise the peak rise of a truss /
+   * rafter area; roof the roof form of a rafter area (hip: all four sides slope; shed: one slope, up from the
+   * side of (x1, y1) to the side of (x2, y2)); a retaining wall holds its soil on
    * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
    * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z;
    * s0: for a beam drawn longer than its design span (part of it seated on a wall), where the design's
@@ -143,8 +145,9 @@ const common = {
       y2: num.optional(),
       z: num.default(0),
       dir: z.enum(["X", "Y"]).optional(),
+      angle: num.optional(),
       rise: nonneg.optional(),
-      roof: z.enum(["gable", "hip"]).optional(),
+      roof: z.enum(["gable", "hip", "shed"]).optional(),
       s0: nonneg.optional(),
       also: z
         .array(z.object({ x1: num, y1: num, x2: num.optional(), y2: num.optional(), z: num.optional() }))
@@ -296,6 +299,8 @@ export const beamSpecSchema = z.object({
   ...common,
   role: z.enum(["beam", "header", "ridge", "flush", "dropped"]),
   material: woodMaterialSchema,
+  /** a sloped beam: rise in 12 from end 1 up to end 2; the spans are horizontal */
+  pitch: nonneg.optional(),
   spans: z.array(pos).min(1).max(3),
   leftCantilever: nonneg.optional(),
   rightCantilever: nonneg.optional(),
@@ -547,6 +552,13 @@ export const shearWallSpecSchema = z.object({
   windService: z.object({ factor: pos, limitN: pos }),
   /** start position along the wall line, ft (for the collector force profile) */
   x: nonneg.optional(),
+  /**
+   * a wall at an angle (degrees from X) works along its line `lineId` by its projected length, and along a second
+   * line at right angles to it (`lineId`, `x` here) where one passes. `at`: its middle, ft from the building corner
+   */
+  skew: z
+    .object({ angle: num, at: z.object({ x: num, y: num }), lineId: z.string().optional(), x: nonneg.optional() })
+    .optional(),
   /** force transfer around one opening (FTAO) */
   opening: z.object({ L1: pos, Lo: pos, L2: pos, ha: pos, hb: nonneg, strapId: z.string().optional() }).optional(),
   /** perforated shear wall (SDPWS 4.3.3.5): full-height segments with the openings between them */

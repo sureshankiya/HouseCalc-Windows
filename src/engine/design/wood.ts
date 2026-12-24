@@ -104,6 +104,11 @@ export interface WoodBeamInput {
   crOverride?: number;
   /** sawn lumber braced per the NDS 4.4.1.2 approximate rules → C_L = 1.0 (bracing noted on the sheet) */
   rule441?: boolean;
+  /**
+   * cos θ of a sloped beam, analysed on its horizontal projection: vertical loads and reactions, M and V as of the
+   * level beam (V ≥ the shear across the slope); self weight and the vertical deflection grow by 1 / cos θ
+   */
+  cosSlope?: number;
   /** S_DS for the ASCE 7 §2.4.5 seismic combinations, when E acts on the member */
   SDS?: number;
   nds: "NDS-2018" | "NDS-2024";
@@ -450,9 +455,10 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
   const g = input.geometry;
   const total = memberLength(g);
 
+  const cos = input.cosSlope ?? 1;
   const loads: BeamLoad[] = [...input.loads];
   if (input.includeSelfWeight)
-    loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: mat.selfWeight, label: "Self weight" });
+    loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: mat.selfWeight / cos, label: "Self weight" });
 
   // service factors
   const wet = input.conditions.wetService;
@@ -482,7 +488,7 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
   const Eprime = mat.E * CM.E * Ct * CiE;
   const EminPrime = mat.EminStab * CM.E * Ct * CiE;
 
-  const analysis = analyseBeam(g, Eprime * mat.I, loads);
+  const analysis = analyseBeam(g, Eprime * mat.I * cos, loads);
   const present: Partial<Record<LoadType, boolean>> = {};
   for (const t of LOAD_TYPES)
     present[t] = loads.some(

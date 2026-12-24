@@ -148,7 +148,13 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         small
         head={["Story", "Line", "Dir.", "Position (ft)", "k (lb/in)"]}
         align={["left", "left", "center", "right", "right"]}
-        rows={inp.lines.map((l) => [name(l.storyId), l.name, l.dir, f2(l.pos), f0(l.k)])}
+        rows={inp.lines.map((l) => [
+          name(l.storyId),
+          l.name,
+          l.skew ? `${fmt(l.skew.angle, 1)}°` : l.dir,
+          l.skew ? `${f2(l.skew.at.x)}, ${f2(l.skew.at.y)}` : f2(l.pos),
+          f0(l.k),
+        ])}
       />
       <DataTable
         caption="Story stiffness and center of rigidity"

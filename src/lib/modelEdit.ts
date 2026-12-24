@@ -11,8 +11,8 @@
 
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
-import { instances, MAX_GAP, PLAN_TOL, type Inst } from "./loadPath";
-import { dressed } from "./model3d";
+import { instances, liftAt, MAX_GAP, PLAN_TOL, topAt, type Inst } from "./loadPath";
+import { areaBox, dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
 
 export type P2 = [number, number];
@@ -320,6 +320,10 @@ export interface DrawOptions {
   height: number;
   /** area framing: span direction (default: the shorter side, as joists span) */
   dir?: "X" | "Y";
+  /** area framing: its sides turned from X and Y, degrees counter-clockwise */
+  angle?: number;
+  /** rafters: one slope up from the first corner, or four; default two */
+  roof?: "hip" | "shed";
   /** beams, framing areas, footings: top (truss / rafter: bearing) this far above the datum, ft (− below) */
   offset?: number;
 }
@@ -331,10 +335,16 @@ function depthFt(m: MemberSpec): number {
   return 0;
 }
 
+/** length of a framing area along its members, ft */
+const spanOf = (pl: Partial<Plan> | undefined, a: P2, b: P2) => {
+  const { s } = areaBox(pl, a, b);
+  return s[1] - s[0];
+};
+
 /** the design lengths of a member set from a drawn location (a single span; others kept) */
-function sized(m: MemberSpec, a: P2, b: P2, dir: "X" | "Y" | undefined, height?: number): MemberSpec {
+function sized(m: MemberSpec, a: P2, b: P2, pl: Partial<Plan> | undefined, height?: number): MemberSpec {
   const L = r3(dist(a, b));
-  const ext = dir === "Y" ? Math.abs(b[1] - a[1]) : Math.abs(b[0] - a[0]);
+  const ext = spanOf(pl, a, b);
   switch (m.kind) {
     case "beam":
     case "steelBeam":
@@ -350,7 +360,7 @@ function sized(m: MemberSpec, a: P2, b: P2, dir: "X" | "Y" | undefined, height?:
       } as MemberSpec;
     }
     case "rafter":
-      return ext > 0 ? { ...m, run: r3(ext / 2) } : m;
+      return ext > 0 ? { ...m, run: r3(pl?.roof === "shed" ? ext : ext / 2) } : m;
     case "woodTruss":
     case "truss":
       if (!(ext > 0)) return m;
@@ -395,6 +405,13 @@ export function toSeg(q: P2, a: P2, b: P2): number {
 
 const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
 
+/** a plan point within a drawn framing area, or tol (ft) outside it */
+export function inArea({ m, a, b }: { m: MemberSpec; a: P2; b: P2 }, q: P2, tol = 0): boolean {
+  const box = areaBox(m.plan, a, b);
+  const [s, c] = box.of(q);
+  return s >= box.s[0] - tol && s <= box.s[1] + tol && c >= box.c[0] - tol && c <= box.c[1] + tol;
+}
+
 /**
  * Clear height from a base elevation at a plan point up to the underside of the lowest member drawn
  * above it (a beam or wall over the point, a framing area over it, a post standing on it), ft; undefined
@@ -411,14 +428,9 @@ export function clearHeight(
   for (const i of all) {
     if (i.m.id === skip || i.bottom < z + 1) continue;
     const pl = i.m.plan!;
-    const over = AREA.has(i.m.kind)
-      ? at[0] >= Math.min(i.a[0], i.b[0]) - PLAN_TOL &&
-        at[0] <= Math.max(i.a[0], i.b[0]) + PLAN_TOL &&
-        at[1] >= Math.min(i.a[1], i.b[1]) - PLAN_TOL &&
-        at[1] <= Math.max(i.a[1], i.b[1]) + PLAN_TOL
-      : toSeg(at, i.a, i.b) <= PLAN_TOL;
+    const over = AREA.has(i.m.kind) ? inArea(i, at, PLAN_TOL) : toSeg(at, i.a, i.b) <= PLAN_TOL;
     // a member standing above starts at its base; anything else at the underside of its pieces
-    if (over) lo = Math.min(lo, STANDING_KINDS.has(i.m.kind) ? pl.z : i.bottom);
+    if (over) lo = Math.min(lo, STANDING_KINDS.has(i.m.kind) ? pl.z : i.bottom + liftAt(i, at));
   }
   return Number.isFinite(lo) ? r3(lo - z) : undefined;
 }
@@ -437,10 +449,6 @@ function clearOver(p: Project, a: P2, b: P2, z: number, skip?: string, all: Inst
   }
   return [...n].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0]?.[0];
 }
-
-/** span direction of an area: entered, else along the shorter side */
-const areaDir = (a: P2, b: P2, dir?: "X" | "Y"): "X" | "Y" =>
-  dir ?? (Math.abs(b[0] - a[0]) <= Math.abs(b[1] - a[1]) ? "X" : "Y");
 
 /**
  * Draw a new member on a level: template, plan location and the design length from the drawn geometry.
@@ -462,20 +470,27 @@ export function drawMember(
   const shape = DRAW_SHAPE[kind];
   const end = shape === "point" ? a : (b ?? a);
   if (shape !== "point" && dist(a, end) < 0.25) throw new Error("Pick a second point at least 3 in. from the first");
-  if (shape === "area" && (Math.abs(end[0] - a[0]) < 0.25 || Math.abs(end[1] - a[1]) < 0.25))
+  const angle = (shape === "area" && o.angle) || undefined;
+  const box = shape === "area" ? areaBox({ angle }, a, end) : undefined;
+  if (box && (box.s[1] - box.s[0] < 0.25 || box.c[1] - box.c[0] < 0.25))
     throw new Error("An area needs two opposite corners");
-  const dir = shape === "area" ? areaDir(a, end, o.dir) : undefined;
+  const roof = base.kind === "rafter" ? o.roof : undefined;
+  // no direction chosen: joists span the shorter side (box: the longer; X for a square)
+  const short = box && (box.s[1] - box.s[0] - (box.c[1] - box.c[0]) < 1e-9 ? "X" : box.dir === "X" ? "Y" : "X");
+  const area = box ? { dir: o.dir ?? short, angle, roof } : undefined;
   // walls and posts: up to what is drawn above them, else the story height less the floor framing above
   const h = STANDING_KINDS.has(base.kind)
     ? (clearOver(p, a, end, o.z) ?? o.height - floorAbove(p, levelId))
     : undefined;
-  let m = sized(base, a, end, dir, h);
+  let m = sized(base, a, end, area, h);
   if (m.kind === "footing" && shape === "line") m = { ...m, type: "strip" };
   // roof framing: peak rise from the pitch over half the width (gable), trusses over the span
-  const ext = dir === "Y" ? Math.abs(end[1] - a[1]) : Math.abs(end[0] - a[0]);
+  const ext = spanOf(area, a, end);
+  // a shed roof bears on a beam or wall at its high side
+  if (m.kind === "rafter" && roof === "shed") m = { ...m, ridge: "beam", gable: false };
   const rise =
     m.kind === "rafter"
-      ? r3((m.rise / 12) * (ext / 2))
+      ? r3((m.rise / 12) * m.run)
       : m.kind === "woodTruss"
         ? r3((m.pitch / 12) * (ext / 2))
         : m.kind === "truss"
@@ -486,7 +501,9 @@ export function drawMember(
     y1: r3(a[1]),
     ...(shape === "point" ? {} : { x2: r3(end[0]), y2: r3(end[1]) }),
     z: planZ(m, o),
-    ...(dir ? { dir } : {}),
+    ...(area?.dir ? { dir: area.dir } : {}),
+    ...(angle ? { angle: r3(angle) } : {}),
+    ...(roof ? { roof } : {}),
     ...(rise !== undefined ? { rise } : {}),
   };
   m = { ...m, plan, description: m.description || `Drawn in the 3D model` } as MemberSpec;
@@ -635,6 +652,19 @@ export function arrayLocation(
   return r;
 }
 
+/** how far a line is turned from the nearer of X and Y, degrees counter-clockwise */
+export const skewOf = (a: P2, b: P2): number => {
+  const deg = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+  return r3(deg - 90 * Math.round(deg / 90)) || 0;
+};
+
+/** span direction and angle of a framing area whose own X is turned to `deg`: within 45 degrees of X or Y */
+export function turned(pl: Pick<Plan, "dir" | "angle">, deg: number): Pick<Plan, "dir" | "angle"> {
+  const q = Math.round(deg / 90);
+  const swap = q % 2 !== 0 && pl.dir;
+  return { dir: swap ? (pl.dir === "X" ? "Y" : "X") : pl.dir, angle: r3(deg - 90 * q) || undefined };
+}
+
 /** mirrored copy of one location about the plan line a–b */
 export function mirrorLocation(
   p: Project,
@@ -646,11 +676,21 @@ export function mirrorLocation(
   const len = dist(a, b);
   if (len < 0.25) throw new Error("Mirror line: two points at least 3 in. apart");
   const u: P2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-  if (shapeOfMember(p, ref.id) === "area" && Math.min(Math.abs(u[0]), Math.abs(u[1])) > 0.001)
-    throw new Error("Framing areas mirror about a line parallel to X or Y");
   const m = p.members.find((x) => x.id === ref.id);
   const c = m && getLoc(m, ref.k);
   if (!m || !c) return { project: p, id: ref.id };
+  // a line at φ takes a direction α to 2φ − α
+  const turn =
+    m.plan && shapeOfMember(p, ref.id) === "area"
+      ? turned(m.plan, (2 * Math.atan2(u[1], u[0]) * 180) / Math.PI - (m.plan.angle ?? 0))
+      : {};
+  if (
+    mode === "typical" &&
+    m.plan &&
+    (turn.dir !== m.plan.dir || (turn.angle ?? 0) !== (m.plan.angle ?? 0)) &&
+    "dir" in turn
+  )
+    throw new Error(`The span of ${m.mark} turns too: use new marks for the copies`);
   const flip = (x: number, y: number): P2 => {
     const t = (x - a[0]) * u[0] + (y - a[1]) * u[1];
     return [r3(2 * (a[0] + t * u[0]) - x), r3(2 * (a[1] + t * u[1]) - y)];
@@ -669,7 +709,9 @@ export function mirrorLocation(
       return {
         ...x,
         plan:
-          r.id !== ref.id ? { ...pl, ...set(pl) } : { ...pl, also: [...also.slice(0, -1), set(also[also.length - 1])] },
+          r.id !== ref.id
+            ? { ...pl, ...set(pl), ...turn }
+            : { ...pl, also: [...also.slice(0, -1), set(also[also.length - 1])] },
       } as MemberSpec;
     }),
   };
@@ -761,11 +803,9 @@ export const isFlush = (beam: Inst, joists: Inst) => beam.top > joists.bottom + 
 
 /** the line through the middle of a framing area along its members (no direction entered: the longer side) */
 export function centreline({ m, a, b }: Inst): { a: P2; b: P2 } {
-  const dir = m.plan?.dir ?? (Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? "X" : "Y");
-  const mid: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const lo = (c: 0 | 1) => Math.min(a[c], b[c]);
-  const hi = (c: 0 | 1) => Math.max(a[c], b[c]);
-  return dir === "X" ? { a: [lo(0), mid[1]], b: [hi(0), mid[1]] } : { a: [mid[0], lo(1)], b: [mid[0], hi(1)] };
+  const { s, c, at } = areaBox(m.plan, a, b);
+  const mid = (c[0] + c[1]) / 2;
+  return { a: at(s[0], mid), b: at(s[1], mid) };
 }
 
 /**
@@ -784,23 +824,27 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const off = (q: P2) => (q[0] - me.a[0]) * u[1] - (q[1] - me.a[1]) * u[0];
   const ts: number[] = [];
   for (const i of all) {
-    if (i.m.id === m.id || i.top < me.bottom - MAX_GAP) continue;
-    if (area && (i.m.kind === "post" || i.m.kind === "steelColumn")) continue;
-    if (i.m.kind === "post" || i.m.kind === "steelColumn") {
+    if (i.m.id === m.id) continue;
+    const post = i.m.kind === "post" || i.m.kind === "steelColumn";
+    if (post) {
+      if (area || i.top < me.bottom + liftAt(me, i.a) - MAX_GAP) continue;
       // a post drawn to the story height still carries the beam it reaches
       if (i.bottom < me.bottom - 1 && Math.abs(off(i.a)) <= PLAN_TOL) ts.push(along(i.a));
       continue;
     }
-    const beam = i.m.kind === "beam" || i.m.kind === "steelBeam";
-    const flush = area && beam && isFlush(i, me);
-    const below = STANDING_KINDS.has(i.m.kind) ? i.bottom < me.bottom - 1 : beam && i.top <= me.bottom + 0.1;
-    if (!below && !flush) continue;
     const [o1, o2] = [off(i.a), off(i.b)];
     // it crosses the line, or ends on it, at an angle
     if (Math.abs(o1 - o2) < 0.2 * dist(i.a, i.b) || Math.min(o1, o2) > PLAN_TOL || Math.max(o1, o2) < -PLAN_TOL)
       continue;
     const t = Math.max(0, Math.min(1, o1 / (o1 - o2)));
     const x = along(i.a) + t * (along(i.b) - along(i.a));
+    const beam = i.m.kind === "beam" || i.m.kind === "steelBeam";
+    const flush = area && beam && isFlush(i, me);
+    // where they cross: either one may slope
+    const here: P2 = [me.a[0] + u[0] * x, me.a[1] + u[1] * x];
+    const [mine, top] = [me.bottom + liftAt(me, here), topAt(i, here)];
+    const below = STANDING_KINDS.has(i.m.kind) ? i.bottom < me.bottom - 1 : beam && top <= mine + 0.1;
+    if (top < mine - MAX_GAP || (!below && !flush)) continue;
     if (below || x < 0.5 || x > L - 0.5) ts.push(x);
   }
   const at: number[] = [];
@@ -832,8 +876,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
     const a: P2 = [pl.x1, pl.y1];
     const b: P2 = [pl.x2, pl.y2 ?? pl.y1];
     const L = dist(a, b);
-    const dir = pl.dir ?? (Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? "X" : "Y");
-    const ext = dir === "Y" ? Math.abs(b[1] - a[1]) : Math.abs(b[0] - a[0]);
+    const ext = spanOf(pl, a, b);
     const add = (field: string, drawn: number, design: number, settable: boolean) => {
       if (Math.abs(drawn - design) > tol)
         out.push({ id: m.id, mark: m.mark, field, drawn: r3(drawn), design: r3(design), settable });
@@ -875,7 +918,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
         break;
       }
       case "rafter":
-        if ((pl.rise ?? 0) > 0) add("run", ext / 2, m.run, true);
+        if ((pl.rise ?? 0) > 0) add("run", pl.roof === "shed" ? ext : ext / 2, m.run, true);
         break;
       case "woodTruss":
       case "truss":
@@ -923,7 +966,6 @@ export function setLengthFromModel(p: Project, c: LengthCheck): Project {
     const pl = m.plan!;
     const a: P2 = [pl.x1, pl.y1];
     const b: P2 = [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1];
-    // as the 3D model reads an area without a direction: along its longer side
-    return sized(m, a, b, pl.dir ?? (Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? "X" : "Y"));
+    return sized(m, a, b, pl);
   });
 }

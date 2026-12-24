@@ -58,6 +58,8 @@ export interface BeamInput {
   spans: number[];
   leftCantilever?: number;
   rightCantilever?: number;
+  /** sloped beam: rise in 12, up from the first end; the spans are horizontal */
+  pitch?: number;
   area: AreaLoad[];
   walls: WallAbove[];
   extra: ExtraLoad[];
@@ -133,6 +135,7 @@ function woodInput(ctx: DesignContext, b: BeamInput, loads: BeamLoad[], material
     defl: { live: lim.live, total: lim.total },
     Kcr: b.Kcr ?? ctx.Kcr,
     crOverride: b.crOverride,
+    cosSlope: b.pitch ? Math.cos(Math.atan(b.pitch / 12)) : undefined,
     SDS: ctx.SDS,
     nds: ndsOf(ctx),
     asce7: asce7Of(ctx),
@@ -229,6 +232,14 @@ export function designBeam(ctx: DesignContext, input: BeamInput): BeamResult {
     design.checks.push(...op.checks);
     for (const l of op.lines) design.assumptions.push(fromDefault("Notches and holes", l, "NDS 3.1.2, 3.4.3, 4.4.3"));
   }
+  if (b.pitch)
+    design.assumptions.push(
+      fromDefault(
+        "Sloped beam",
+        `Slope ${fmt(b.pitch, 2)}:12 up from support A; analyzed on its horizontal projection (vertical loads and reactions), self weight and vertical deflection divided by cos θ = ${fmt(Math.cos(Math.atan(b.pitch / 12)), 3)}`,
+        "statics",
+      ),
+    );
   design.pass = design.checks.every((c) => c.pass);
   design.governing = governingCheck(design.checks);
   if (b.material.kind === "scl") flags.push("SCL design values per manufacturer ESR — VERIFY");

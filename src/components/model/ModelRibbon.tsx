@@ -38,6 +38,7 @@ const MEMBER_ICON: LucideIcon[] = [
   icon("joists", "M7 5h14l-4 14H3z", "M10.5 5l-4 14", "M14 5l-4 14", "M17.5 5l-4 14"),
   icon("footing", "M9 3h6v9H9z", "M4 12h16v7H4z"),
 ];
+const CUT_ICON = icon("cut", "M3 3h18v18H3z", "M8 8h8v8H8z", "M8 8l8 8", "M16 8l-8 8");
 const MODIFY: [Tool, LucideIcon][] = [
   ["move", Move],
   ["copy", Copy],
@@ -107,6 +108,14 @@ export function ModelRibbon({
           on={on("opening")}
           disabled={!hasMembers}
           onClick={() => tools.use("opening")}
+        />
+        <Command
+          icon={CUT_ICON}
+          label="Floor opening"
+          title={TOOL_TIP.cut}
+          on={on("cut")}
+          disabled={!hasMembers}
+          onClick={() => tools.use("cut")}
         />
       </RibbonGroup>
       <RibbonGroup name="3 · Modify">

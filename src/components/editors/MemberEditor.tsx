@@ -63,7 +63,9 @@ import { DIAPHRAGM_ROWS } from "@/engine/data/diaphragm";
 import { SHEATHING, edgeSpacings, panel1532Shear } from "@/engine/data/sdpws";
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { BARS } from "@/engine/design/concrete";
+import { along, onLine } from "@/engine/project/skew";
 import { newId } from "@/engine/project/templates";
+import { areaBox } from "@/lib/model3d";
 import {
   AddButton,
   Check,
@@ -1305,6 +1307,9 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
           </Field>
           <Field label="Bottom-edge unbraced length (ft)">
             <NumberInput value={m.luBottom} min={0} onChange={(v) => upd({ luBottom: v ?? 0 })} />
+          </Field>
+          <Field label="Slope, rise in 12 (blank = level)" hint="Up from end 1 to end 2; the spans are horizontal">
+            <NumberInput value={m.pitch} allowEmpty min={0} onChange={(v) => upd({ pitch: v || undefined })} />
           </Field>
         </Grid>
       </Section>
@@ -2647,8 +2652,14 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
         <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
         {auto ? (
           <Hint>
-            From the 3D model: {lines.find((l) => l.id === m.lineId)?.name ?? "no wall line (at an angle to X and Y)"},{" "}
-            {fmtFtIn(m.x ?? 0)} to {fmtFtIn((m.x ?? 0) + m.b)} from the building corner
+            From the 3D model: {m.skew ? `at ${m.skew.angle}° to X, on ` : ""}
+            {lines
+              .filter((l) => onLine(m, l.id))
+              .map((l) => {
+                const x = (l.id === m.lineId ? m.x : m.skew?.x) ?? 0;
+                return `${l.name}, ${fmtFtIn(x)} to ${fmtFtIn(x + m.b * along(m, l.dir))} from the building corner`;
+              })
+              .join("; ") || "no wall line"}
             {above ? `; ${above.mark} stands on it` : ""}.
           </Hint>
         ) : (
@@ -7192,11 +7203,19 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
   const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
-  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0", label: string) => (
+  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (
     <Field label={label}>
       <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
     </Field>
   );
+  /** a slope of the whole width bears on a wall or beam at its high side; two slopes meet at the ridge */
+  const setRoof = (roof: "gable" | "hip" | "shed") => {
+    if (m.kind !== "rafter" || !pl || pl.x2 === undefined || pl.y2 === undefined) return set({ roof });
+    const { s } = areaBox(pl, [pl.x1, pl.y1], [pl.x2, pl.y2]);
+    const run = Math.round((s[1] - s[0]) * (roof === "shed" ? 1000 : 500)) / 1000;
+    const plan = { ...pl, roof, rise: Math.round((m.rise / 12) * run * 1000) / 1000 };
+    upd({ plan, run, ...(roof === "shed" ? { ridge: "beam", gable: false } : {}) } as Partial<MemberSpec>);
+  };
   return (
     <details className="rounded-md border border-border p-2" open={!!pl}>
       <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
@@ -7228,6 +7247,7 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
               />
             </Field>
           ) : null}
+          {area ? n("angle", "Angle of the area (°)") : null}
           {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
           {m.kind === "beam" || m.kind === "steelBeam"
             ? n("s0", "Design span starts at (ft along; blank = centered)")
@@ -7239,8 +7259,9 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
                 options={[
                   { value: "gable", label: "Gable (two slopes)" },
                   { value: "hip", label: "Hip (four slopes)" },
+                  { value: "shed", label: "One slope, low at corner 1" },
                 ]}
-                onChange={(v) => set({ roof: v })}
+                onChange={setRoof}
               />
             </Field>
           ) : null}

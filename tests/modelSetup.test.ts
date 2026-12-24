@@ -5,7 +5,7 @@ import { padenDriveProject } from "@/engine/project/padenDrive";
 import type { JoistSpec, MemberSpec, PostSpec, Project, WallSpec } from "@/engine/project/schema";
 import { projectSchema } from "@/engine/project/schema";
 import { findLoadPath, takedown } from "@/lib/loadPath";
-import { buildModel3D } from "@/lib/model3d";
+import { areaBox, buildModel3D } from "@/lib/model3d";
 import { addPacks } from "@/lib/modelBuilder";
 import { checkModel, drawingSlips } from "@/lib/modelCheck";
 import { addOpening, alignToGrid, drawOn, moveJoint, type DrawSettings } from "@/lib/modelDraw";
@@ -166,7 +166,7 @@ describe("rotate", () => {
     expect(down(frame).length).toBeGreaterThan(0);
     expect(down(r)).toEqual(down(frame));
   });
-  it("copies about a point at equal angles; areas turn by quarters only", () => {
+  it("copies about a point at equal angles; areas turn with their span", () => {
     const beam = refs(frame, "beam").slice(0, 1);
     const r = rotateGroup(frame, beam, [0, 0], 30, 2, "new");
     const a = locations(r.project).find((l) => l.id === r.refs[0].id)!;
@@ -174,7 +174,14 @@ describe("rotate", () => {
     const angle = (l: { a: P2; b: P2 }) => (Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI;
     expect(angle(a) - angle(o)).toBeCloseTo(60, 1);
     expect(r.project.members.length).toBe(frame.members.length + 2);
-    expect(() => rotateGroup(frame, refs(frame, "joist"), [0, 0], 45, 0, "new")).toThrow(/90/);
+    const turned = rotateGroup(frame, refs(frame, "joist"), [0, 0], 30, 0, "new").project;
+    const [j, was] = [turned, frame].map((p) => locations(p).find((l) => l.m.kind === "joist")!);
+    expect([j.m.plan!.angle, j.m.plan!.dir]).toEqual([30, was.m.plan!.dir]);
+    const size = (l: typeof j) => {
+      const { s, c } = areaBox(l.m.plan, l.a, l.b);
+      return [s[1] - s[0], c[1] - c[0]].map((v) => Math.round(v * 100) / 100);
+    };
+    expect(size(j)).toEqual(size(was));
     expect(() => rotateGroup(frame, beam, [0, 0], 0, 1, "new")).toThrow(/angle/);
   });
 });

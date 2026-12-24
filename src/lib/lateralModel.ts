@@ -20,14 +20,17 @@ import { cmuSelfWeight } from "@/engine/design/masonry";
 import { defaultLateral } from "@/engine/project/lateral";
 import type { LateralSpec, MemberSpec, Project, ShearWallSpec } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
+import { onLine } from "@/engine/project/skew";
 import { hostOf } from "./loadPath";
 import { ownMark } from "./modelDraw";
-import { locations, type Located, type LocRef } from "./modelEdit";
+import { areaBox, areaCorners } from "./model3d";
+import { locations, toSeg, type Located, type LocRef } from "./modelEdit";
 
 type Line = LateralSpec["lines"][number];
 type WeightItem = LateralSpec["stories"][number]["items"][number];
 type Of<K extends MemberSpec["kind"]> = Extract<MemberSpec, { kind: K }>;
-type Wall = Located & { bottom: number; len: number; dir?: Dir };
+/** `dir`: the way it runs, X or Y; none at an angle, then `angle` in degrees from X (−90 to 90) */
+type Wall = Located & { bottom: number; len: number; dir?: Dir; angle: number };
 
 /** shear walls closer than this across their direction act as one line, ft */
 const SAME_LINE = 2;
@@ -58,7 +61,8 @@ function drawnWalls(p: Project): { walls: Wall[]; others: Wall[]; structureId?: 
     const len = Math.hypot(dx, dy);
     if (!WALLS.has(l.m.kind) || len < 0.25) return [];
     const dir = dy <= SKEW * len ? "X" : dx <= SKEW * len ? "Y" : undefined;
-    return [{ ...l, bottom: l.z, len, dir }];
+    const turn = (Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI;
+    return [{ ...l, bottom: l.z, len, dir, angle: r3(turn > 90 ? turn - 180 : turn <= -90 ? turn + 180 : turn) }];
   });
   const shear = all.filter((w) => w.m.kind === "shearWall");
   const by = new Map<string, number>();
@@ -100,9 +104,8 @@ const areasOf = (p: Project, structureId: string | undefined): Area[] =>
   locations(p)
     .filter((l) => (ROOFS.has(l.m.kind) || FLOORS.has(l.m.kind)) && l.m.structureId === structureId)
     .map((l) => {
-      const [dx, dy] = [Math.abs(l.b[0] - l.a[0]), Math.abs(l.b[1] - l.a[1])];
-      const dir = l.m.plan!.dir ?? (dx >= dy ? "X" : "Y");
-      return { ...l, dir, ext: dir === "X" ? dx : dy, width: dir === "X" ? dy : dx };
+      const { s, c, u } = areaBox(l.m.plan, l.a, l.b);
+      return { ...l, dir: Math.abs(u[0]) >= Math.abs(u[1]) ? "X" : "Y", ext: s[1] - s[0], width: c[1] - c[0] };
     });
 
 /** slope (in 12) and rise of a drawn roof area */
@@ -128,8 +131,9 @@ function areaItems(p: Project, areas: Area[], pitch: number, top: boolean): Weig
   for (const a of areas) {
     const plan = a.ext * a.width;
     const eave = "overhang" in a.m ? a.m.overhang : 0;
-    // a hip has eaves on its ends too
-    const roof = (a.ext + 2 * eave) * (a.width + (a.m.plan!.roof === "hip" ? 2 * eave : 0));
+    // a hip has eaves on its ends too, a single slope at its low side only
+    const form = a.m.plan!.roof;
+    const roof = (a.ext + (form === "shed" ? 1 : 2) * eave) * (a.width + (form === "hip" ? 2 * eave : 0));
     const add = (kind: "Roof" | "Ceiling" | "Floor", ref: { assemblyId?: string; psf?: number; basis?: string }) => {
       const as = assembly(ref.assemblyId);
       if (!as && !(ref.psf && ref.psf > 0)) return;
@@ -287,7 +291,7 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
   const roofs = areas.filter((a) => ROOFS.has(a.m.kind));
   const extent = (c: 0 | 1, from: Located[]) => from.flatMap((l) => [l.a[c], l.b[c]]);
   const [x, y] = ([0, 1] as const).map((c) => {
-    const v = extent(c, [...walls, ...roofs]);
+    const v = [...extent(c, walls), ...roofs.flatMap((l) => areaCorners(areaBox(l.m.plan, l.a, l.b)).map((q) => q[c]))];
     const [lo, hi] = [Math.min(...v), Math.max(...v)];
     // one wall drawn so far has no width: the plan entered before stays until there is one
     return hi - lo >= 1 ? { lo: r3(lo), L: r3(hi - lo) } : { lo: r3(lo), L: c ? lat.Ly : lat.Lx };
@@ -330,7 +334,9 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
     ];
   });
 
-  // wall lines: the shear walls of a story and direction that stand in one line
+  // wall lines: the shear walls of a story and direction that stand in one line. A wall at an angle works along the
+  // line in X and the line in Y that pass within SAME_LINE of its middle, by its projected length. Where there is
+  // none, it makes a line of its own in the direction it runs along more
   interface Group {
     story: number;
     dir: Dir;
@@ -348,8 +354,19 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
         if (last && across(w, dir) - across(last.walls[0], dir) <= SAME_LINE) last.walls.push(w);
         else out.push({ story, dir, pos: 0, walls: [w] });
       }
+      const skewed = f.walls.filter((w) => w.m.kind === "shearWall" && !w.dir);
+      for (const w of skewed) {
+        const off = (g: Group) => Math.min(...g.walls.map((o) => Math.abs(across(o, dir) - across(w, dir))));
+        const near = [...out].sort((a, b) => off(a) - off(b))[0];
+        const along = Math.abs(Math[dir === "X" ? "cos" : "sin"]((w.angle * Math.PI) / 180));
+        if (near && off(near) <= SAME_LINE) near.walls.push(w);
+        else if (along > 0.7) out.push({ story, dir, pos: 0, walls: [w] });
+      }
       for (const g of out) {
-        const mean = sum(g.walls.map((w) => across(w, dir) * w.len)) / sum(g.walls.map((w) => w.len));
+        const own = g.walls.filter((w) => w.dir);
+        const mean =
+          sum((own.length ? own : g.walls).map((w) => across(w, dir) * w.len)) /
+          sum((own.length ? own : g.walls).map((w) => w.len));
         g.pos = r3(Math.max(0, mean - corner(dir)));
       }
       return out;
@@ -363,7 +380,7 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
   const pairs = groups
     .flatMap((g) =>
       lat.lines.map((l) => {
-        const n = g.walls.filter((w) => (w.m as ShearWallSpec).lineId === l.id).length;
+        const n = g.walls.filter((w) => onLine(w.m, l.id)).length;
         return { g, l, n, d: far(g, l) };
       }),
     )
@@ -470,26 +487,38 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
 
   // each shear wall: its line and place, the shear wall standing on it, the bearing wall it is a part of
   const patch = new Map<string, Partial<ShearWallSpec>>();
-  // at an angle, or in another building: on no line, until it is drawn along one
+  // in another building: on no line
   for (const m of p.members)
-    if (m.kind === "shearWall" && m.plan) patch.set(m.id, { lineId: "", x: undefined, upliftFrom: undefined });
+    if (m.kind === "shearWall" && m.plan)
+      patch.set(m.id, { lineId: "", x: undefined, upliftFrom: undefined, skew: undefined });
   groups.forEach((g, i) => {
     const from = g.dir === "X" ? x.lo : y.lo;
     for (const w of g.walls) {
       const m = w.m as ShearWallSpec;
-      const [s0, s1] = span(w, g.dir);
-      const over = groups
-        .filter((o) => o.story === g.story + 1 && o.dir === g.dir)
-        .flatMap((o) => o.walls)
-        .filter((o) => Math.abs(across(o, g.dir) - across(w, g.dir)) <= 0.5)
-        .map((o) => ({ id: o.id, s: span(o, g.dir) }))
-        .filter(({ s }) => s[0] >= s0 - 0.5 && s[1] <= s1 + 0.5)
-        .sort((a, b) => b.s[1] - b.s[0] - (a.s[1] - a.s[0]))[0];
+      const [s0] = span(w, g.dir);
+      // the longest shear wall of the story above that stands on it
+      const over = (floors[g.story + 1]?.walls ?? [])
+        .filter((o) => o.m.kind === "shearWall" && [o.a, o.b].every((v) => toSeg(v, w.a, w.b) <= 0.5))
+        .sort((a, b) => b.len - a.len)[0];
       const host = hostOf(w, floors[g.story].walls);
       const joins = !lat.lines.some((l) => l.id === m.lineId && l.storyId === storyId(g));
+      const on = { lineId: derived[i].id, x: r3(Math.max(0, s0 - from)) };
+      const skew = w.dir
+        ? undefined
+        : { angle: w.angle, at: { x: r3((w.a[0] + w.b[0]) / 2 - x.lo), y: r3((w.a[1] + w.b[1]) / 2 - y.lo) } };
+      const first = patch.get(m.id)!;
+      if (first.lineId) {
+        // its second line; the one it runs along more comes first
+        const main = (g.dir === "X") === Math.abs(w.angle) <= 45;
+        const [one, two] = main
+          ? [on, { lineId: first.lineId, x: first.x }]
+          : [{ lineId: first.lineId, x: first.x }, on];
+        patch.set(m.id, { ...first, ...one, skew: { ...skew!, ...two } });
+        continue;
+      }
       patch.set(m.id, {
-        lineId: derived[i].id,
-        x: r3(Math.max(0, s0 - from)),
+        ...on,
+        skew,
         upliftFrom: over?.id,
         topFrom: host && { id: host.wall.id, x: host.x },
         // drawn with the anchor bolts of a wall on concrete: on a wood floor it has a nailed sole plate
@@ -535,8 +564,7 @@ export function lateralGaps(p: Project): { refs: LocRef[]; text: string }[] {
     );
     for (const w of f.walls) {
       if (w.m.kind !== "shearWall") continue;
-      if (!w.dir) say(w, "runs at an angle to X and Y: it joins no wall line and takes no lateral load");
-      else if (i > 0 && !carried.has(w.id))
+      if (i > 0 && !carried.has(w.id))
         say(
           w,
           "has no shear wall under its whole length: draw one below it, or design the beam and posts under it for its overturning with overstrength",

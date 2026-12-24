@@ -9,6 +9,7 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { minJacks, minKings } from "@/engine/members/wall";
 import { sectionOptions } from "./autosize";
+import { areaBox } from "./model3d";
 import { matchMembers, sameLoc, sectionOf } from "./modelGroup";
 import {
   addLocation,
@@ -176,13 +177,18 @@ export function moveJoint(
     if (l.z < z[0] || l.z > z[1]) continue;
     const pts: [P2, P2] = [[...l.a], [...l.b]];
     if (shapeOfMember(p, l.id) === "area") {
-      const i = [0, 1].find((k) => Math.abs(pts[k][0] - at[0]) <= TOL);
-      const j = [0, 1].find((k) => Math.abs(pts[k][1] - at[1]) <= TOL);
+      // in the area's own axes, so that it stays a rectangle
+      const box = areaBox(l.m.plan, l.a, l.b);
+      const [own, from, by] = [pts.map(box.of), box.of(at), box.of(to)];
+      const i = [0, 1].find((k) => Math.abs(own[k][0] - from[0]) <= TOL);
+      const j = [0, 1].find((k) => Math.abs(own[k][1] - from[1]) <= TOL);
       if (i === undefined || j === undefined) continue;
-      pts[i][0] += d[0];
-      pts[j][1] += d[1];
-      if (Math.abs(pts[0][0] - pts[1][0]) < 0.25 || Math.abs(pts[0][1] - pts[1][1]) < 0.25)
+      own[i][0] += by[0] - from[0];
+      own[j][1] += by[1] - from[1];
+      if (Math.abs(own[0][0] - own[1][0]) < 0.25 || Math.abs(own[0][1] - own[1][1]) < 0.25)
         throw new Error(`${l.m.mark} would have no width: move the joint less, or delete the area first`);
+      pts[0] = box.at(...own[0]);
+      pts[1] = box.at(...own[1]);
     } else {
       const ends = [near(l.a, at, TOL), near(l.b, at, TOL)];
       if (!ends[0] && !ends[1]) continue;
@@ -213,7 +219,7 @@ export function alignToGrid(p: Project, refs: LocRef[], tol = 0.5): { project: P
   let n = 0;
   for (const r of refs) {
     const l = locations(p).find((x) => sameLoc(x, r));
-    if (!l) continue;
+    if (!l || l.m.plan?.angle) continue;
     const [a, b] = [l.a, l.b].map((v): P2 => [put(v[0], 0), put(v[1], 1)]);
     if (near(a, l.a, 1e-6) && near(b, l.b, 1e-6)) continue;
     if (l.m.plan?.x2 !== undefined && dist(a, b) < 0.25) continue;
@@ -286,7 +292,7 @@ const clip = <T extends Part>(v: T, s0: number, s1: number, L: number): T[] => {
   return [{ ...v, x1: lo - s0 < 0.01 ? undefined : r3(lo - s0), x2: s1 - hi < 0.01 ? undefined : r3(hi - s0) }];
 };
 type Item = Part & { kind?: string; x?: number };
-const cutItems = <T extends Item>(v: T[], s0: number, s1: number, L: number): T[] =>
+export const cutItems = <T extends Item>(v: T[], s0: number, s1: number, L: number): T[] =>
   v.flatMap((e) => {
     if (e.kind === "drift")
       throw new Error("A snow drift load is on this member: divide or join it after removing the load");

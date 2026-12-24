@@ -11,6 +11,9 @@
  *  - Force on a line resisting the direction of loading: F = V k/Σk + T k d / J,
  *    T = V (e ± e_a). Torsion that would reduce a line's direct share is not
  *    subtracted (conservative); lines perpendicular to the load take T k d / J
+ *  - Walls at an angle to X and Y (`skew`) are springs along their own axis n: translation stiffness
+ *    K = Σ k n nᵀ, direct force k n·(K⁻¹ V); the centre of rigidity is the point about which the
+ *    diaphragm turns without a net force. With X and Y lines alone this is the case above
  *  - Wind: the force acts at the plan centre (no accidental torsion; light-frame
  *    buildings of two stories or less need only ASCE 7 Fig. 28.3-1 load cases
  *    without torsion)
@@ -24,7 +27,17 @@ export interface RigidLine {
   dir: Dir;
   pos: number;
   k: number;
+  /** a wall at an angle: degrees from X, and a point on it, ft */
+  skew?: { angle: number; at: { x: number; y: number } };
 }
+
+/** direction cosines of a line's force */
+export const axisOf = (l: Pick<RigidLine, "dir" | "skew">): [number, number] =>
+  l.skew
+    ? [Math.cos((l.skew.angle * Math.PI) / 180), Math.sin((l.skew.angle * Math.PI) / 180)]
+    : l.dir === "X"
+      ? [1, 0]
+      : [0, 1];
 
 export interface RigidLineForce {
   id: string;
@@ -56,16 +69,27 @@ export function rigidDistribution(
   plan: { Lx: number; Ly: number },
   accidental: boolean,
 ): RigidStoryResult {
-  const X = lines.filter((l) => l.dir === "X");
-  const Y = lines.filter((l) => l.dir === "Y");
-  const sum = (a: RigidLine[]) => a.reduce((s, l) => s + l.k, 0);
-  const kX = sum(X);
-  const kY = sum(Y);
-  const kR = dir === "X" ? kX : kY;
-  if (!(kR > 0)) throw new Error(`Rigid distribution: no line stiffness in the ${dir} direction`);
-  const ycr = kX > 0 ? X.reduce((s, l) => s + l.k * l.pos, 0) / kX : plan.Ly / 2;
-  const xcr = kY > 0 ? Y.reduce((s, l) => s + l.k * l.pos, 0) / kY : plan.Lx / 2;
-  const J = X.reduce((s, l) => s + l.k * (l.pos - ycr) ** 2, 0) + Y.reduce((s, l) => s + l.k * (l.pos - xcr) ** 2, 0);
+  // each line: its axis, and the moment arm of a unit force along it about the building corner
+  const ls = lines.map((l) => {
+    const n = axisOf(l);
+    const at = l.skew?.at ?? { x: l.pos, y: l.pos };
+    return { ...l, n, arm: at.x * n[1] - at.y * n[0] };
+  });
+  const sum = (f: (l: (typeof ls)[number]) => number) => ls.reduce((s, l) => s + l.k * f(l), 0);
+  const [kX, kXY, kY] = [sum((l) => l.n[0] ** 2), sum((l) => l.n[0] * l.n[1]), sum((l) => l.n[1] ** 2)];
+  const [qX, qY] = [sum((l) => l.n[0] * l.arm), sum((l) => l.n[1] * l.arm)];
+  if (!((dir === "X" ? kX : kY) > 0)) throw new Error(`Rigid distribution: no line stiffness in the ${dir} direction`);
+  // one direction without stiffness: nothing couples, and its centre is that of the plan
+  const det = kX * kY - kXY ** 2;
+  const coupled = det > 1e-9 * kX * kY;
+  const ycr = coupled ? (kXY * qY - kY * qX) / det : kX > 0 ? -qX / kX : plan.Ly / 2;
+  const xcr = coupled ? (kX * qY - kXY * qX) / det : kY > 0 ? qY / kY : plan.Lx / 2;
+  const [uX, uY] =
+    dir === "X"
+      ? [coupled ? kY / det : 1 / kX, coupled ? -kXY / det : 0]
+      : [coupled ? -kXY / det : 0, coupled ? kX / det : 1 / kY];
+  const off = (l: (typeof ls)[number]) => l.arm - (xcr * l.n[1] - ycr * l.n[0]);
+  const J = sum((l) => off(l) ** 2);
   // force along X acts at y_cm; torsion arm in y
   const e = dir === "X" ? cm.y - ycr : cm.x - xcr;
   const ea = accidental ? 0.05 * (dir === "X" ? plan.Ly : plan.Lx) : 0;
@@ -76,20 +100,20 @@ export function rigidDistribution(
   for (const ecc of cases) {
     const T = V * ecc;
     const disp: Array<{ pos: number; d: number }> = [];
-    for (const l of lines) {
-      const d = l.dir === "X" ? l.pos - ycr : l.pos - xcr;
+    for (const l of ls) {
       // a line on the same side of the centre of rigidity as the eccentricity takes added force
-      const tor = J > 0 ? (T * l.k * d) / J : 0;
-      const direct = l.dir === dir ? (V * l.k) / kR : 0;
-      const total = l.dir === dir ? direct + Math.max(0, tor) : Math.abs(tor);
+      const tor = J > 0 ? ((dir === "X" ? -T : T) * l.k * off(l)) / J : 0;
+      const direct = V * l.k * (uX * l.n[0] + uY * l.n[1]);
+      const total =
+        Math.abs(direct) > 1e-9 * Math.abs(V) ? Math.abs(direct) + Math.max(0, tor * Math.sign(direct)) : Math.abs(tor);
       const r = out.get(l.id)!;
       if (total > r.total) {
-        r.direct = direct;
-        r.torsion = total - direct;
+        r.direct = Math.abs(direct);
+        r.torsion = total - Math.abs(direct);
         r.total = total;
         r.delta = l.k > 0 ? (direct + tor) / l.k : 0;
       }
-      if (l.dir === dir) disp.push({ pos: l.pos, d: l.k > 0 ? (direct + tor) / l.k : 0 });
+      if (l.dir === dir && !l.skew) disp.push({ pos: l.pos, d: l.k > 0 ? (direct + tor) / l.k : 0 });
     }
     if (disp.length >= 2) {
       disp.sort((a, b) => a.pos - b.pos);

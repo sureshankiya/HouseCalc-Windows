@@ -33,6 +33,7 @@ import { UnderlayPanel, useSheet } from "./UnderlayPanel";
 import { movedSheet, scaledSheet, sheetSnap, toPlan } from "@/lib/underlay";
 import {
   DRAW_SHAPE,
+  inArea,
   levelRows,
   locations,
   parsePoint,
@@ -58,8 +59,12 @@ import {
   type Target,
 } from "@/lib/modelDraw";
 import { follow } from "@/lib/modelFollow";
+import { cutOpening, openingHost } from "@/lib/modelOpening";
+import { levelOf } from "@/lib/modelSetup";
 import {
   alongElement,
+  areaBox,
+  areaCorners,
   buildModel3D,
   type CheckState,
   type Mat,
@@ -109,6 +114,10 @@ const MAT_NAME: Record<Mat, string> = {
   steel: "Structural steel",
   masonry: "Masonry",
 };
+/** two clicks give the corners of a rectangle */
+const areaTool = (s: { ed: Pick<EditState, "tool">; shape: string }) =>
+  s.ed.tool === "cut" || (s.ed.tool === "draw" && s.shape === "area");
+
 type Group = "walls" | "floor" | "roof" | "beam" | "post" | "steel" | "foundation";
 const TYPE_COLOR: Record<Group, number> = {
   walls: 0xe6cfa3,
@@ -372,7 +381,12 @@ export function ModelView({
             shape === "point"
               ? "Click the point."
               : shape === "area"
-                ? step("Click the first corner.", "Click the opposite corner (Esc: cancel).")
+                ? step(
+                    ed.draw === "rafter" && ed.roof === "shed"
+                      ? "Click a corner at the low side of the roof."
+                      : "Click the first corner.",
+                    "Click the opposite corner (Esc: cancel).",
+                  )
                 : step("Click the start point.", "Click the end point (Esc: cancel)."),
           quick: !targets.length
             ? "There is no grid yet: set up the grid lines first (Grids & stories), or draw by points."
@@ -383,6 +397,12 @@ export function ModelView({
           copy: step("Click the base point.", "Click the first copy position of the base point."),
           rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
           opening: "Click a bearing wall where the center of the opening is to be.",
+          cut: elev
+            ? "Openings in floors and roofs are drawn on the plan or in 3D, not in an elevation."
+            : step(
+                "Click one corner of the opening over the joists or rafters of the work level.",
+                "Click the opposite corner, or type its size as @4, 3 (Esc: cancel).",
+              ),
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
           sheetMove: !sheet
             ? "Reading the plan …"
@@ -432,6 +452,8 @@ export function ModelView({
           height: row?.height ?? 9,
           offset: ed.offset,
           dir: ed.dir === "auto" ? undefined : ed.dir,
+          angle: ed.tool === "draw" ? ed.areaAngle : undefined,
+          roof: ed.roof === "gable" ? undefined : ed.roof,
           section: ed.section,
           marks: ed.marks,
         });
@@ -457,6 +479,11 @@ export function ModelView({
     }
     return n > 0;
   };
+  /** the angle of the framing area of the work level an opening is started in */
+  const angleAt = (q: P2) =>
+    locations(project).find(
+      (l) => shapeOfMember(project, l.id) === "area" && levelOf(l, lvRows) === ed.levelId && inArea(l, q),
+    )?.m.plan?.angle;
   /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
   const pick = (at: P2 | undefined, hit: LocRef | undefined, add = false, z?: number) => {
     setEditMsg("");
@@ -533,6 +560,32 @@ export function ModelView({
       const on = ok && ed.chain && shape === "line";
       pending.current = on ? [pts[1]] : [];
       setNPend(on ? 1 : 0);
+      return;
+    }
+    if (ed.tool === "cut") {
+      if (elev) return;
+      if (pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      pending.current = [];
+      setNPend(0);
+      let made: ReturnType<typeof cutOpening> | undefined;
+      const ok = edit((p) => {
+        made = cutOpening(p, openingHost(p, ed.levelId, pts[0], pts[1], ed.sel), pts[0], pts[1]);
+        return made.project;
+      });
+      if (!ok || !made) return;
+      const { refs, headers, trimmers, tails } = made;
+      const said = [
+        headers.length && `headers ${headers.join(", ")}`,
+        trimmers.length && `trimmers ${trimmers.join(", ")}`,
+        tails.length && `tail members ${tails.join(", ")}`,
+      ];
+      setEditMsg((x) => `Opening framed: ${said.filter(Boolean).join("; ")}. ${x}`.trim());
+      setEdState((x) => ({ ...x, sel: refs[0], more: refs.slice(1) }));
+      onSelect(refs[0].id);
       return;
     }
     if (ed.tool === "sheetMove" || ed.tool === "sheetScale") {
@@ -613,8 +666,22 @@ export function ModelView({
     setEdState((x) => ({ ...x, sel: next[0], more: next.slice(1) }));
     if (next[0]) onSelect(next[0].id);
   };
-  const editRef = useRef({ pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows });
-  editRef.current = { pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows };
+  const editRef = useRef({
+    pick,
+    pickBox,
+    editing,
+    ed,
+    shape,
+    project,
+    targets,
+    drawAt,
+    edit,
+    elev,
+    rowAt,
+    lvRows,
+    angleAt,
+  });
+  editRef.current = { pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows, angleAt };
   // a member picked in the navigator or a table is the one the edit tools act on
   useEffect(() => {
     const { ed: s, project: p } = editRef.current;
@@ -640,7 +707,15 @@ export function ModelView({
   };
   /** a point typed in the editor: "12, 16" or "@4, 0" from the last picked point */
   const typePoint = (text: string): boolean => {
-    const at = parsePoint(text, pending.current[pending.current.length - 1]);
+    const last = pending.current[pending.current.length - 1];
+    let at = parsePoint(text, last);
+    // the size of an area is along its own sides
+    const turn = !last || !areaTool({ ed, shape }) ? 0 : ed.tool === "cut" ? angleAt(last) : ed.areaAngle;
+    if (at && last && turn && text.trim().startsWith("@")) {
+      const [c, s] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
+      const [x, y] = [at[0] - last[0], at[1] - last[1]];
+      at = [last[0] + c * x - s * y, last[1] + s * x + c * y];
+    }
     if (!at) {
       setEditMsg(`Point: X, Y in feet, e.g. 12, 16.5 or 12, 16'-6"; @4, 0 from the last picked point.`);
       return false;
@@ -1804,7 +1879,7 @@ export function ModelView({
         return snapPoint(s.project, q, tol, {
           from: pend[pend.length - 1],
           // ortho keeps lines and moves square to the grid; an area's second corner is diagonal by nature
-          ortho: s.ed.ortho && s.ed.tool !== "measure" && !placing && !(s.ed.tool === "draw" && s.shape === "area"),
+          ortho: s.ed.ortho && s.ed.tool !== "measure" && !placing && !areaTool(s),
           plan: under?.snap && !placing ? (at) => sheetSnap(under, lines, at, tol) : undefined,
         });
       };
@@ -1886,7 +1961,14 @@ export function ModelView({
         markEl.textContent = text;
         markObj.visible = dot.visible = true;
       };
-      const rect = (a: P2, b: P2): P2[] => [a, [b[0], a[1]], b, [a[0], b[1]], a];
+      const rect = (a: P2, b: P2, angle = 0): P2[] => {
+        const q = areaCorners(areaBox({ dir: "X", angle }, a, b));
+        return [...q, q[0]];
+      };
+      const size = (a: P2, b: P2, angle = 0) => {
+        const { s, c } = areaBox({ dir: "X", angle }, a, b);
+        return `${fmtFtIn(s[1] - s[0])} × ${fmtFtIn(c[1] - c[0])}`;
+      };
       const unmark = () => {
         if (!markObj.visible && !band.visible) return;
         markObj.visible = dot.visible = band.visible = false;
@@ -1978,13 +2060,19 @@ export function ModelView({
         if (!sn) return;
         const row = s.rowAt(zAt(e))?.z ?? workZ;
         const p0 = pending.current[pending.current.length - 1];
-        const len = p0 ? `  L ${fmtFtIn(Math.hypot(sn.at[0] - p0[0], sn.at[1] - p0[1]))}` : "";
+        const area = areaTool(s);
+        const turn = !area || !p0 ? 0 : s.ed.tool === "cut" ? s.angleAt(p0) : s.ed.areaAngle;
+        const len = !p0
+          ? ""
+          : area
+            ? `  ${size(p0, sn.at, turn)}`
+            : `  L ${fmtFtIn(Math.hypot(sn.at[0] - p0[0], sn.at[1] - p0[1]))}`;
         mark(
           sn.at,
           row,
           `${GLYPH[sn.kind]}${sn.name ? ` ${sn.name}` : ""}  X ${fmt(sn.at[0], 2)}  Y ${fmt(sn.at[1], 2)}  EL ${fmtFtIn(row)}${len}`,
         );
-        setBand(!p0 ? [] : s.ed.tool === "draw" && s.shape === "area" ? rect(p0, sn.at) : [p0, sn.at], row);
+        setBand(!p0 ? [] : area ? rect(p0, sn.at, turn) : [p0, sn.at], row);
         render();
       };
       // Shift-drag, select and quick draw: a window (left to right: members wholly inside; right to left: any touched)

@@ -96,7 +96,7 @@ export function renameGrid(p: Project, i: number, name: string): Project {
 type Datums = { id: string; z: number }[];
 
 /** the level a location is on: its member's, or for a typical copy on another story the nearest datum */
-const levelOf = (l: Located, rows: ReturnType<typeof levelRows>) => {
+export const levelOf = (l: Located, rows: ReturnType<typeof levelRows>) => {
   if (l.k === 0 || Math.abs(l.z - l.m.plan!.z) < 0.01) return l.m.levelId;
   const own = rows.filter((r) => r.structureId === l.m.structureId);
   return own.sort((a, b) => Math.abs(a.z - l.z) - Math.abs(b.z - l.z))[0]?.id;

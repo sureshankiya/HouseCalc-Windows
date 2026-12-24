@@ -49,6 +49,7 @@ import {
   instances,
   MAX_GAP,
   PLAN_TOL,
+  topAt,
   type Inst,
   type RawHit,
 } from "./loadPath";
@@ -66,6 +67,11 @@ const T = true;
 const BRACED: Dofs = [T, T, F, F, F, T];
 const PINNED: Dofs = [T, T, T, F, F, T];
 const BENDING: Dofs = [F, F, F, F, T, T];
+const FREE: Dofs = [F, F, F, F, F, F];
+/** a sloped beam's first end: free to rotate in the plane of its loads, held sideways */
+const IN_PLANE: Dofs = [F, F, F, F, F, T];
+/** height of the pinned upright that carries the sliding end of a sloped beam, ft */
+const UPRIGHT = 0.5;
 
 const BEAM = new Set<MemberSpec["kind"]>(["beam", "steelBeam"]);
 const COLUMN = new Set<MemberSpec["kind"]>(["post", "steelColumn"]);
@@ -80,6 +86,8 @@ interface Obj {
   /** start of the member line (beam: design span at mid-depth; wall: top plate; post: base) */
   a: Vec3;
   u: Vec3;
+  /** beam: rise per ft along u (0: level); it slides at every support but the first, so it does not thrust */
+  slope?: number;
   L: number;
   /** wall base / post base elevation */
   zBase: number;
@@ -135,6 +143,8 @@ const mul3 = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
 const keyOf = (i: Inst) => `${i.m.id}#${i.k}`;
 const strip = (p: Project): Project => ({ ...p, members: p.members.map((m) => ({ ...m, links: [] }) as MemberSpec) });
 const r2 = (v: number) => Math.round(v * 100) / 100;
+const lengthOf = (n: FrameNode[], e: FrameElement) =>
+  Math.hypot(n[e.j].x - n[e.i].x, n[e.j].y - n[e.i].y, n[e.j].z - n[e.i].z);
 
 interface Reaction {
   name: string;
@@ -169,13 +179,15 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const ux: Vec3 = len > 0 ? [(i.b[0] - i.a[0]) / len, (i.b[1] - i.a[1]) / len, 0] : [1, 0, 0];
     if (BEAM.has(m.kind)) {
       const g = designSeg(i, design);
-      const z = (i.top + i.bottom) / 2;
+      const z = (topAt(i, i.a) + i.bottom) / 2;
+      const slope = m.kind === "beam" ? (m.pitch ?? 0) / 12 : 0;
       objs.set(keyOf(i), {
         key: keyOf(i),
         inst: i,
         role: "beam",
         a: [g.a[0], g.a[1], z],
         u: ux,
+        ...(slope ? { slope } : {}),
         L: g.T,
         zBase: i.bottom,
         stations: [0, g.T],
@@ -346,7 +358,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const k = `${o.key}|${bottom ? "b" : "t"}|${s.toFixed(3)}`;
     if (!parent.has(k)) {
       parent.set(k, k);
-      const p0 = o.role === "post" ? add3(o.a, [0, 0, s]) : add3(o.a, mul3(o.u, s));
+      const p0 = o.role === "post" ? add3(o.a, [0, 0, s]) : add3(o.a, [o.u[0] * s, o.u[1] * s, (o.slope ?? 0) * s]);
       coord.set(k, bottom && o.role === "wall" ? [p0[0], p0[1], o.zBase] : p0);
     }
     return k;
@@ -364,11 +376,16 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** wall pier (key|station) → nodes of header ends on it; ridge ends on gable posts down to the wall top */
   const jambs = new Map<string, string[]>();
   const gables: { wall: Obj; top: string; bottom: string }[] = [];
+  /** sliding supports of the sloped beams */
+  const uprights: { beam: Obj; top: string; bottom: string }[] = [];
+  const slides = new Set<string>();
   const srcNode = (st: Seat) =>
     st.obj.role === "post" ? node(st.obj, 0) : node(st.obj, nearest(st.obj.stations, st.s), st.bottom);
   for (const st of seats) {
     const k = srcNode(st);
     const h = st.hit;
+    const slide = !!st.obj.slope && st.s > SNAP;
+    if (slide && (!h || h.covered)) slides.add(k);
     if (!h) {
       supports.push({
         key: k,
@@ -413,8 +430,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       else gables.push({ wall: r, top: k, bottom: rk });
       continue;
     }
+    if (slide) {
+      uprights.push({ beam: st.obj, top: k, bottom: rk });
+      continue;
+    }
     parent.set(find(k), find(rk));
   }
+  for (const { top, bottom } of uprights) coord.set(find(top), add3(coord.get(find(bottom))!, [0, 0, UPRIGHT]));
   // beam interior nodes on the line between its resolved ends (bottom-up, so a girder is placed first)
   for (const o of [...objs.values()].filter((x) => x.role === "beam").sort((x, y) => x.inst.top - y.inst.top)) {
     const a = coord.get(find(node(o, 0)))!;
@@ -425,6 +447,12 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         coord.set(k, add3(a, mul3([b[0] - a[0], b[1] - a[1], b[2] - a[2]], s / o.L)));
     }
   }
+  // the diaphragm does not hold a sloped beam along its slope, nor the headers that hang from it
+  const loose = new Set<string>();
+  for (const o of objs.values()) if (o.slope) for (const s of o.stations) if (s > 0) loose.add(find(node(o, s)));
+  for (const o of objs.values())
+    if (o.role === "beam" && [0, o.L].every((s) => loose.has(find(node(o, s)))))
+      for (const s of o.stations) loose.add(find(node(o, s)));
   // every node used by an element gets an index
   const index = new Map<string, number>();
   const nodes: FrameNode[] = [];
@@ -433,7 +461,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (!index.has(r)) {
       index.set(r, nodes.length);
       const c = coord.get(r)!;
-      nodes.push({ x: c[0], y: c[1], z: c[2], fix: [...BRACED] as Dofs });
+      nodes.push({ x: c[0], y: c[1], z: c[2], fix: [...(loose.has(r) ? FREE : BRACED)] as Dofs });
     }
     return index.get(r)!;
   };
@@ -490,7 +518,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         const s = woodSection(m.material);
         const EI = analysisOf(design.outcomes.get(m.id)?.result)?.analysis.EI;
         const base = rect(E_WOOD, s.b, s.d);
-        sec = EI ? { ...base, E: EI / base.Iz, G: EI / base.Iz / 16 } : base;
+        // the analysis of a sloped beam has EI cos θ over its plan length
+        const E = EI && (EI * Math.hypot(1, o.slope ?? 0)) / base.Iz;
+        sec = E ? { ...base, E, G: E / 16 } : base;
       }
       if (!sec) continue;
       for (let k = 0; k + 1 < o.stations.length; k++) {
@@ -499,6 +529,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         );
       }
       release(o);
+      const first = els[o.els.find((e) => e >= 0) ?? -1];
+      if (o.slope && first) first.relI = IN_PLANE;
     } else if (o.role === "post") {
       const sec =
         m.kind === "steelColumn"
@@ -574,13 +606,16 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   for (const g of gables)
     push(g.wall, idx(g.top), idx(g.bottom), { ...rect(E_WOOD, 3.5, 3.5), relI: BENDING, relJ: BENDING }, "post", 0);
 
+  for (const g of uprights)
+    push(g.beam, idx(g.top), idx(g.bottom), { ...rect(E_WOOD, 3.5, 3.5), relI: BENDING, relJ: BENDING }, "post", 0);
+
   // supports
   const out: FrameSupport[] = [];
   for (const s of supports) {
     const r = find(s.key);
     if (!index.has(r)) continue;
     const n = index.get(r)!;
-    nodes[n].fix = [...PINNED] as Dofs;
+    nodes[n].fix = (slides.has(s.key) ? [F, F, T, F, F, F] : [...PINNED]) as Dofs;
     out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, k: s.k, text: s.text, on: s.on });
   }
 
@@ -595,12 +630,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const list = loads.get(t)!;
     const st = o.stations;
     // a member end that moved to its support (a post a little inside the drawn end) shortens the element:
-    // positions scale to it, the load per foot stays
-    const f = (k: number) => {
-      const e = els[o.els[k]];
-      const [ni, nj] = [nodes[e.i], nodes[e.j]];
-      return Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z) / (st[k + 1] - st[k] || 1);
-    };
+    // positions scale to it, the load per foot stays; on a slope the load is per foot of plan
+    const f = (k: number) => lengthOf(nodes, els[o.els[k]]) / (st[k + 1] - st[k] || 1);
+    const flat = 1 / Math.hypot(1, o.slope ?? 0);
     if ("P" in ld) {
       if (!ld.P) return;
       const x = Math.min(o.L, Math.max(0, ld.x));
@@ -626,8 +658,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
           el: o.els[k],
           x1: (a - st[k]) * f(k),
           x2: (b - st[k]) * f(k),
-          w1: w(a),
-          w2: w(b),
+          w1: w(a) * flat,
+          w2: w(b) * flat,
           dir: DOWN,
         });
     }
@@ -687,7 +719,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (isFooting(h.recv)) {
       const fk = `${h.recv.m.id}#${h.recv.k}`;
       const v = direct.get(fk) ?? zero();
-      for (const t of GRAVITY) v[t] += r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t];
+      for (const t of GRAVITY) v[t] += h.link.factor * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
       direct.set(fk, v);
       continue;
     }
@@ -696,12 +728,14 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       continue;
     }
     for (const t of GRAVITY) {
-      if (recv.role === "post") nodal(recv, t, r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
+      if (recv.role === "post")
+        nodal(recv, t, h.link.factor * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]));
       else if (h.link.kind === "line" && r.perFoot) {
         const x1 = h.link.x1 ?? 0;
         const x2 = h.link.x2 ?? recv.L;
-        onChain(recv, t, { x1, x2, w1: r.perFoot[t], w2: r.perFoot[t] });
-      } else onChain(recv, t, { x: h.link.x ?? 0, P: r.byType[t] });
+        const w = h.link.factor * r.perFoot[t];
+        onChain(recv, t, { x1, x2, w1: w, w2: w });
+      } else onChain(recv, t, { x: h.link.x ?? 0, P: h.link.factor * r.byType[t] });
     }
   }
   if (lost) notes.push(`${lost} bearing(s) of joist / truss areas land on members that are not in the frame model`);
@@ -863,7 +897,7 @@ function beamResult(
   const De = env(D);
   return {
     a: o.a as Vec,
-    b: add3(o.a, mul3(o.u, o.L)) as Vec,
+    b: add3(o.a, [o.u[0] * o.L, o.u[1] * o.L, (o.slope ?? 0) * o.L]) as Vec,
     total: o.L,
     supports: reactionsOf(design, o.inst.m.id).map((r) => Math.min(o.L, Math.max(0, r.x))),
     x,
@@ -884,13 +918,15 @@ function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atTy
   const M: LoadVector[] = [];
   const V: LoadVector[] = [];
   const D: LoadVector[] = [];
+  // on a slope: stations in plan, and shear and deflection vertical, as in the member design
+  const cos = 1 / Math.hypot(1, o.slope ?? 0);
   for (const k of o.els.filter((e) => e >= 0)) {
     const s0 = model.info[k].s;
     forces[k][0].x.forEach((xx, j) => {
-      x.push(s0 + xx);
+      x.push(s0 + xx * cos);
       M.push(atType(k, j, (f, jj) => f.Mz[jj]));
-      V.push(atType(k, j, (f, jj) => f.Vy[jj]));
-      D.push(atType(k, j, (f, jj) => -f.dy[jj]));
+      V.push(atType(k, j, (f, jj) => f.Vy[jj] / cos));
+      D.push(atType(k, j, (f, jj) => -f.dy[jj] / cos));
     });
   }
   return { x, M, V, D };

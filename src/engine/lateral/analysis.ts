@@ -175,6 +175,8 @@ export interface LineForce {
   /** flexible (tributary) forces; rigid forces when the rigid / envelope option has been applied */
   flex: { Eh: number; W: number };
   rigid?: { Eh: number; W: number; directE: number; torsionE: number; directW: number; torsionW: number };
+  /** the part of `rigid` that shear walls at an angle take, along the line */
+  skewed?: { Eh: number; W: number };
   method: Distribution;
 }
 
@@ -200,6 +202,8 @@ export interface LateralResult {
   /** rigid-diaphragm distribution per story and direction, when applied */
   rigid?: Array<import("./rigid").RigidStoryResult & { storyId: string; storyName: string; kind: "seismic" | "wind" }>;
   distribution: Distribution;
+  /** rigid diaphragm: force along each shear wall at an angle to X and Y (strength level), by member id */
+  skewed?: Record<string, { Eh: number; W: number }>;
   windMethod: "envelope" | "directional";
   /** seismic procedure: §12.8 ELF or §12.14 simplified alternative (F factor) */
   seismicMethod: "elf" | "simplified";
