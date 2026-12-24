@@ -507,8 +507,9 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                 expr={
                   <>
                     k = Σ Q<sub>E,wall</sub> / δ<sub>xe,wall</sub> of the line&apos;s shear walls (SDPWS Eq. 4.3-1,
-                    secant at the design force); accidental eccentricity e<sub>a</sub> = ±0.05 × plan dimension
-                    (§12.8.4.2); torsion that would reduce a line force is not subtracted
+                    secant at the design force); accidental eccentricity e<sub>a</sub> = ±0.05 × plan dimension × A
+                    <sub>x</sub> (§12.8.4.2), A<sub>x</sub> = (δ<sub>max</sub> / 1.2 δ<sub>avg</sub>)², 1 ≤ A
+                    <sub>x</sub> ≤ 3 (§12.8.4.3, SDC C to F); torsion that would reduce a line force is not subtracted
                   </>
                 }
               />
@@ -520,11 +521,12 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                   "V (lb)",
                   "x_cr / y_cr (ft)",
                   "e (ft)",
+                  "A_x",
                   "e_a (ft)",
                   "J (lb·ft²/in)",
                   "δmax/δavg",
                 ]}
-                align={["left", "left", "center", "right", "right", "right", "right", "right", "right"]}
+                align={["left", "left", "center", "right", "right", "right", "right", "right", "right", "right"]}
                 small
                 rows={L.rigid.map((r) => [
                   r.storyName,
@@ -533,6 +535,7 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                   f0(r.V),
                   `${f2(r.cr.x)} / ${f2(r.cr.y)}`,
                   f2(r.e),
+                  r.kind === "seismic" ? f2(r.Ax) : "—",
                   f2(r.ea),
                   f0(r.J),
                   r.kind === "seismic" ? f3(r.torsionRatio) : "—",

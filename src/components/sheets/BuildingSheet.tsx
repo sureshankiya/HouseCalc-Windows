@@ -69,7 +69,6 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const pdWorst = r.pdelta.reduce((a, d) => (d.theta > a.theta ? d : a));
   const torWorst = r.torsion.reduce((a, d) => (d.ratio > a.ratio ? d : a));
   const over = r.compare.filter((l) => l.modelE > 1.01 * l.designE || l.modelW > 1.01 * l.designW);
-  const flexible = (p.lateral?.distribution ?? "flexible") === "flexible";
   const windCases = r.cases.filter((x) => x.kind === "wind");
 
   return (
@@ -297,9 +296,16 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         <TextRow>
           <Flag>
             Torsional irregularity Type {torWorst.type} in the rigid-diaphragm model. Table 12.3-1 applies Type 1a / 1b
-            only where the diaphragms are rigid or semirigid
-            {flexible ? "; the shear walls are designed with the flexible-diaphragm distribution" : ""}. Where the
-            diaphragms are idealized as rigid, the referenced sections apply (amplification A_x, §12.8.4.3).
+            only where the diaphragms are rigid or semirigid.{" "}
+            {
+              {
+                flexible: "The shear walls are designed with the flexible-diaphragm distribution.",
+                rigid: "The shear walls are designed with the accidental torsion multiplied by Aₓ (§12.8.4.3).",
+                envelope:
+                  "The shear walls are designed for the larger force of the flexible distribution and of the rigid distribution with Aₓ (§12.8.4.3).",
+                semirigid: "The referenced sections apply (amplification Aₓ, §12.8.4.3).",
+              }[p.lateral?.distribution ?? "flexible"]
+            }
           </Flag>
         </TextRow>
       ) : null}
