@@ -13,8 +13,9 @@
  *  - joist, rafter and truss areas: not modelled as members (as ETABS area objects with one-way load
  *    distribution): their bearing reactions load the beams and walls under them;
  *  - connectivity from the plan geometry (the same matching as the load path, every placed location);
- *  - the gravity frame is braced by the diaphragms and shear walls: horizontal translations and the
- *    rotation about Z are restrained at every node (the lateral system is designed in the Lateral tab).
+ *  - the frame is braced by the diaphragms and shear walls: horizontal translations and the rotation about Z are
+ *    restrained at every node. Wind and seismic act as the overturning of the shear walls, whose forces come from the
+ *    lateral analysis (frameLateral.ts).
  *
  * Loads are each member's own loads (the design with every link removed: entered area, wall and point
  * loads, self weight) — the links are replaced by the connections. A support the geometry does not
@@ -35,12 +36,24 @@ import {
   type Vec3,
 } from "@/engine/analysis/frame3d";
 import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
-import { asdCombinations, combine, relevantCombinations, type Combination } from "@/engine/core/combos";
 import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
 import { steelShape } from "@/engine/data/steel";
-import { asce7Of } from "@/engine/members/common";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import {
+  CASE_IDS,
+  combineCases,
+  frameCombos,
+  frameLateral,
+  frameShearWalls,
+  isLateral,
+  LATERAL_CASES,
+  type CaseId,
+  type CaseVector,
+  type FrameCombo,
+  type FrameLateral,
+  type PlacedShear,
+} from "./frameLateral";
 import {
   designSeg,
   entered,
@@ -55,7 +68,6 @@ import {
 } from "./loadPath";
 import { analysisOf, dressed, woodSection, type ElementResult, type Vec } from "./model3d";
 
-const GRAVITY: LoadType[] = ["D", "L", "Lr", "S"];
 const DOWN: Vec3 = [0, 0, -1];
 const PIER_MAX = 4;
 const SNAP = 0.05;
@@ -133,11 +145,13 @@ export interface FrameModel {
   objs: Obj[];
   supports: FrameSupport[];
   /** loads landing straight on a footing location (key id#k) */
-  direct: Map<string, LoadVector>;
+  direct: Map<string, CaseVector>;
+  /** the shear walls whose overturning is in the wind and seismic cases */
+  shear: PlacedShear[];
   notes: string[];
 }
 
-const zero = (): LoadVector => Object.fromEntries(LOAD_TYPES.map((t) => [t, 0])) as LoadVector;
+const zero = (): CaseVector => Object.fromEntries(CASE_IDS.map((t) => [t, 0])) as CaseVector;
 const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul3 = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
 const keyOf = (i: Inst) => `${i.m.id}#${i.k}`;
@@ -316,6 +330,15 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         }
       : undefined;
   };
+  // a pier at each end of a shear wall, in the bearing wall it is drawn in
+  const shearWalls = frameShearWalls(p, design, every).flatMap((w) => {
+    const o = objs.get(keyOf(w.host));
+    if (!o) return [];
+    const [x0, x1] = [recvX(o, w.a), recvX(o, w.b)].sort((x, y) => x - y);
+    if (x1 - x0 < 0.5) return [];
+    o.stations.push(x0, x1);
+    return [{ w, o, x0, x1 }];
+  });
   // walls top-down: their stations are final once the members above have landed on them
   const walls = [...objs.values()].filter((o) => o.role === "wall").sort((x, y) => y.inst.top - x.inst.top);
   for (const o of walls) {
@@ -375,7 +398,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     text: string;
     on?: string;
   }[] = [];
-  const direct = new Map<string, LoadVector>();
+  const direct = new Map<string, CaseVector>();
   /** wall pier (key|station) → nodes of header ends on it; ridge ends on gable posts down to the wall top */
   const jambs = new Map<string, string[]>();
   const gables: { wall: Obj; top: string; bottom: string }[] = [];
@@ -623,7 +646,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   }
 
   // ---------------- loads by type ----------------
-  const loads = new Map<LoadType, FrameLoad[]>(GRAVITY.map((t) => [t, []]));
+  const loads = new Map<CaseId, FrameLoad[]>(CASE_IDS.map((t) => [t, []]));
   /** a line / point load on a beam or wall top chain, in its own coordinate */
   const onChain = (
     o: Obj,
@@ -678,7 +701,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const res = own.outcomes.get(m.id)?.result;
     if (o.role === "beam") {
       const an: BeamAnalysis | undefined = analysisOf(res)?.analysis;
-      for (const t of GRAVITY)
+      for (const t of LOAD_TYPES)
         for (const l of (an?.byType[t]?.loads ?? []) as BeamLoad[]) {
           if (l.kind === "point") onChain(o, t, { x: l.x ?? 0, P: l.P ?? 0 });
           else
@@ -691,10 +714,10 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         }
     } else if (o.role === "post") {
       const r = reactionsOf(own, m.id)[0];
-      for (const t of GRAVITY) nodal(o, t, r?.byType[t] ?? 0);
+      for (const t of LOAD_TYPES) nodal(o, t, r?.byType[t] ?? 0);
     } else
       for (const r of reactionsOf(own, m.id))
-        for (const t of GRAVITY) {
+        for (const t of LOAD_TYPES) {
           if (!r.perFoot) {
             onChain(o, t, { x: r.x, P: r.byType[t] });
             continue;
@@ -725,7 +748,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (isFooting(h.recv)) {
       const fk = `${h.recv.m.id}#${h.recv.k}`;
       const v = direct.get(fk) ?? zero();
-      for (const t of GRAVITY) v[t] += mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
+      for (const t of LOAD_TYPES) v[t] += mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
       direct.set(fk, v);
       continue;
     }
@@ -733,7 +756,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       lost++;
       continue;
     }
-    for (const t of GRAVITY) {
+    for (const t of LOAD_TYPES) {
       if (recv.role === "post") nodal(recv, t, mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]));
       else if (h.link.kind === "line" && r.perFoot) {
         const x1 = h.link.x1 ?? 0;
@@ -742,14 +765,44 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       } else onChain(recv, t, { x: h.link.x ?? 0, P: mean * r.byType[t] });
     }
   }
+  // wind and seismic: the overturning of each shear wall, up at one end and down at the other for a force along + X / Y
+  const shear = shearWalls.flatMap(({ w, o, x0, x1 }): PlacedShear[] => {
+    const [s0, s1] = [nearest(o.stations, x0), nearest(o.stations, x1)];
+    const at = (s: number, bottom: boolean) => index.get(find(node(o, s, bottom)));
+    const ends = [at(s0, false), at(s1, false), at(s0, true), at(s1, true)];
+    if (ends.some((n) => n === undefined)) {
+      notes.push(
+        `${w.mark}: an end of the shear wall has no stud pier (an opening), so its overturning is not in the frame`,
+      );
+      return [];
+    }
+    const [t0, t1, b0, b1] = ends as number[];
+    const P: PlacedShear["P"] = {};
+    for (const c of LATERAL_CASES) {
+      const V = w.V[c];
+      if (!V) continue;
+      P[c] = ((V * w.h) / (w.arm ?? s1 - s0)) * (o.u[c.endsWith("X") ? 0 : 1] < 0 ? -1 : 1);
+      for (const [n, f] of [
+        [t0, 0.5],
+        [b0, 0.5],
+        [t1, -0.5],
+        [b1, -0.5],
+      ])
+        loads.get(c)!.push({ kind: "node", node: n, F: [0, 0, f * P[c], 0, 0, 0] });
+    }
+    return [{ ...w, key: o.key, s0, s1, base: [b0, b1], P }];
+  });
   if (lost) notes.push(`${lost} bearing(s) of joist / truss areas land on members that are not in the frame model`);
   notes.push(
-    "Gravity frame braced by the diaphragms and shear walls: horizontal translations and rotation about Z restrained at every node (lateral system per the Lateral tab).",
+    "Frame braced by the diaphragms and shear walls: horizontal translations and rotation about Z restrained at every node.",
+    shear.length
+      ? "Wind and seismic: the force of each shear wall from its design (lateral analysis, strength level, seismic ρ Q_E) acts as its overturning, V h / b up at one end and down at the other, along + X and + Y; the combinations take both ways."
+      : "Wind and seismic on shear walls are not in the frame: no placed shear wall has a force from the lateral analysis.",
     "Joist, rafter and truss areas are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
-    "No live-load patterning in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3); W and E are not analysed here.",
+    "No live-load patterning in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3).",
   );
-  const cases: FrameCase[] = GRAVITY.filter((t) => loads.get(t)!.length).map((t) => ({ id: t, loads: loads.get(t)! }));
-  return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, notes };
+  const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length).map((t) => ({ id: t, loads: loads.get(t)! }));
+  return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, notes };
 }
 
 // ===================================== results =====================================
@@ -770,7 +823,12 @@ export interface MemberCompare {
 export interface FrameResult {
   model: FrameModel;
   sol: FrameSolution;
-  combos: Combination[];
+  /** ASD combinations of all cases, wind and seismic each way */
+  combos: FrameCombo[];
+  /** the gravity ones of them (D, L, Lr, S): compared with the member designs */
+  gravity: FrameCombo[];
+  /** shear walls and the members under them with the wind and seismic cases */
+  lateral?: FrameLateral;
   /** per element, per case: internal forces */
   forces: ElementForces[][];
   /** frame diagrams per member location, for the 3D view (key id#k) */
@@ -780,25 +838,28 @@ export interface FrameResult {
     memberId: string;
     mark: string;
     k: number;
-    byType: LoadVector;
+    byType: CaseVector;
+    /** largest down in the gravity combinations, and through the links in the design */
     asd: number;
     combo: string;
     design: number;
+    /** largest and least (net uplift −) of all combinations */
+    all: { max: number; min: number; cMax: string; cMin: string };
   }[];
   compare: MemberCompare[];
   ms: number;
 }
 
-const vecOf = (f: (t: LoadType) => number): LoadVector =>
-  Object.fromEntries(LOAD_TYPES.map((t) => [t, f(t)])) as LoadVector;
-function envelope(byType: LoadVector[], combos: Combination[]) {
+const vecOf = (f: (t: CaseId) => number): CaseVector =>
+  Object.fromEntries(CASE_IDS.map((t) => [t, f(t)])) as CaseVector;
+function envelope(byType: CaseVector[], combos: FrameCombo[]) {
   let max = -Infinity;
   let min = Infinity;
   let cMax = "";
   let cMin = "";
   for (const c of combos)
     for (const v of byType) {
-      const x = combine(v, c);
+      const x = combineCases(v, c);
       if (x > max) [max, cMax] = [x, c.label];
       if (x < min) [min, cMin] = [x, c.label];
     }
@@ -822,11 +883,11 @@ export const frameChoices = (r: FrameResult): { cases: string[]; combos: string[
 
 export function frameView(r: FrameResult, design: ProjectDesign, choice: string): FrameView {
   const { model, sol, forces } = r;
-  const ix = new Map(model.cases.map((c, i) => [c.id as LoadType, i]));
-  const combos: Combination[] =
+  const ix = new Map(model.cases.map((c, i) => [c.id as CaseId, i]));
+  const combos: FrameCombo[] =
     choice === "env"
       ? r.combos
-      : ix.has(choice as LoadType)
+      : ix.has(choice as CaseId)
         ? [{ ...r.combos[0], label: choice, factors: { [choice]: 1 } }]
         : r.combos.filter((c) => c.label === choice);
   const at = (k: number, j: number, f: (e: ElementForces, j: number) => number) =>
@@ -882,7 +943,7 @@ export function frameView(r: FrameResult, design: ProjectDesign, choice: string)
   return { elements, axial, reactions };
 }
 
-type AtType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) => LoadVector;
+type AtType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) => CaseVector;
 
 /** diagrams of one frame beam, station by station, as the 3D view draws them */
 function beamResult(
@@ -890,12 +951,12 @@ function beamResult(
   model: FrameModel,
   forces: ElementForces[][],
   atType: AtType,
-  combos: Combination[],
+  combos: FrameCombo[],
   design: ProjectDesign,
   basis: string,
 ): ElementResult {
   const { x, M, V, D } = beamStations(o, model, forces, atType);
-  const env = (vs: LoadVector[]) => vs.map((v) => envelope([v], combos));
+  const env = (vs: CaseVector[]) => vs.map((v) => envelope([v], combos));
   const Me = env(M);
   const Ve = env(V);
   const De = env(D);
@@ -919,9 +980,9 @@ function beamResult(
 
 function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atType: AtType) {
   const x: number[] = [];
-  const M: LoadVector[] = [];
-  const V: LoadVector[] = [];
-  const D: LoadVector[] = [];
+  const M: CaseVector[] = [];
+  const V: CaseVector[] = [];
+  const D: CaseVector[] = [];
   // on a slope: stations in plan, and shear and deflection vertical, as in the member design
   for (const k of o.els.filter((e) => e >= 0)) {
     const cos = cosOf(model.nodes, model.els[k]);
@@ -944,12 +1005,15 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const level = new Set(model.objs.flatMap((o) => (o.role === "beam" && !o.slope ? o.els : [])));
   const els = model.els.map((e, k) => (level.has(k) ? { ...e, A: e.A * 1e-6 } : e));
   const sol = solveFrame(model.nodes, els, model.cases);
-  const present = Object.fromEntries(model.cases.map((c) => [c.id, true]));
-  const combos = relevantCombinations(
-    asdCombinations({ asce7: asce7Of(design.ctx), SDS: design.ctx.SDS, includeWind: false }),
-    present,
-  ).filter((c) => Object.keys(c.factors).every((t) => present[t] || t === "D"));
-  const caseIx = new Map(model.cases.map((c, i) => [c.id as LoadType, i]));
+  // walls at an angle make a nonparallel system: both directions act together, as in the wall design
+  const both = p.members.some((m) => m.kind === "shearWall" && m.skew && m.plan);
+  const combos = frameCombos(
+    design.ctx,
+    model.cases.map((c) => c.id),
+    both,
+  );
+  const gravity = combos.filter((c) => !isLateral(c));
+  const caseIx = new Map(model.cases.map((c, i) => [c.id as CaseId, i]));
   // one set of stations per element for every case (load edges of all cases), so the cases combine
   const cutsOf = (k: number) =>
     model.cases.flatMap((c) =>
@@ -984,19 +1048,19 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
           "3D frame: ASD envelope (absolute deflection, support movement included)",
         ),
       );
-      // member design, same combinations, no patterning
+      // member design, same gravity combinations, no patterning
       const an = analysisOf(design.outcomes.get(m.id)?.result)?.analysis;
       if (an) {
         const n = an.x.length;
         const dv = (f: (c: { M: number[]; VL: number[]; VR: number[] }, i: number) => number) =>
-          Array.from({ length: n }, (_, i) => vecOf((t) => (an.byType[t] ? f(an.byType[t], i) : 0)));
+          Array.from({ length: n }, (_, i) => vecOf((t) => (t in an.byType ? f(an.byType[t as LoadType], i) : 0)));
         const dM = envelope(
           dv((c, i) => c.M[i]),
-          combos,
+          gravity,
         );
-        const dV = envelope([...dv((c, i) => c.VL[i]), ...dv((c, i) => c.VR[i])], combos);
-        const fM = envelope(M, combos);
-        const fV = envelope(V, combos);
+        const dV = envelope([...dv((c, i) => c.VL[i]), ...dv((c, i) => c.VR[i])], gravity);
+        const fM = envelope(M, gravity);
+        const fV = envelope(V, gravity);
         const row = (quantity: string, unit: string, design: number, frame: number, combo: string) =>
           compare.push({
             memberId: m.id,
@@ -1025,7 +1089,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       const k = o.els[0];
       if (k < 0) continue;
       const N = atType(k, 0, (f, j) => -f.N[j]);
-      const e = envelope([N], combos);
+      const e = envelope([N], gravity);
       const r = reactionsOf(design, m.id)[0] as Reaction & { maxDown?: number };
       compare.push({
         memberId: m.id,
@@ -1042,7 +1106,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   }
 
   // footing reactions, per placed location (a typical footing is designed once for one location)
-  const byFooting = new Map<string, { memberId: string; mark: string; k: number; v: LoadVector }>();
+  const byFooting = new Map<string, { memberId: string; mark: string; k: number; v: CaseVector }>();
   const at = (memberId: string, k: number, mark: string) => {
     const key = `${memberId}#${k}`;
     const f = byFooting.get(key) ?? { memberId, mark, k, v: zero() };
@@ -1059,10 +1123,10 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   for (const [key, v] of model.direct) {
     const [id, k] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
     const f = at(id, k, p.members.find((m) => m.id === id)?.mark ?? id);
-    for (const t of GRAVITY) f.v[t] += v[t];
+    for (const t of LOAD_TYPES) f.v[t] += v[t];
   }
   const footings = [...byFooting.values()].map((f) => {
-    const e = envelope([f.v], combos);
+    const e = envelope([f.v], gravity);
     const linked = design.outcomes.get(f.memberId)?.linked ?? [];
     const m = p.members.find((x) => x.id === f.memberId);
     const L = m?.plan ? Math.hypot((m.plan.x2 ?? m.plan.x1) - m.plan.x1, (m.plan.y2 ?? m.plan.y1) - m.plan.y1) : 0;
@@ -1075,7 +1139,8 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       byType: f.v,
       asd: e.max,
       combo: e.cMax,
-      design: envelope([dv], combos).max,
+      design: envelope([dv], gravity).max,
+      all: envelope([f.v], combos),
     };
   });
   for (const f of footings)
@@ -1090,5 +1155,8 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       frame: f.asd,
       combo: f.combo,
     });
-  return { model, sol, combos, forces, elements, footings, compare, ms: performance.now() - t0 };
+  const r: FrameResult = { model, sol, combos, gravity, forces, elements, footings, compare, ms: 0 };
+  r.lateral = frameLateral(p, design, r);
+  r.ms = performance.now() - t0;
+  return r;
 }

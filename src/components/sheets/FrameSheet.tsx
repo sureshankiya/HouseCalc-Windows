@@ -4,10 +4,11 @@
  * support reactions, and the final result for each member with the frame's forces.
  */
 
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
+import { lateralNotes, lateralTables, type LateralCase } from "@/lib/frameLateral";
 import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
 import {
   AnalyticalFigure,
@@ -16,6 +17,7 @@ import {
   deflCombo,
   Figure,
   MomentFigure,
+  OverturningFigure,
   RatioFigure,
   RatioLegend,
   ReactionFigure,
@@ -70,7 +72,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   const head = (
     <SheetTitle
       title="3D frame analysis"
-      subtitle={<>Gravity system solved as one structure; member-by-member design checked against it</>}
+      subtitle={
+        r?.lateral ? (
+          <>Structure solved as one frame under gravity, wind and seismic; member-by-member design checked against it</>
+        ) : (
+          <>Gravity system solved as one structure; member-by-member design checked against it</>
+        )
+      }
     />
   );
   if (!r)
@@ -111,8 +119,12 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   // applied load and reactions by case (equilibrium)
   const caseRows = md.cases.map((c, i) => {
     let applied = 0;
-    for (const l of c.loads)
-      applied += l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
+    let gross = 1; // the up and down forces of a wind or seismic case add to zero
+    for (const l of c.loads) {
+      const P = l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
+      applied += P;
+      gross += Math.abs(P);
+    }
     const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
     const direct = [...md.direct.values()].reduce((s, v) => s + v[c.id as "D"], 0);
     return [
@@ -120,8 +132,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       f0(applied),
       f0(direct),
       f0(R),
-      f0(R - applied),
-      Math.abs(R - applied) <= 1e-6 * Math.max(1, applied) ? (
+      f0(Math.abs(R - applied) < 0.5 ? 0 : R - applied),
+      Math.abs(R - applied) <= 1e-6 * gross ? (
         <Status key="x" pass>
           OK
         </Status>
@@ -231,9 +243,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       return i < 0 ? 0 : r.sol.cases[i].R[s.node][2];
     };
     let best = { P: -Infinity, combo: "" };
+    let least = Infinity;
     for (const c of r.combos) {
       const P = Object.entries(c.factors).reduce((a, [t, f]) => a + (f ?? 0) * byCase(t), 0);
       if (P > best.P) best = { P, combo: c.label };
+      least = Math.min(least, P);
     }
     return [
       s.node + 1,
@@ -244,15 +258,30 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       f0(byCase("S")),
       f0(best.P),
       best.combo,
+      ...(r.lateral ? [f0(least)] : []),
     ];
   });
+  // wind and seismic: the case of each direction that governs at ASD level
+  const has = (c: string) => md.cases.some((q) => q.id === c);
+  const total = (c: LateralCase) => md.shear.reduce((s, w) => s + (w.V[c] ?? 0), 0);
+  const figures = (["X", "Y"] as const).flatMap((d): LateralCase[] => {
+    const [E, W] = [`E${d}`, `W${d}`] as LateralCase[];
+    return !has(E) && !has(W) ? [] : [0.7 * total(E) >= 0.6 * total(W) ? E : W];
+  });
+  const tables = r.lateral ? lateralTables(r.lateral, r.footings) : [];
+  const over = [
+    ...new Set(tables.flatMap((t) => t.rows.filter((q) => q.id && q.pass === false).map((q) => q.cells[0]))),
+  ];
   const higher = r.compare.filter((c) => diff(c) > 0.05);
   const within = r.compare.filter((c) => Math.abs(diff(c)) <= 0.05).length;
 
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-frame">
       {head}
-      <DesignBasis m={m} combos={`ASCE 7 §2.4.1 ASD combinations (gravity: D, L, Lr, S)`} />
+      <DesignBasis
+        m={m}
+        combos={`ASCE 7 §2.4.1${r.lateral ? " and §2.4.5" : ""} ASD combinations (${r.lateral ? "gravity, wind and seismic" : "gravity"}: ${md.cases.map((c) => c.id).join(", ")})`}
+      />
 
       <SectionHead title="Analysis method" />
       <TR
@@ -326,7 +355,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
 
       <SectionHead title="Load combinations" />
-      <DataTable head={["Combination", "Reference"]} small rows={r.combos.map((c) => [c.label, `ASCE 7 ${c.ref}`])} />
+      <Chunked head={["Combination", "Reference"]} rows={r.combos.map((c) => [c.label, `ASCE 7 ${c.ref}`])} />
 
       <SectionHead title="Beam forces — 3D frame (ASD envelope)" />
       <Chunked
@@ -377,8 +406,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       </Figure>
       <SectionHead title="Member design vs 3D frame" />
       <TextRow>
-        Same ASD combinations, no live-load patterning in either. Difference = (frame − design) / design. {within} of{" "}
-        {r.compare.length} quantities agree within 5%; {higher.length} are higher in the frame.
+        Same gravity ASD combinations, no live-load patterning in either. Difference = (frame − design) / design.{" "}
+        {within} of {r.compare.length} quantities agree within 5%; {higher.length} are higher in the frame.
       </TextRow>
       <Chunked
         head={["Member", "Quantity", "Member design", "3D frame", "Difference", "Frame combination"]}
@@ -405,7 +434,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
           "L (lb)",
           "Lr (lb)",
           "S (lb)",
-          "Max down ASD (lb)",
+          r.lateral ? "Max down, gravity ASD (lb)" : "Max down ASD (lb)",
           "Combination",
           "Through links (lb)",
         ]}
@@ -423,8 +452,18 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
       <SectionHead title="Support reactions — by node (vertical, up +)" />
       <Chunked
-        head={["Node", "Support", "D (lb)", "L (lb)", "Lr (lb)", "S (lb)", "Max ASD (lb)", "Combination"]}
-        align={["right", "left", "right", "right", "right", "right", "right", "left"]}
+        head={[
+          "Node",
+          "Support",
+          "D (lb)",
+          "L (lb)",
+          "Lr (lb)",
+          "S (lb)",
+          "Max ASD (lb)",
+          "Combination",
+          ...(r.lateral ? ["Min ASD (lb)"] : []),
+        ]}
+        align={["right", "left", "right", "right", "right", "right", "right", "left", "right"]}
         rows={reactRows}
       />
       {added.length ? (
@@ -436,7 +475,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
             counting). Gap: nothing found below in the plan geometry.
           </TextRow>
           <Chunked
-            head={["Member", "Reason", "Bears on", "Nodes", "Max down ASD (lb)"]}
+            head={[
+              "Member",
+              "Reason",
+              "Bears on",
+              "Nodes",
+              r.lateral ? "Max down, gravity ASD (lb)" : "Max down ASD (lb)",
+            ]}
             align={["left", "left", "left", "left", "right"]}
             rows={[...groups.values()].map((g) => [
               g.mark,
@@ -496,6 +541,52 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       >
         <RatioFigure r={r} dc={new Map(finals.map((f) => [f.id, f.dc]))} />
       </Figure>
+      {r.lateral ? (
+        <>
+          <SectionHead title="Wind and seismic" />
+          {lateralNotes(r.lateral).map((t) => (
+            <TextRow key={t}>{t}</TextRow>
+          ))}
+          {figures.map((id, i) => (
+            <Figure
+              key={id}
+              n={8 + i}
+              title={`Overturning of the shear walls — ${id.startsWith("E") ? "seismic" : "wind"} along ${id[1]} (kips, strength level)`}
+              note="Label: force along the wall, ± chord force; arrows: up at the end that lifts, down at the end that presses, for a force along + (both ways in the combinations)"
+            >
+              <OverturningFigure r={r} id={id} />
+            </Figure>
+          ))}
+          {tables.map((t) => (
+            <Fragment key={t.title}>
+              <SectionHead title={t.title} />
+              <Chunked
+                head={t.head}
+                align={t.align}
+                rows={t.rows.map((q) => [
+                  ...q.cells.map((c, i) =>
+                    i < 2 && c.length < 16 ? (
+                      <span key={i} className="whitespace-nowrap">
+                        {c}
+                      </span>
+                    ) : (
+                      c
+                    ),
+                  ),
+                  ...(q.pass === undefined
+                    ? []
+                    : [
+                        <Status key="s" pass={q.pass}>
+                          {q.pass ? "OK" : "FAIL"}
+                        </Status>,
+                      ]),
+                ])}
+              />
+            </Fragment>
+          ))}
+        </>
+      ) : null}
+
       <SectionHead title="Conclusion" />
       <TR desc="Members checked with frame forces" expr={`${finals.length}`} />
       <TR
@@ -509,6 +600,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         }
         pass={!fails.length}
       />
+      {r.lateral ? (
+        <TR
+          desc="Shear walls, beams, posts and pads over capacity with wind and seismic"
+          expr={over.length ? <Status pass={false}>{over.join(", ")}</Status> : <B>None</B>}
+          pass={!over.length}
+        />
+      ) : null}
       <TR
         desc="Quantities higher in the frame than in the member design (> 5%)"
         expr={higher.length ? <Flag>{[...new Set(higher.map((c) => loc(c)))].join(", ")}</Flag> : "None"}
@@ -521,8 +619,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
 
       <SectionHead title="Analysis input — nodes" />
       <TextRow>
-        Global axes: X, Y in plan, Z up; coordinates in ft. Restraints: UX UY RZ at every node (gravity frame braced by
-        the diaphragms and shear walls); UZ added at supports.
+        Global axes: X, Y in plan, Z up; coordinates in ft. Restraints: UX UY RZ at every node (frame braced by the
+        diaphragms and shear walls); UZ added at supports.
       </TextRow>
       <Chunked
         head={["Node", "X (ft)", "Y (ft)", "Z (ft)", "Restraints", "Support"]}

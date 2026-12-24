@@ -549,11 +549,12 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
 }
 
 /** what the drawn model still lacks for lateral loads */
-export function lateralGaps(p: Project): { refs: LocRef[]; text: string }[] {
+export function lateralGaps(p: Project): { refs: LocRef[]; text: string; overBeam?: boolean }[] {
   if (!p.lateral?.enabled || !p.lateral.fromModel) return [];
   const { walls, others } = drawnWalls(p);
-  const out: { refs: LocRef[]; text: string }[] = [];
-  const say = (w: Wall, text: string) => out.push({ refs: [{ id: w.id, k: w.k }], text: `${w.m.mark} ${text}` });
+  const out: ReturnType<typeof lateralGaps> = [];
+  const say = (w: Wall, text: string, overBeam?: boolean) =>
+    out.push({ refs: [{ id: w.id, k: w.k }], text: `${w.m.mark} ${text}`, overBeam });
   for (const w of others)
     say(
       w,
@@ -578,7 +579,8 @@ export function lateralGaps(p: Project): { refs: LocRef[]; text: string }[] {
       if (i > 0 && !carried.has(w.id))
         say(
           w,
-          "has no shear wall under its whole length: draw one below it, or design the beam and posts under it for its overturning with overstrength",
+          "has no shear wall under its whole length: draw one below it, or a beam on posts under it, which the 3D frame checks for its overturning with overstrength",
+          true,
         );
     }
   });

@@ -21,6 +21,7 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { IconButton, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
+import { CASE_NAME, type CaseId } from "@/lib/frameLateral";
 import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
 import { copyGroup, deleteGroup, mirrorGroup, moveGroup, rotateGroup, sameLoc } from "@/lib/modelGroup";
 import { FramePanel } from "./FramePanel";
@@ -1597,7 +1598,7 @@ export function ModelView({
             const pMax = Math.max(1, ...frame.reactions.map((r) => Math.abs(r.value)));
             const col = new THREE.Color(DC.axial).getHex();
             for (const r of frame.reactions) {
-              if (Math.abs(r.value) < 0.5) continue;
+              if (Math.abs(r.value) < Math.max(0.5, 0.005 * pMax)) continue;
               const h = Math.max(sym * 2, (Math.abs(r.value) / pMax) * H);
               const tail = V(r.at).add(new THREE.Vector3(0, -sym - h, 0));
               const up = r.value > 0;
@@ -2481,7 +2482,9 @@ export function ModelView({
                   <>
                     <optgroup label="3D frame, load case">
                       {choices.cases.map((c) => (
-                        <option key={c}>{c}</option>
+                        <option key={c} value={c}>
+                          {c}: {CASE_NAME[c as CaseId]}
+                        </option>
                       ))}
                     </optgroup>
                     <optgroup label="3D frame, combination">

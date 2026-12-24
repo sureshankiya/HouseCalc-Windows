@@ -7,10 +7,11 @@
 import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { FrameLevel } from "@/lib/etabs";
+import { CASE_IDS, lateralNotes, lateralTables } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
 import { ExchangePanel } from "./ExchangePanel";
 
-type Tab = "compare" | "supports" | "notes" | "exchange";
+type Tab = "compare" | "lateral" | "supports" | "notes" | "exchange";
 
 export function FramePanel({
   frame,
@@ -71,9 +72,7 @@ export function FramePanel({
   const rows = (frame?.compare ?? []).filter(
     (c) => !only || Math.abs(c.design) < 1 || Math.abs(c.frame - c.design) > 0.05 * Math.abs(c.design),
   );
-  const types = (["D", "L", "Lr", "S"] as const).filter((t) =>
-    frame?.footings.some((f) => Math.abs(f.byType[t]) > 0.5),
-  );
+  const types = CASE_IDS.filter((t) => frame?.footings.some((f) => Math.abs(f.byType[t]) > 0.5));
   const extra = m?.supports.filter((s) => s.why !== "footing") ?? [];
   const translational = frame?.sol.auto.filter((a) => a.dof < 3) ?? [];
 
@@ -84,6 +83,9 @@ export function FramePanel({
         <div className="inline-flex overflow-hidden rounded-md border border-border">
           <button type="button" className={seg(tab === "compare")} onClick={() => setTab("compare")}>
             Design vs frame ({frame?.compare.length ?? 0})
+          </button>
+          <button type="button" className={seg(tab === "lateral")} onClick={() => setTab("lateral")}>
+            Wind and seismic
           </button>
           <button type="button" className={seg(tab === "supports")} onClick={() => setTab("supports")}>
             Supports ({(frame?.footings.length ?? 0) + extra.length})
@@ -166,18 +168,68 @@ export function FramePanel({
                 ))}
               </tbody>
             </table>
+          ) : tab === "lateral" ? (
+            frame.lateral ? (
+              <div className="space-y-2">
+                {lateralTables(frame.lateral, frame.footings).map((t) => (
+                  <table key={t.title} className="w-full border-collapse text-xs">
+                    <caption className="px-2 pb-0.5 text-left font-semibold">{t.title}</caption>
+                    <thead>
+                      <tr>
+                        {t.head.map((h, i) => (
+                          <th key={i} className={th}>
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {t.rows.map((q, i) => (
+                        <tr key={i} className={q.id ? row(q.id) : ""} onClick={() => q.id && onSelect(q.id)}>
+                          {q.cells.map((c, j) => (
+                            <td key={j} className={cell}>
+                              {c}
+                            </td>
+                          ))}
+                          {q.pass === undefined ? null : (
+                            <td className={`${cell} font-semibold ${q.pass ? "text-green-700" : "text-red-700"}`}>
+                              {q.pass ? "OK" : "FAIL"}
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ))}
+                <ul className="list-disc pl-5 text-xs">
+                  {lateralNotes(frame.lateral).map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p className="text-xs">
+                No wind or seismic in the frame yet: draw shear walls in the Model tab. Their forces come from the
+                Lateral tab (switched on with the first shear wall) and act here as overturning on the beams, posts and
+                footings under them.
+              </p>
+            )
           ) : tab === "supports" ? (
             <>
               <table className="w-full border-collapse text-xs">
                 <thead className="sticky top-0 bg-card">
                   <tr>
-                    {["Footing", ...types.map((t) => `${t} (lb)`), "Max down ASD (lb)", "Through links (lb)"].map(
-                      (h) => (
-                        <th key={h} className={th}>
-                          {h}
-                        </th>
-                      ),
-                    )}
+                    {[
+                      "Footing",
+                      ...types.map((t) => `${t} (lb)`),
+                      "Max down, gravity ASD (lb)",
+                      "Through links (lb)",
+                      "All ASD combinations (lb)",
+                    ].map((h) => (
+                      <th key={h} className={th}>
+                        {h}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -196,6 +248,9 @@ export function FramePanel({
                         {fmt(f.asd, 0)} ({f.combo})
                       </td>
                       <td className={cell}>{fmt(f.design, 0)}</td>
+                      <td className={cell}>
+                        {fmt(f.all.min, 0)} to {fmt(f.all.max, 0)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -229,9 +284,10 @@ export function FramePanel({
                 1,600,000 psi; studs 1,400,000 psi; steel 29,000 ksi).
               </li>
               <li>
-                Comparison: member design and frame with the same ASD combinations and no live-load patterning; the
-                member design ignores support settlement, the frame includes it (absolute deflections). Strip footing
-                loads through links take the peak plf over the whole length; the frame takes the actual distribution.
+                Comparison: member design and frame with the same gravity ASD combinations and no live-load patterning;
+                the member design ignores support settlement, the frame includes it (absolute deflections). Strip
+                footing loads through links take the peak plf over the whole length; the frame takes the actual
+                distribution.
               </li>
               <li>
                 {frame.sol.auto.filter((a) => a.dof >= 3).length} rotations with no stiffness (pinned member ends) were

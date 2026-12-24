@@ -6,9 +6,15 @@
  */
 
 import type React from "react";
-import { combine, type Combination } from "@/engine/core/combos";
-import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
 import type { Project } from "@/engine/project";
+import {
+  CASE_IDS,
+  combineCases,
+  type CaseId,
+  type CaseVector,
+  type FrameCombo,
+  type LateralCase,
+} from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
 import { areaBox, areaCorners, type Model3D, type ModelMember, type Stick } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
@@ -25,7 +31,7 @@ interface Prim {
   dash?: string;
   text?: string;
   color?: string;
-  /** white outline behind the text, for a label on top of the model */
+  /** larger and bold, for a label on top of the model */
   halo?: boolean;
   /** text anchor point offset in screen px */
   dy?: number;
@@ -91,31 +97,36 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
   const H = Math.min(height, (y1 - y0) * s + 2 * pad);
   const left = (W - (x1 - x0) * s) / 2;
   const sx = (p: [number, number]) => `${((p[0] - x0) * s + left).toFixed(1)},${((p[1] - y0) * s + pad).toFixed(1)}`;
-  // labels on top of the model: each clear of the ones before it, moved up or down by whole lines
+  // labels, on top of the lines: each clear of the ones before it, moved up or down by whole lines
   const taken: { x: number; y: number; hw: number }[] = [];
-  const clear = (x: number, y: number, hw: number) => {
-    const free = (yy: number) => taken.every((t) => Math.abs(t.y - yy) >= MARK || Math.abs(t.x - x) >= t.hw + hw);
-    const k = [0, 1, -1, 2, -2, 3, -3].find((n) => free(y + n * (MARK + 1))) ?? 0;
-    taken.push({ x, y: y + k * (MARK + 1), hw });
-    return y + k * (MARK + 1);
+  const clear = (x: number, y: number, text: string, size: number) => {
+    const hw = text.length * size * 0.3;
+    const free = (yy: number) => taken.every((t) => Math.abs(t.y - yy) >= size || Math.abs(t.x - x) >= t.hw + hw);
+    const k = [0, 1, -1, 2, -2, 3, -3].find((n) => free(y + n * (size + 1))) ?? 0;
+    taken.push({ x, y: y + k * (size + 1), hw });
+    return y + k * (size + 1);
   };
-  const list = sort ? [...prims].sort((a, b) => (a.depth ?? depthOf(a.pts)) - (b.depth ?? depthOf(b.pts))) : prims;
+  const drawn = sort ? [...prims].sort((a, b) => (a.depth ?? depthOf(a.pts)) - (b.depth ?? depthOf(b.pts))) : prims;
+  const list = [...drawn.filter((p) => !p.text), ...drawn.filter((p) => p.text)];
   return (
     <svg viewBox={`0 0 ${W} ${H.toFixed(0)}`} width="100%" style={{ display: "block" }}>
       {list.map((p, i) => {
         if (p.text) {
           const [x, y0] = sx(proj(p.pts[0])).split(",").map(Number);
-          const y = y0 + (p.dy ?? -2);
+          const size = p.halo ? MARK : FONT;
           return (
             <text
               key={i}
               x={x}
-              y={p.halo ? clear(x, y, p.text.length * MARK * 0.3) : y}
-              fontSize={p.halo ? MARK : FONT}
+              y={clear(x, y0 + (p.dy ?? -2), p.text, size)}
+              fontSize={size}
               textAnchor="middle"
               fontFamily="Arial"
               fill={p.color ?? "#000"}
-              {...(p.halo && { stroke: "#fff", strokeWidth: 2, paintOrder: "stroke", fontWeight: "bold" })}
+              stroke="#fff"
+              strokeWidth={p.halo ? 2 : 1.5}
+              paintOrder="stroke"
+              fontWeight={p.halo ? "bold" : undefined}
             >
               {p.text}
             </text>
@@ -521,14 +532,14 @@ export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
   return <Iso prims={prims} height={520} />;
 }
 
-const combined = (byType: (t: LoadType) => number, c: Combination) =>
-  combine(Object.fromEntries(LOAD_TYPES.map((t) => [t, byType(t)])) as LoadVector, c);
+const combined = (byType: (t: CaseId) => number, c: FrameCombo) =>
+  combineCases(Object.fromEntries(CASE_IDS.map((t) => [t, byType(t)])) as CaseVector, c);
 
-/** the combination with the largest vertical node displacement */
-export function deflCombo(r: FrameResult): { combo: Combination; max: number; node: number } | undefined {
-  const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
-  let best: { combo: Combination; max: number; node: number } | undefined;
-  for (const c of r.combos)
+/** the gravity combination with the largest vertical node displacement */
+export function deflCombo(r: FrameResult): { combo: FrameCombo; max: number; node: number } | undefined {
+  const ix = new Map(r.model.cases.map((c, i) => [c.id as CaseId, i]));
+  let best: { combo: FrameCombo; max: number; node: number } | undefined;
+  for (const c of r.gravity)
     r.model.nodes.forEach((_, n) => {
       const v = combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[n][2] : 0), c);
       if (!best || Math.abs(v) > Math.abs(best.max)) best = { combo: c, max: v, node: n };
@@ -537,9 +548,9 @@ export function deflCombo(r: FrameResult): { combo: Combination; max: number; no
 }
 
 /** Figure: deflected shape under the combination with the largest deflection, exaggerated */
-export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Combination; scale: number }) {
+export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: FrameCombo; scale: number }) {
   const md = r.model;
-  const ix = new Map(md.cases.map((c, i) => [c.id as LoadType, i]));
+  const ix = new Map(md.cases.map((c, i) => [c.id as CaseId, i]));
   const prims: Prim[] = frameLines(r, { light: true });
   md.els.forEach((e, k) => {
     const role = md.info[k].role;
@@ -641,7 +652,7 @@ export function ShearFigure({ r }: { r: FrameResult }) {
 
 /** maximum compression of each vertical element over the combinations, lb */
 function axialCompression(r: FrameResult): Map<number, { P: number; combo: string }> {
-  const ix = new Map(r.model.cases.map((c, i) => [c.id as LoadType, i]));
+  const ix = new Map(r.model.cases.map((c, i) => [c.id as CaseId, i]));
   const out = new Map<number, { P: number; combo: string }>();
   r.model.els.forEach((_, k) => {
     const role = r.model.info[k].role;
@@ -704,7 +715,46 @@ export function ReactionFigure({ r }: { r: FrameResult }) {
       nodes.reduce((s, n) => s + n.y, 0) / nodes.length,
       Math.min(...nodes.map((n) => n.z)) - 1.2,
     ];
-    prims.push({ pts: [c], text: `${f.mark} ${k1(f.asd)} k`, dy: 8 });
+    prims.push({ pts: [c], text: `${f.mark} ${k1(f.all.max)} k`, dy: 8 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
+/** Figure: one lateral case, strength level: the shear walls that take it, the force along each and its chord forces */
+export function OverturningFigure({ r, id }: { r: FrameResult; id: LateralCase }) {
+  const md = r.model;
+  const prims: Prim[] = frameLines(r, { light: true });
+  const walls = md.shear.filter((w) => w.P[id]);
+  const Pmax = Math.max(1, ...walls.map((w) => Math.abs(w.P[id]!)));
+  const size = Math.max(...md.nodes.map((n) => n.x)) - Math.min(...md.nodes.map((n) => n.x));
+  for (const w of walls) {
+    const [b0, b1] = w.base.map((n): P3 => [md.nodes[n].x, md.nodes[n].y, md.nodes[n].z]);
+    const top = w.host.top;
+    const up = (q: P3): P3 => [q[0], q[1], top];
+    const pts = [b0, b1, up(b1), up(b0)];
+    prims.push({ pts, close: true, fill: COL.shearWall, fillOpacity: 0.55, stroke: COL.shearWallEdge, w: 0.8 });
+    // arrows at the base: the wall lifts one end and presses on the other
+    [b0, b1].forEach((q, i) => {
+      const down = i ? w.P[id]! > 0 : w.P[id]! < 0;
+      const L = Math.max(1, (0.09 * size * Math.abs(w.P[id]!)) / Pmax);
+      const col = down ? DC.compression : DC.tension;
+      const [tail, head]: P3[] = down ? [add(q, [0, 0, L]), q] : [q, add(q, [0, 0, L])];
+      const s = (down ? 1 : -1) * 0.35;
+      const u = unit([b1[0] - b0[0], b1[1] - b0[1], 0]);
+      prims.push({ pts: [tail, head], stroke: col, w: 1.4 });
+      prims.push({
+        pts: [head, add(add(head, mul(u, 0.25)), [0, 0, s]), add(add(head, mul(u, -0.25)), [0, 0, s])],
+        close: true,
+        fill: col,
+        stroke: col,
+        w: 0.4,
+      });
+    });
+    prims.push({
+      pts: [mul(pts.reduce(add), 1 / 4)],
+      text: `${w.mark} ${k1(w.V[id]!)}, ±${k1(Math.abs(w.P[id]!))}`,
+      halo: true,
+    });
   }
   return <Iso prims={prims} height={500} />;
 }

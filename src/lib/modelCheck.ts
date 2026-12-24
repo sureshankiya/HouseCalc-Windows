@@ -6,8 +6,10 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
+import type { FrameLateral } from "./frameLateral";
+import { analyseFrame } from "./frameModel";
 import { lateralGaps } from "./lateralModel";
-import { findLoadPath, instances, type Inst } from "./loadPath";
+import { findLoadPath, hostOf, instances, type Inst, type LoadPathResult } from "./loadPath";
 import { areaBox, areaCorners } from "./model3d";
 import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
 import { looseRoofs } from "./roof";
@@ -160,6 +162,28 @@ function throughBeams(all: Inst[]): Finding[] {
 /** the drawing, the design of each placed member and the load path */
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
 
+/** the 3D frame with wind and seismic, where a shear wall stands on beams or posts (else its own checks cover it) */
+function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): FrameLateral | undefined {
+  if (!design.lateral) return undefined;
+  const every = instances(p, design);
+  const on = (w: Inst) => {
+    const host = hostOf(w, every)?.wall ?? w;
+    return path.hits.some(
+      ({ src, recv }) =>
+        src.m.id === host.m.id &&
+        src.k === host.k &&
+        ["beam", "steelBeam", "post", "steelColumn"].includes(recv.m.kind) &&
+        [w.a, w.b].some((v) => toSeg(v, recv.a, recv.b) < NEAR),
+    );
+  };
+  if (!every.some((w) => w.m.kind === "shearWall" && on(w))) return undefined;
+  try {
+    return analyseFrame(p, design).lateral;
+  } catch {
+    return undefined; // the frame panel shows why it cannot run
+  }
+}
+
 export function checkModel(p: Project, design: ProjectDesign): Finding[] {
   const all = locations(p);
   // an issue names a point: the nearest location of a mark drawn at several places
@@ -203,6 +227,13 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     refs: [{ id, k: 0 }],
     text: `${p.members.find((x) => x.id === id)!.mark}: its hips and valleys are not in the load path. Use Connect the load path in Grids & stories, then check the members under this roof`,
   }));
+  const frame = overBeams(p, design, path);
+  const weak = (frame?.members ?? []).filter((m) => !m.pass);
+  // one line per mark: its worst location, selecting all that fail
+  const worst = weak.filter((m) => {
+    const same = weak.filter((q) => q.memberId === m.memberId);
+    return m === same.reduce((a, q) => ((q.worst?.ratio ?? 0) > (a.worst?.ratio ?? 0) + 1e-9 ? q : a));
+  });
   return [
     ...drawingSlips(p),
     ...flat,
@@ -213,7 +244,26 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
       text: `${m.mark} is designed for its own weight only: the loads over its opening are still on the wall. Use Connect the load path in Grids & stories`,
     })),
     ...throughBeams(instances(p, design)),
-    ...lateralGaps(p).map((g) => ({ kind: "Lateral" as const, ...g })),
+    ...lateralGaps(p)
+      // on beams and posts: the frame has checked them, below
+      .filter(
+        (g) =>
+          !g.overBeam ||
+          !frame?.walls.some((w) => w.carried && g.refs.some((q) => q.id === w.wall.memberId && q.k === w.wall.k)),
+      )
+      .map(({ refs, text }) => ({ kind: "Lateral" as const, refs, text })),
+    ...worst.map((m) => ({
+      kind: "Lateral" as const,
+      refs: weak.filter((q) => q.memberId === m.memberId).map((q) => ({ id: q.memberId, k: q.k })),
+      text: `${m.mark} fails with the overturning of the shear walls on it: ${m.error ?? `${m.worst?.name ?? "design"}${m.worst ? `, D/C ${fmt(m.worst.ratio, 2)}, ${m.way}` : ""}`}. See Wind and seismic under 3D frame analysis`,
+    })),
+    ...(frame?.walls ?? [])
+      .filter((w) => !w.pass && w.carried)
+      .map((w) => ({
+        kind: "Lateral" as const,
+        refs: [{ id: w.wall.memberId, k: w.wall.k }],
+        text: `${w.wall.mark} on ${w.on}: hold-down force or drift over its limit with the movement of what it stands on. See Wind and seismic under 3D frame analysis`,
+      })),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
     ...all
       .filter((l) => l.k === 0 && design.outcomes.get(l.id)?.error)

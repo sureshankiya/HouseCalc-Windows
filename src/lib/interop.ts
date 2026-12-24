@@ -59,8 +59,17 @@ export const jointNoOf = (r: Exchange, i: number) => r.jointNo?.[i] ?? i + 1;
 const nodeIx = (r: Exchange, no: number) => (r.jointNo ? r.jointNo.indexOf(no) : no - 1);
 
 const num = (v: number) => (Math.abs(v) < 1e-12 ? "0" : Number(v.toPrecision(8)).toString());
-const STAAD_LOADTYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow" };
-const SAP_TYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow" };
+/** by case, wind and seismic with or without a direction (W, WX, WY, E, EX, EY) */
+const typeIn = (names: Record<string, string>, id: string) => names[id] ?? names[id.replace(/^([WE])[XY]$/, "$1")];
+const STAAD_LOADTYPE: Record<string, string> = {
+  D: "Dead",
+  L: "Live",
+  Lr: "Roof Live",
+  S: "Snow",
+  W: "Wind",
+  E: "Seismic",
+};
+const SAP_TYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow", W: "Wind", E: "Quake" };
 
 /** restraints as exported: the model's supports plus the automatic restraints */
 export function restraints(r: Exchange): Dofs[] {
@@ -161,7 +170,7 @@ export function toStaad(r: Exchange, title: string): string {
   );
   if (rel.length) out.push("MEMBER RELEASE", ...rel);
   m.cases.forEach((c, ci) => {
-    out.push(`LOAD ${loadNoOf(r, ci)} LOADTYPE ${STAAD_LOADTYPE[c.id] ?? "None"} TITLE ${c.id}`);
+    out.push(`LOAD ${loadNoOf(r, ci)} LOADTYPE ${typeIn(STAAD_LOADTYPE, c.id) ?? "None"} TITLE ${c.id}`);
     const mem: string[] = [];
     const jnt: string[] = [];
     for (const l of c.loads) {
@@ -269,10 +278,13 @@ export function toSap2000(r: Exchange, title: string): string {
   });
   if (relRows.length) out.push('TABLE:  "FRAME RELEASE 1 - GENERAL"', ...relRows);
   out.push('TABLE:  "LOAD PATTERN DEFINITIONS"');
-  for (const c of m.cases) out.push(`   LoadPat=${c.id}   DesignType=${q(SAP_TYPE[c.id] ?? "Other")}   SelfWtMult=0`);
+  for (const c of m.cases)
+    out.push(`   LoadPat=${c.id}   DesignType=${q(typeIn(SAP_TYPE, c.id) ?? "Other")}   SelfWtMult=0`);
   out.push('TABLE:  "LOAD CASE DEFINITIONS"');
   for (const c of m.cases)
-    out.push(`   Case=${c.id}   Type=LinStatic   InitialCond=Zero   DesignType=${q(SAP_TYPE[c.id] ?? "Other")}`);
+    out.push(
+      `   Case=${c.id}   Type=LinStatic   InitialCond=Zero   DesignType=${q(typeIn(SAP_TYPE, c.id) ?? "Other")}`,
+    );
   out.push('TABLE:  "CASE - STATIC 1 - LOAD ASSIGNMENTS"');
   for (const c of m.cases) out.push(`   Case=${c.id}   LoadType="Load pattern"   LoadName=${c.id}   LoadSF=1`);
   const dist: string[] = [];
