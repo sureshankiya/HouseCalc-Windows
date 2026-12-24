@@ -456,7 +456,9 @@ export function hillsideHouseProject(): Project {
   /** concrete walls under the shear walls of the main story, in thick, by name */
   const under = (name: string) => (name === "Stair" || name === "East" ? 12 : /^Wing|^Family/.test(name) ? 8 : 10);
   for (const w of RUNS[0]) s.shear(w, MAIN, STORY[0], false, under(w.name));
-  s.p = lateralFromModel(takeLateral(s.p)).project;
+  // the walls are designed for the larger force of a flexible and a rigid diaphragm
+  const taken = takeLateral(s.p);
+  s.p = lateralFromModel({ ...taken, lateral: { ...taken.lateral!, distribution: "envelope" } }).project;
   ties(s, [rafter, truss]);
   s.p = createConnectors(s.p, connectionSchedule(s.p, designProject(s.p)));
   return {

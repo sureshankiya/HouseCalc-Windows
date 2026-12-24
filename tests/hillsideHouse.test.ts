@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { packageChecks } from "@/components/report/package";
+import { analyseProjectBuilding } from "@/engine/project/building";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { sizeFailing } from "@/lib/autosize";
@@ -45,6 +46,17 @@ describe("hillside house: every member and connection type in one model", () => 
       packageChecks(p, d)
         .filter((c) => !c.ok && !c.verifyItems)
         .map((c) => c.text),
+    ).toEqual([]);
+  });
+
+  it("lateral: the second story is smaller than the first; no wall line has less than in the 3D building model", () => {
+    expect(p.lateral!.stories.map((s) => s.plan)).toEqual([undefined, { x: 0, y: 0, Lx: 48, Ly: 28 }]);
+    expect(d.lateral!.warnings).toEqual([]);
+    const b = analyseProjectBuilding(p, d);
+    expect(
+      b.compare
+        .filter((l) => l.modelE > 1.01 * l.designE || l.modelW > 1.01 * l.designW)
+        .map((l) => [l.name, l.designE, l.modelE]),
     ).toEqual([]);
   });
 

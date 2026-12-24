@@ -20,7 +20,7 @@
  * Units: lb, in, rad, s; plan positions ft.
  */
 
-import type { Dir } from "./analysis";
+import type { Dir, PlanRect } from "./analysis";
 import { axisOf, type RigidLine } from "./rigid";
 
 export interface BuildingStory {
@@ -32,6 +32,8 @@ export interface BuildingStory {
   W: number;
   /** centre of mass, ft */
   cm: { x: number; y: number };
+  /** the diaphragm above, where it is not the whole plan */
+  plan?: PlanRect;
   /** ELF force at the level, strength level (Q_E), lb */
   Fx: number;
   /** wind force at the level, strength level, lb */
@@ -222,7 +224,7 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
   const N = S.length;
   const n = 3 * N;
   if (!N) throw new Error("Building analysis: no stories");
-  const { Lx, Ly } = inp.plan;
+  const plans = S.map((s) => s.plan ?? { x: 0, y: 0, ...inp.plan });
   const at = new Map(S.map((s, i) => [s.id, i]));
   const lines = inp.lines.filter((l) => at.has(l.storyId) && l.k > 0);
   for (const s of S)
@@ -263,7 +265,7 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
   for (const l of lines) addOuter(K, lineVec(l), l.k);
 
   // P-delta geometric stiffness: P_x / h_sx on each story's relative translation and twist
-  const r2 = ((Lx * Lx + Ly * Ly) / 12) * 144;
+  const r2 = plans.map((q) => ((q.Lx * q.Lx + q.Ly * q.Ly) / 12) * 144);
   const KG = Array.from({ length: n }, () => new Array(n).fill(0));
   const Px = S.map((_, i) => S.slice(i).reduce((a, s) => a + s.P, 0));
   S.forEach((s, i) => {
@@ -273,21 +275,21 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
     const a = new Array(n).fill(0);
     a[3 * i + 2] = 1;
     if (i > 0) a[3 * i - 1] = -1;
-    addOuter(KG, a, kg * r2);
+    addOuter(KG, a, kg * r2[i]);
   });
   const K2 = K.map((r, i) => r.map((v, j) => v - KG[i][j]));
 
   // modal analysis
-  const mass = S.flatMap((s) => {
+  const mass = S.flatMap((s, i) => {
     const m = s.W / G;
-    return [m, m, m * r2];
+    return [m, m, m * r2[i]];
   });
   if (mass.some((m) => !(m > 0))) throw new Error("Building analysis: every level needs a seismic weight");
   const iS = mass.map((m) => 1 / Math.sqrt(m));
   const A = K.map((r, i) => r.map((v, j) => v * iS[i] * iS[j]));
   const eig = jacobiEigen(A);
   const totM = S.reduce((a, s) => a + s.W / G, 0);
-  const totJ = S.reduce((a, s) => a + (s.W / G) * r2, 0);
+  const totJ = S.reduce((a, s, i) => a + (s.W / G) * r2[i], 0);
   const order = eig.values.map((_, i) => i).sort((a, b) => eig.values[a] - eig.values[b]);
   if (eig.values[order[0]] <= 1e-9 * Math.max(...eig.values))
     throw new Error("Building analysis: the lateral system is unstable (a story cannot resist torsion)");
@@ -317,10 +319,10 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
       // offset of the force from the centre of mass, perpendicular to dir
       const off =
         d.kind === "seismic"
-          ? d.sign * 0.05 * (d.dir === "X" ? Ly : Lx)
+          ? d.sign * 0.05 * (d.dir === "X" ? plans[i].Ly : plans[i].Lx)
           : d.dir === "X"
-            ? Ly / 2 - s.cm.y
-            : Lx / 2 - s.cm.x;
+            ? plans[i].y + plans[i].Ly / 2 - s.cm.y
+            : plans[i].x + plans[i].Lx / 2 - s.cm.x;
       if (i === N - 1) ecc = off;
       if (d.dir === "X") {
         P[3 * i] += F;
@@ -338,10 +340,12 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
     } catch {
       u2 = undefined;
     }
-    const edgesOf = (i: number, v: number[]): [number, number] =>
-      d.dir === "X"
-        ? [dotv(rel(i, "X", 0, 0), v), dotv(rel(i, "X", 0, Ly), v)]
-        : [dotv(rel(i, "Y", 0, 0), v), dotv(rel(i, "Y", Lx, 0), v)];
+    const edgesOf = (i: number, v: number[]): [number, number] => {
+      const { x, y, Lx, Ly } = plans[i];
+      return d.dir === "X"
+        ? [dotv(rel(i, "X", 0, y), v), dotv(rel(i, "X", 0, y + Ly), v)]
+        : [dotv(rel(i, "Y", x, 0), v), dotv(rel(i, "Y", x + Lx, 0), v)];
+    };
     const stories = S.map((s, i): StoryResponse => {
       const edges = edgesOf(i, u);
       const avg = (edges[0] + edges[1]) / 2;

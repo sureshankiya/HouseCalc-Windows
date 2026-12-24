@@ -1533,6 +1533,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         <div className="text-xs">
           {fmtFtIn(lat.Lx)} along X by {fmtFtIn(lat.Ly)} along Y, ridge along {lat.ridge}, slope {fmt(lat.pitch, 1)} in
           12, roof rise {fmtFtIn(lat.roofRise)}
+          {lat.stories.map((s) => (s.plan ? `; ${s.name} ${fmtFtIn(s.plan.Lx)} by ${fmtFtIn(s.plan.Ly)}` : ""))}
         </div>
       ) : (
         <Grid cols={3}>

@@ -61,11 +61,26 @@ export interface Story {
   name: string;
   /** story height, floor to the diaphragm above, ft */
   height: number;
+  /** rectangle of the diaphragm above, where it is not the whole plan (a story smaller than the one below) */
+  plan?: PlanRect;
   /** apparent shear stiffness of the diaphragm above, kips/in (SDPWS Table 4.2A) — semi-rigid analysis */
   diaphragmGa?: number;
   /** diaphragm weight items at the top of this story */
   items: WeightItem[];
 }
+
+/** ft from the building corner */
+export interface PlanRect {
+  x: number;
+  y: number;
+  Lx: number;
+  Ly: number;
+}
+/** the diaphragm on top of a story */
+export const storyPlan = (
+  lat: { Lx: number; Ly: number; stories: Array<{ id: string; plan?: PlanRect }> },
+  storyId: string,
+): PlanRect => lat.stories.find((s) => s.id === storyId)?.plan ?? { x: 0, y: 0, Lx: lat.Lx, Ly: lat.Ly };
 
 export interface WallLine {
   id: string;
@@ -226,17 +241,62 @@ export interface LateralResult {
  * Tributary widths of the lines of one story and direction. With a position on
  * every line, each line takes half the distance to its neighbours, and the end
  * lines also take the overhang to the building edge; otherwise the entered
- * widths are used.
+ * widths are used. The diaphragm runs from `start` over `depth`.
  */
-export function computedTribs(ls: WallLine[], depth: number): Array<{ trib: number; computed: boolean }> {
+export function computedTribs(ls: WallLine[], depth: number, start = 0): Array<{ trib: number; computed: boolean }> {
   if (!ls.length || ls.some((l) => l.pos === undefined)) return ls.map((l) => ({ trib: l.trib, computed: false }));
   const order = ls.map((l, k) => ({ k, p: l.pos! })).sort((a, b) => a.p - b.p);
   const out = ls.map(() => ({ trib: 0, computed: true }));
   order.forEach((o, j) => {
-    const lo = j === 0 ? 0 : (order[j - 1].p + o.p) / 2;
-    const hi = j === order.length - 1 ? depth : (o.p + order[j + 1].p) / 2;
+    const lo = j === 0 ? start : (order[j - 1].p + o.p) / 2;
+    const hi = j === order.length - 1 ? start + depth : (o.p + order[j + 1].p) / 2;
     out[o.k].trib = Math.max(0, hi - lo);
   });
+  return out;
+}
+
+/** walls of two stories within this distance stand on one another, ft */
+const STACKED = 2;
+
+/**
+ * Flexible diaphragms of different plan size: the force of each diaphragm (`F`) goes to the lines under it by its own
+ * tributary widths. The force of the lines above comes down on the line under them, or on the lines at each side of
+ * them by the lever rule; past the last line the lever adds to that line and nothing is taken off the next.
+ * Returns the force of each line by id; every line needs a position.
+ */
+export function steppedLineForces(
+  inp: Pick<LateralInput, "Lx" | "Ly" | "stories" | "lines">,
+  dir: Dir,
+  F: number[],
+): Map<string, number> {
+  const out = new Map<string, number>();
+  let above: WallLine[] = [];
+  for (let i = inp.stories.length - 1; i >= 0; i--) {
+    const s = inp.stories[i];
+    const ls = inp.lines.filter((l) => l.storyId === s.id && l.dir === dir).sort((a, b) => a.pos! - b.pos!);
+    if (!ls.length) continue;
+    const q = storyPlan(inp, s.id);
+    const tribs = dir === "X" ? computedTribs(ls, q.Ly, q.y) : computedTribs(ls, q.Lx, q.x);
+    const sum = tribs.reduce((a, t) => a + t.trib, 0);
+    ls.forEach((l, k) => out.set(l.id, sum > 0 ? (F[i] * tribs[k].trib) / sum : 0));
+    const add = (l: WallLine, v: number) => out.set(l.id, out.get(l.id)! + v);
+    for (const u of above) {
+      const V = out.get(u.id)!;
+      const off = (l: WallLine) => Math.abs(l.pos! - u.pos!);
+      const near = ls.reduce((a, l) => (off(l) < off(a) ? l : a));
+      const next = ls.findIndex((l) => l.pos! > u.pos!);
+      if (off(near) <= STACKED || ls.length === 1) add(near, V);
+      else if (next <= 0) {
+        const span = next < 0 ? ls[ls.length - 1].pos! - ls[ls.length - 2].pos! : ls[1].pos! - ls[0].pos!;
+        add(near, V * (1 + off(near) / span));
+      } else {
+        const [a, b] = [ls[next - 1], ls[next]];
+        add(a, (V * off(b)) / (b.pos! - a.pos!));
+        add(b, (V * off(a)) / (b.pos! - a.pos!));
+      }
+    }
+    above = ls;
+  }
   return out;
 }
 
@@ -387,6 +447,21 @@ export function analyseLateral(inp: LateralInput, site: Site, assemblies: DeadAs
 
   // wall lines
   const lines: LineForce[] = [];
+  const stepped =
+    inp.stories.some((s) => s.plan) && inp.lines.every((l) => l.pos !== undefined)
+      ? (["X", "Y"] as const).map((dir) => ({
+          E: steppedLineForces(
+            inp,
+            dir,
+            stories.map((s) => s.Fx),
+          ),
+          W: steppedLineForces(
+            inp,
+            dir,
+            stories.map((s) => s.windF[dir]),
+          ),
+        }))
+      : undefined;
   for (const s of inp.stories) {
     for (const dir of ["X", "Y"] as Dir[]) {
       const ls = inp.lines.filter((l) => l.storyId === s.id && l.dir === dir);
@@ -394,8 +469,9 @@ export function analyseLateral(inp: LateralInput, site: Site, assemblies: DeadAs
         warnings.push(`${s.name}: no wall lines resisting ${dir}-direction forces`);
         continue;
       }
-      const depth = dir === "X" ? inp.Ly : inp.Lx;
-      const tribs = computedTribs(ls, depth);
+      const q = storyPlan(inp, s.id);
+      const [depth, start] = dir === "X" ? [q.Ly, q.y] : [q.Lx, q.x];
+      const tribs = computedTribs(ls, depth, start);
       const sumTrib = tribs.reduce((x, t) => x + t.trib, 0);
       if (Math.abs(sumTrib - depth) > 0.05 * depth)
         warnings.push(
@@ -403,9 +479,10 @@ export function analyseLateral(inp: LateralInput, site: Site, assemblies: DeadAs
         );
       const sf = stories.find((x) => x.storyId === s.id)!;
       ls.forEach((l, k) => {
-        const share = sumTrib > 0 ? tribs[k].trib / sumTrib : 0;
+        const own = stepped?.[dir === "X" ? 0 : 1];
+        const share = own ? own.E.get(l.id)! / (sf.VE || 1) : sumTrib > 0 ? tribs[k].trib / sumTrib : 0;
         const Eh = rho * sf.VE * share;
-        const W = sf.VW[dir] * share;
+        const W = own ? own.W.get(l.id)! : sf.VW[dir] * share;
         lines.push({
           line: l,
           share,

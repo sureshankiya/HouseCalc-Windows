@@ -1655,6 +1655,8 @@ export const lateralSchema = z.object({
       name: z.string(),
       height: pos,
       items: z.array(weightItemSchema).default([]),
+      /** rectangle of the diaphragm above, ft from the building corner, where it is not the whole plan */
+      plan: z.object({ x: num, y: num, Lx: pos, Ly: pos }).optional(),
       /** apparent shear stiffness of the diaphragm above, kips/in (SDPWS Table 4.2A), semi-rigid analysis */
       diaphragmGa: pos.optional(),
     }),

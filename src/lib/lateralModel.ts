@@ -305,13 +305,17 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
 
   // plan size: the outline of the walls and the roofs over them
   const roofs = areas.filter((a) => ROOF.has(a.m.kind));
-  const extent = (c: 0 | 1, from: Located[]) => from.flatMap((l) => [l.a[c], l.b[c]]);
-  const [x, y] = ([0, 1] as const).map((c) => {
-    const v = [...extent(c, walls), ...roofs.flatMap((l) => areaCorners(areaBox(l.m.plan, l.a, l.b)).map((q) => q[c]))];
-    const [lo, hi] = [Math.min(...v), Math.max(...v)];
-    // one wall drawn so far has no width: the plan entered before stays until there is one
-    return hi - lo >= 1 ? { lo: r3(lo), L: r3(hi - lo) } : { lo: r3(lo), L: c ? lat.Ly : lat.Lx };
-  });
+  const outline = (ws: Wall[], over: Area[]) =>
+    ([0, 1] as const).map((c) => {
+      const v = [
+        ...ws.flatMap((l) => [l.a[c], l.b[c]]),
+        ...over.flatMap((l) => areaCorners(areaBox(l.m.plan, l.a, l.b)).map((q) => q[c])),
+      ];
+      const [lo, hi] = [Math.min(...v), Math.max(...v)];
+      return { lo: r3(lo), L: r3(hi - lo) };
+    });
+  // one wall drawn so far has no width: the plan entered before stays until there is one
+  const [x, y] = outline(walls, roofs).map((q, c) => (q.L >= 1 ? q : { lo: q.lo, L: c ? lat.Ly : lat.Lx }));
 
   const main = [...roofs].sort((a, b) => b.ext * b.width - a.ext * a.width)[0];
   const roof = main
@@ -334,6 +338,13 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
   );
   stories.forEach((s, i) => {
     const last = i === stories.length - 1;
+    // its diaphragm: over its walls, under the walls of the next story, with the roofs at its level
+    const [u, v] = outline(
+      [...floors[i].walls, ...(floors[i + 1]?.walls ?? [])],
+      areas.filter((a, k) => at[k] === i && ROOF.has(a.m.kind)),
+    );
+    const smaller = u.L >= 1 && v.L >= 1 && (x.L - u.L > 1 || y.L - v.L > 1);
+    s.plan = smaller ? { x: r3(u.lo - x.lo), y: r3(v.lo - y.lo), Lx: u.L, Ly: v.L } : undefined;
     const items = [
       ...areaItems(
         p,
@@ -484,7 +495,8 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
   for (const s of stories)
     for (const dir of ["X", "Y"] as const) {
       const ls = lines.filter((l) => l.storyId === s.id && l.dir === dir);
-      computedTribs(ls, dir === "X" ? y.L : x.L).forEach((t, i) => {
+      const q = s.plan ?? { x: 0, y: 0, Lx: x.L, Ly: y.L };
+      (dir === "X" ? computedTribs(ls, q.Ly, q.y) : computedTribs(ls, q.Lx, q.x)).forEach((t, i) => {
         ls[i].trib = Math.max(0.001, r3(t.trib));
       });
     }

@@ -14,7 +14,15 @@ import { getCycle } from "../core/codes";
 import { LOAD_TYPES, zeroLoads, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
-import { analyseLateral, bayForces, type Dir, type LateralResult, type LineForce } from "../lateral/analysis";
+import {
+  analyseLateral,
+  bayForces,
+  storyPlan,
+  type Dir,
+  type LateralResult,
+  type LineForce,
+  type PlanRect,
+} from "../lateral/analysis";
 import { rigidDistribution, type RigidLine, type RigidLineForce, type RigidStoryResult } from "../lateral/rigid";
 import { along, bothWays, onLine } from "./skew";
 import { semiRigidDistribution } from "../lateral/semiRigid";
@@ -831,10 +839,12 @@ function designOne(
   }
 }
 
-/** Plan dimensions: span direction (perpendicular to the load) and depth (parallel to it). */
-const planOf = (p: Project, dir: Dir) => {
-  const lat = p.lateral!;
-  return dir === "X" ? { Dspan: lat.Ly, Dpar: lat.Lx } : { Dspan: lat.Lx, Dpar: lat.Ly };
+/** The diaphragm above a story: span direction (perpendicular to the load) and depth (parallel to it), with their starts. */
+const planOf = (p: Project, dir: Dir, storyId: string) => {
+  const q = storyPlan(p.lateral!, storyId);
+  return dir === "X"
+    ? { Dspan: q.Ly, Dpar: q.Lx, span0: q.y, par0: q.x }
+    : { Dspan: q.Lx, Dpar: q.Ly, span0: q.x, par0: q.y };
 };
 
 /** Effective length of a shear wall for line sharing and collectors (FTAO: the piers). */
@@ -865,7 +875,8 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
   const missing = lines.filter((l) => l.pos === undefined);
   if (missing.length)
     throw new Error(`Diaphragm: enter the plan position of wall line(s) ${missing.map((l) => l.name).join(", ")}`);
-  const { Dspan, Dpar } = planOf(p, d.dir);
+  const { Dspan, Dpar, span0, par0 } = planOf(p, d.dir, d.storyId);
+  const from = <T extends { x?: number }>(w: T): T => ({ ...w, x: w.x === undefined ? undefined : w.x - par0 });
   return {
     storyName: sf.name,
     Fpx: sf.Fpx,
@@ -878,7 +889,7 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
     lines: lines.map((l) => ({
       id: l.id,
       name: l.name,
-      pos: l.pos!,
+      pos: Math.max(0, l.pos! - span0),
       walls: p.members
         .filter((m): m is ShearWallSpec | ShearPanelSpec => isLineMember(m) && onLine(m, l.id))
         .flatMap((w) =>
@@ -899,7 +910,8 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
                 : w.perforated
                   ? perforatedSegments(w)
                   : [{ mark: w.mark, L: wallLength(w), x: w.x }],
-        ),
+        )
+        .map(from),
     })),
     Omega0: lateral.system.Omega0,
     lightFrame: p.lateral.system === "wsp",
@@ -921,7 +933,7 @@ function transferDemand(
   const src = t.source;
   const lf = lateral?.lines.find((x) => x.line.id === src.lineId);
   if (!lf || !p.lateral) throw new Error("Shear transfer: wall line not found or lateral analysis off");
-  const { Dpar } = planOf(p, lf.line.dir);
+  const { Dpar } = planOf(p, lf.line.dir, lf.line.storyId);
   return { sourceText: `${lf.line.name} over ${fmtFt(Dpar)}`, vS: lf.Easd / Dpar, vW: lf.Wasd / Dpar };
 }
 
@@ -1108,13 +1120,30 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
           }),
         ]
       : rl;
-    const cm = lat.com ?? { x: lat.Lx / 2, y: lat.Ly / 2 };
-    const plan = { Lx: lat.Lx, Ly: lat.Ly };
+    // the force of each diaphragm acts at its own middle
+    const middle = (force: (s: LateralResult["stories"][number]) => number) => {
+      if (!lat.stories.some((s) => s.plan))
+        return { at: { x: lat.Lx / 2, y: lat.Ly / 2 }, plan: { Lx: lat.Lx, Ly: lat.Ly } };
+      const over = lateral.stories.slice(lateral.stories.indexOf(sf));
+      const F = over.reduce((a, s) => a + force(s), 0);
+      const mean = (of: (q: PlanRect) => number) =>
+        over.reduce((a, s) => a + (F > 0 ? force(s) / F : 1 / over.length) * of(storyPlan(lat, s.storyId)), 0);
+      return {
+        at: { x: mean((q) => q.x + q.Lx / 2), y: mean((q) => q.y + q.Ly / 2) },
+        plan: { Lx: mean((q) => q.Lx), Ly: mean((q) => q.Ly) },
+      };
+    };
+    const mass = middle((s) => s.Fx);
+    const cm = lat.com ?? mass.at;
     const per = new Map<string, { E: number; W: number; dE: number; tE: number; dW: number; tW: number }>();
     const both = new Map<string, Record<"E" | "W", Partial<Record<Dir, RigidLineForce>>>>();
     for (const dir of ["X", "Y"] as Dir[]) {
       if (!rl.some((l) => l.dir === dir)) continue;
       if (lat.distribution === "semirigid") {
+        if (lat.stories.some((s) => s.plan)) {
+          const msg = "Semi-rigid distribution: the whole plan is used for every story, also where a story is smaller";
+          if (!lateral.warnings.includes(msg)) lateral.warnings.push(msg);
+        }
         const sr = semiRigidStory(p, lat, sf, dir, rl, cm);
         if (typeof sr === "string") {
           if (!lateral.warnings.includes(sr)) lateral.warnings.push(sr);
@@ -1124,8 +1153,20 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
         for (const [id, v] of sr.per) per.set(id, v);
         continue;
       }
-      const rs = rigidDistribution(springs, sf.VE, dir, cm, plan, true);
-      const rw = rigidDistribution(springs, sf.VW[dir], dir, { x: lat.Lx / 2, y: lat.Ly / 2 }, plan, false);
+      const first = rigidDistribution(springs, sf.VE, dir, cm, mass.plan, true);
+      const irregular = first.torsionRatio > 1.2;
+      const Ax =
+        irregular && !["A", "B"].includes(p.criteria.seismic.SDC) ? Math.min(3, (first.torsionRatio / 1.2) ** 2) : 1;
+      // the ratio is that with A_x = 1
+      const rs =
+        Ax > 1
+          ? {
+              ...rigidDistribution(springs, sf.VE, dir, cm, mass.plan, true, Ax),
+              torsionRatio: first.torsionRatio,
+            }
+          : first;
+      const wind = middle((s) => s.windF[dir]);
+      const rw = rigidDistribution(springs, sf.VW[dir], dir, wind.at, wind.plan, false);
       results.push({ ...rs, storyId: sf.storyId, storyName: sf.name, kind: "seismic" });
       results.push({ ...rw, storyId: sf.storyId, storyName: sf.name, kind: "wind" });
       for (const l of rs.lines) {
@@ -1134,8 +1175,10 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
         cur.W[dir] = rw.lines.find((x) => x.id === l.id)!;
         both.set(l.id, cur);
       }
-      if (rs.torsionRatio > 1.2) {
-        const msg = `${sf.name}, ${dir} direction: δmax/δavg = ${rs.torsionRatio.toFixed(2)} > 1.2 — torsional irregularity (ASCE 7 Table 12.3-1 Type 1a${rs.torsionRatio > 1.4 ? ", extreme 1b" : ""}); amplification A_x (§12.8.4.3) not applied — EOR review`;
+      // Table 12.3-1 has torsional irregularity for rigid and semirigid diaphragms only: beside the flexible
+      // distribution the rigid one is a second bound
+      if (irregular && lat.distribution === "rigid") {
+        const msg = `${sf.name}, ${dir} direction: δmax/δavg = ${rs.torsionRatio.toFixed(2)} > 1.2 — torsional irregularity (ASCE 7 Table 12.3-1 Type 1a${rs.torsionRatio > 1.4 ? ", extreme 1b" : ""}); accidental torsion × A_x = ${Ax.toFixed(2)} (§12.8.4.3); the other requirements for this irregularity (§12.3.3) are not applied`;
         if (!lateral.warnings.includes(msg)) lateral.warnings.push(msg);
       }
     }

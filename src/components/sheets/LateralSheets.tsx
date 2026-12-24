@@ -448,6 +448,20 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
               {f2(p.lateral!.origin.y)} ft.
             </TextRow>
           ) : null}
+          {p.lateral!.stories.some((s) => s.plan) ? (
+            <TextRow italic>
+              {p
+                .lateral!.stories.flatMap((s) =>
+                  s.plan
+                    ? `${s.name}: diaphragm ${f2(s.plan.Lx)} × ${f2(s.plan.Ly)} ft from x = ${f2(s.plan.x)} ft, y = ${f2(s.plan.y)} ft.`
+                    : [],
+                )
+                .join(" ")}{" "}
+              Each diaphragm loads the lines under it by its own tributary widths; the forces of the lines above come
+              down on the line under them, or on the lines at each side by the lever rule. Wind uses the full plan width
+              for every story.
+            </TextRow>
+          ) : null}
           {L.lines.some((l) => l.line.bays) ? (
             <>
               <SectionHead title="Braced bays — tension-only X-bracing (strength level)" />

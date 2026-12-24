@@ -17,7 +17,8 @@
  *  - Wind: the force acts at the plan centre (no accidental torsion; light-frame
  *    buildings of two stories or less need only ASCE 7 Fig. 28.3-1 load cases
  *    without torsion)
- *  - Torsional irregularity check: δ_max / δ_avg of the edge lines (Table 12.3-1 Type 1a)
+ *  - Torsional irregularity check: δ_max / δ_avg of the edge lines (Table 12.3-1 Type 1a). Where it exceeds 1.2 the
+ *    accidental torsion is multiplied by A_x = (δ_max / 1.2 δ_avg)², 1 ≤ A_x ≤ 3 (§12.8.4.3, SDC C to F)
  */
 
 import type { Dir } from "./analysis";
@@ -55,6 +56,8 @@ export interface RigidStoryResult {
   cm: { x: number; y: number };
   e: number;
   ea: number;
+  /** torsional amplification of e_a (§12.8.4.3) */
+  Ax: number;
   J: number;
   lines: RigidLineForce[];
   /** δmax / δavg over the edge lines in the load direction */
@@ -68,6 +71,7 @@ export function rigidDistribution(
   cm: { x: number; y: number },
   plan: { Lx: number; Ly: number },
   accidental: boolean,
+  Ax = 1,
 ): RigidStoryResult {
   // each line: its axis, and the moment arm of a unit force along it about the building corner
   const ls = lines.map((l) => {
@@ -92,7 +96,7 @@ export function rigidDistribution(
   const J = sum((l) => off(l) ** 2);
   // force along X acts at y_cm; torsion arm in y
   const e = dir === "X" ? cm.y - ycr : cm.x - xcr;
-  const ea = accidental ? 0.05 * (dir === "X" ? plan.Ly : plan.Lx) : 0;
+  const ea = accidental ? 0.05 * (dir === "X" ? plan.Ly : plan.Lx) * Ax : 0;
   const cases = accidental ? [e + ea, e - ea] : [e];
   const out = new Map<string, RigidLineForce>();
   for (const l of lines) out.set(l.id, { id: l.id, direct: 0, torsion: 0, total: 0, delta: 0 });
@@ -130,6 +134,7 @@ export function rigidDistribution(
     cm,
     e,
     ea,
+    Ax,
     J,
     lines: [...out.values()],
     torsionRatio,

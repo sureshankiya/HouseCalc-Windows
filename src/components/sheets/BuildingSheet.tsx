@@ -107,7 +107,7 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <TR
         desc={rich("Plan; C_d; I_e; Δ_a")}
         expr={rich(
-          `L_x = ${f2(inp.plan.Lx)} ft, L_y = ${f2(inp.plan.Ly)} ft; C_d = ${fmt(inp.Cd, 1)}; I_e = ${fmt(inp.Ie, 2)}; Δ_a = ${fmt(inp.driftFactor, 3)} h_sx (Table 12.12-1)`,
+          `L_x = ${f2(inp.plan.Lx)} ft, L_y = ${f2(inp.plan.Ly)} ft${inp.stories.map((s) => (s.plan && (s.plan.Lx !== inp.plan.Lx || s.plan.Ly !== inp.plan.Ly) ? ` (${s.name}: ${f2(s.plan.Lx)} × ${f2(s.plan.Ly)} ft)` : "")).join("")}; C_d = ${fmt(inp.Cd, 1)}; I_e = ${fmt(inp.Ie, 2)}; Δ_a = ${fmt(inp.driftFactor, 3)} h_sx (Table 12.12-1)`,
         )}
       />
       <TR

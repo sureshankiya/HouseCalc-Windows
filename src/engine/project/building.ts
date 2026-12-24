@@ -10,7 +10,7 @@
 import { liveLoad } from "../loads/live";
 import { Cu, driftLimitFactor } from "../loads/seismic";
 import { analyseBuilding, type BuildingResult } from "../lateral/building";
-import type { Dir } from "../lateral/analysis";
+import { storyPlan, type Dir } from "../lateral/analysis";
 import { bothWays, onLine } from "./skew";
 import { wallLineStiffness, wallStiffness, type ProjectDesign } from "./design";
 import type { Project, ShearWallSpec } from "./schema";
@@ -61,20 +61,20 @@ export function analyseProjectBuilding(p: Project, d: ProjectDesign): ProjectBui
     return [{ id: m.id, name, storyId: line.storyId, dir: line.dir, pos: 0, k: kw, skew, demand: o.result.demand }];
   });
   const floorLive = liveLoad("living", p.criteria.liveBasis);
-  const area = lat.Lx * lat.Ly;
-  const cm = lat.com ?? { x: lat.Lx / 2, y: lat.Ly / 2 };
   const n = lat.stories.length;
   const stories = lat.stories.map((s, i) => {
     const f = L.stories.find((x) => x.storyId === s.id)!;
+    const plan = storyPlan(lat, s.id);
     return {
       id: s.id,
       name: s.name,
       h: s.height,
       W: f.w,
-      cm,
+      plan,
+      cm: lat.com ?? { x: plan.x + plan.Lx / 2, y: plan.y + plan.Ly / 2 },
       Fx: f.Fx,
       wind: f.windF,
-      P: f.w + (i < n - 1 ? floorLive.psf * area : 0),
+      P: f.w + (i < n - 1 ? floorLive.psf * plan.Lx * plan.Ly : 0),
     };
   });
   const skipped: string[] = [];
