@@ -1160,7 +1160,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       });
     }
   }
-  if (!members.length && !levels.length && !p.grids?.length) return undefined;
+  if (!members.length && !levels.length && !p.grids?.length && !p.underlays?.length) return undefined;
   // a lateral model taken from the drawn members adds nothing to them
   const framing =
     lat?.stories.length && roof && !lat.fromModel ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
@@ -1178,6 +1178,8 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     );
   // grids only (a model being set up): the grid extents, one story high
   if (!pts.length) for (const g of p.grids ?? []) pts.push([g.x1, g.y1, 0], [g.x2, g.y2, MIN_HEIGHT]);
+  // a plan to trace and no grid yet: a story over its corner (the size of the sheet is in its file)
+  if (!pts.length) for (const u of p.underlays ?? []) pts.push([u.x, u.y, 0], [u.x + 40, u.y + 30, MIN_HEIGHT]);
   const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
   const max: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.max(s, v[i]), -Infinity)) as Vec;
   const memberLevels = p.structures.flatMap((st) =>

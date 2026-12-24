@@ -202,7 +202,8 @@ export function DrawingsPanel({
               tone="danger"
               title="Remove drawing"
               onClick={() => {
-                void deletePdf(d.id);
+                // a plan under the 3D model may still use the file
+                if (!p.underlays?.some((u) => u.file === d.id)) void deletePdf(d.id);
                 set((x) => ({
                   ...x,
                   drawings: x.drawings.filter((y) => y.id !== d.id),

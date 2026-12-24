@@ -4,6 +4,7 @@ import {
   Copy,
   createLucideIcon,
   DoorOpen,
+  FileImage,
   FlipHorizontal2,
   Grid3x3,
   ListTree,
@@ -67,7 +68,7 @@ export function ModelRibbon({
   const { ed, editing, drawer, setDrawer } = tools;
   const on = (t: Tool) => editing && ed.tool === t;
   const drawing = on("draw") || on("quick");
-  const panel = (k: "grids" | "path" | "check", Icon: LucideIcon, label: string, title: string) => (
+  const panel = (k: "grids" | "underlay" | "path" | "check", Icon: LucideIcon, label: string, title: string) => (
     <Command
       icon={Icon}
       label={label}
@@ -80,6 +81,12 @@ export function ModelRibbon({
     <>
       <RibbonGroup name="1 · Set up">
         {panel("grids", Grid3x3, "Grids & stories", "Grid lines, story heights, frame generator, copy a story")}
+        {panel(
+          "underlay",
+          FileImage,
+          "Plan underlay",
+          "An architect's plan (PDF, DXF or picture) under a level, to scale, to draw over",
+        )}
         {extra}
       </RibbonGroup>
       <RibbonGroup name="2 · Draw">

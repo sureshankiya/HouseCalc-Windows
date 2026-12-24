@@ -152,7 +152,17 @@ export function setLevelElevation(p: Project, levelId: string, z: number | undef
 
 // ---------------------------------------------------------------- snapping
 
-export type SnapKind = "grid" | "end" | "mid" | "on grid" | "increment";
+export type SnapKind =
+  | "grid"
+  | "end"
+  | "mid"
+  | "on grid"
+  | "increment"
+  // the plan under the level (src/lib/underlay.ts)
+  | "wall corner"
+  | "wall end"
+  | "wall center"
+  | "plan point";
 export interface Snap {
   at: P2;
   kind: SnapKind;
@@ -179,13 +189,14 @@ export function locations(p: Project): Located[] {
 
 /**
  * Snap a plan point: grid intersections, member ends, member midpoints (within tol, ft), then a point on
- * a grid line, then the increment. ortho: from that point, keep the larger of dx, dy only.
+ * a grid line, then the increment. ortho: from that point, keep the larger of dx, dy only. plan: what the plan
+ * under the level has near the point, taken before the grid lines, and before a grid point it is nearer than.
  */
 export function snapPoint(
   p: Project,
   q: P2,
   tol: number,
-  opts: { inc?: number; from?: P2; ortho?: boolean } = {},
+  opts: { inc?: number; from?: P2; ortho?: boolean; plan?: (q: P2) => Snap | undefined } = {},
 ): Snap {
   const inc = opts.inc ?? 0.5;
   let pt: P2 = q;
@@ -209,6 +220,15 @@ export function snapPoint(
   const keeps = (s: Snap) =>
     !(opts.from && opts.ortho) || Math.abs(s.at[0] - opts.from[0]) < 1e-6 || Math.abs(s.at[1] - opts.from[1]) < 1e-6;
   const best = near.filter(keeps).sort((a, b) => dist(a.at, pt) - dist(b.at, pt))[0];
+  const under = opts.plan?.(q);
+  if (under) {
+    // square to the last point: as far along as the point of the plan
+    if (opts.from && opts.ortho) under.at = pt[1] === opts.from[1] ? [under.at[0], pt[1]] : [pt[0], under.at[1]];
+    const d = dist(under.at, pt);
+    // a wall near a grid line is on it: the plan comes first only where it is half a foot nearer
+    const first = under.kind !== "wall center" && best && d + 0.5 < dist(best.at, pt);
+    if (d <= tol && (first || !best || dist(best.at, pt) > tol)) return under;
+  }
   if (best && dist(best.at, pt) <= tol) return { ...best, at: [r3(best.at[0]), r3(best.at[1])] };
   const round = (v: number) => r3(Math.round(v / inc) * inc);
   for (const g of p.grids ?? []) {

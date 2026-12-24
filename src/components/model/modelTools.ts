@@ -5,7 +5,7 @@ import type { Project } from "@/engine/project/schema";
 import { DRAW_SHAPE, type DrawKind } from "@/lib/modelEdit";
 import type { EditState, Tool } from "./ModelEditor";
 
-export type Drawer = "grids" | "frame" | "path" | "check" | "tables";
+export type Drawer = "grids" | "underlay" | "frame" | "path" | "check" | "tables";
 
 /** the level to draw on: framing is not on the lowest level, nothing stands on the highest, footings are at the bottom */
 export function levelFor(p: Project, kind: DrawKind, levelId: string): string {
@@ -24,7 +24,7 @@ export function levelFor(p: Project, kind: DrawKind, levelId: string): string {
 export function useModelTools(project: Project) {
   const [editing, setEditing] = useState(false);
   const [drawer, setDrawer] = useState<Drawer>();
-  const [ed, setEdState] = useState<EditState>(() => ({
+  const [state, setEdState] = useState<EditState>(() => ({
     tool: "select",
     draw: "beam",
     section: "",
@@ -43,8 +43,12 @@ export function useModelTools(project: Project) {
     angle: 90,
     turns: 0,
     opening: { type: "window", width: 4, head: 6.875, sill: 3 },
+    known: 20,
     more: [],
   }));
+  // the work level of another project is not one of this project
+  const levels = project.structures.flatMap((s) => s.levels.map((l) => l.id));
+  const ed = levels.includes(state.levelId) ? state : { ...state, levelId: levels[0] ?? "" };
   /** delete the selected members; set by the 3D view */
   const remove = useRef<() => void>(undefined);
   /** on the grid lines (quick) or point by point, as last chosen */
@@ -66,7 +70,9 @@ export function useModelTools(project: Project) {
     /** draw a kind of member: along the grid lines when there are any */
     draw(kind: DrawKind) {
       setEditing(true);
-      const tool = place.current ?? (project.grids?.length ? "quick" : "draw");
+      // over a plan the members are drawn where it shows them
+      const traced = project.underlays?.some((u) => u.show);
+      const tool = place.current ?? (project.grids?.length && !traced ? "quick" : "draw");
       setEdState((x) => ({
         ...x,
         tool,

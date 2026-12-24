@@ -1611,6 +1611,26 @@ export const drawingSchema = z.object({
   sheets: z.record(z.string()).default({}),
 });
 
+/** a plan under a level of the 3D model, to trace over by hand; the file stays in this browser (src/lib/pdfStore.ts) */
+export const underlaySchema = z.object({
+  id: z.string(),
+  levelId: z.string(),
+  /** key of the stored file, its name, and the page of a PDF */
+  file: z.string(),
+  name: z.string(),
+  page: z.number().int().positive().default(1),
+  /** plan point of the lower left corner of the sheet, ft; ft per unit of the file (PDF point, pixel, DXF unit) */
+  x: num,
+  y: num,
+  scale: pos,
+  /** degrees, counter-clockwise */
+  rot: num.default(0),
+  opacity: z.number().min(0).max(1).default(0.8),
+  show: z.boolean().default(true),
+  /** drawing snaps to its lines */
+  snap: z.boolean().default(true),
+});
+
 export const reviewItemSchema = z.object({
   id: z.string(),
   drawingId: z.string(),
@@ -1759,6 +1779,7 @@ export const projectSchema = z.object({
   /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
   grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
   drawings: z.array(drawingSchema).default([]),
+  underlays: z.array(underlaySchema).optional(),
   review: z.array(reviewItemSchema).default([]),
   notes: z.string().default(""),
   /** drawing import: open items, conflicts and assumptions (shown in the app, not printed) */

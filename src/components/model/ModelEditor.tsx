@@ -38,7 +38,19 @@ import { GridTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
 
 export type Tool =
-  "select" | "draw" | "quick" | "move" | "joint" | "copy" | "rotate" | "mirror" | "divide" | "opening" | "measure";
+  | "select"
+  | "draw"
+  | "quick"
+  | "move"
+  | "joint"
+  | "copy"
+  | "rotate"
+  | "mirror"
+  | "divide"
+  | "opening"
+  | "measure"
+  | "sheetMove"
+  | "sheetScale";
 export interface EditState {
   tool: Tool;
   /** a DrawKind, or "loc:<member id>" for one more location of an existing member */
@@ -70,6 +82,8 @@ export interface EditState {
   turns: number;
   /** the next door or window, ft */
   opening: OpeningInput;
+  /** the known distance between the two points that set the scale of the plan underlay, ft */
+  known: number;
   sel?: LocRef;
   /** the rest of a multiple selection */
   more: LocRef[];
@@ -150,6 +164,8 @@ export const TOOL_NAME: Record<Tool, string> = {
   mirror: "Mirror",
   divide: "Divide",
   opening: "Door / window",
+  sheetMove: "Move the plan",
+  sheetScale: "Scale the plan",
 };
 export const TOOL_TIP: Partial<Record<Tool, string>> = {
   move: "Move the selected members from a base point to a new one",

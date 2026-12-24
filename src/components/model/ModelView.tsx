@@ -29,6 +29,8 @@ import { ModelEditor, selection, type EditState } from "./ModelEditor";
 import type { ModelTools } from "./modelTools";
 import { CheckPanel } from "./CheckPanel";
 import { GeometryTable } from "./GeometryTable";
+import { UnderlayPanel, useSheet } from "./UnderlayPanel";
+import { movedSheet, scaledSheet, sheetSnap, toPlan } from "@/lib/underlay";
 import {
   DRAW_SHAPE,
   levelRows,
@@ -318,6 +320,18 @@ export function ModelView({
   const lvRows = useMemo(() => levelRows(project, model?.datums), [project, model]);
   const workRow = lvRows.find((r) => r.id === ed.levelId) ?? lvRows[0];
   const workZ = workRow?.z ?? 0;
+  /** the plan of the work level, else of the level below: framing is drawn over the walls that carry it */
+  const under = useMemo(() => {
+    if (!editing) return undefined;
+    const u = lvRows
+      .filter((r) => r.structureId === workRow?.structureId && r.z <= workZ)
+      .sort((a, b) => b.z - a.z)
+      .flatMap((r) => project.underlays?.filter((x) => x.levelId === r.id) ?? [])[0];
+    return u?.show ? u : undefined;
+  }, [editing, lvRows, workRow, workZ, project]);
+  const { sheet } = useSheet(under);
+  /** the next build of the scene shows the whole plan from above */
+  const showSheet = useRef(false);
   /** plan of the work level: its members, and the walls and posts of the level below that carry them */
   const planOnly = editing && ed.planOnly && !!workRow;
   const elev = planOnly ? undefined : model?.grids.find((g) => level === `grid:${g.name}`);
@@ -370,6 +384,18 @@ export function ModelView({
           rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
           opening: "Click a bearing wall where the center of the opening is to be.",
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
+          sheetMove: !sheet
+            ? "Reading the plan …"
+            : step(
+                "Click a point on the plan, such as the corner of two walls. Zoom in for one face of a wall.",
+                "Click where it belongs, or type its X, Y (Esc: cancel).",
+              ),
+          sheetScale: !sheet
+            ? "Reading the plan …"
+            : step(
+                `Click one end of a distance of ${fmtFtIn(ed.known)} on the plan.`,
+                "Click its other end (Esc: cancel).",
+              ),
           mirror: step("Click the first point of the mirror line.", "Click the second point of the mirror line."),
         }[ed.tool];
   /** an edit of the model: the design lengths and the load path follow; what was set is reported */
@@ -507,6 +533,25 @@ export function ModelView({
       const on = ok && ed.chain && shape === "line";
       pending.current = on ? [pts[1]] : [];
       setNPend(on ? 1 : 0);
+      return;
+    }
+    if (ed.tool === "sheetMove" || ed.tool === "sheetScale") {
+      if (!under || !sheet) return;
+      if (pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      try {
+        const next =
+          ed.tool === "sheetMove" ? movedSheet(under, pts[0], pts[1]) : scaledSheet(under, pts[0], pts[1], ed.known);
+        onProject((p) => ({ ...p, underlays: p.underlays?.map((x) => (x.id === under.id ? next : x)) }));
+        setEd({ tool: ed.tool === "sheetScale" ? "sheetMove" : "select" });
+      } catch (e) {
+        pending.current = [];
+        setNPend(0);
+        setEditMsg(e instanceof Error ? e.message : String(e));
+      }
       return;
     }
     // move, copy, joint, measure: base point, then the new position; rotate: the base point alone
@@ -998,7 +1043,8 @@ export function ModelView({
             );
         }
         const dmat = new THREE.LineDashedMaterial({ color: 0x9ca3af, dashSize: R * 0.03, gapSize: R * 0.015 });
-        for (const d of model.datums) {
+        // from above they lie on one another
+        for (const d of planOnly ? [] : model.datums) {
           const a = elev ? v3(...elev.a, d.z) : v3(min[0] - 4, min[1] - 4, d.z);
           const b = elev ? v3(...elev.b, d.z) : v3(max[0] + 4, min[1] - 4, d.z);
           const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), dmat);
@@ -1456,6 +1502,34 @@ export function ModelView({
         }
       }
 
+      // the plan to draw over: seen square from above, it lies below everything and hides nothing
+      let sheetTex: T.Texture | undefined;
+      if (under && sheet && !elev) {
+        sheetTex = new THREE.CanvasTexture(sheet.picture);
+        sheetTex.colorSpace = THREE.SRGBColorSpace;
+        sheetTex.anisotropy = 8;
+        const look = { transparent: true, opacity: under.opacity, depthWrite: false };
+        const g = new THREE.PlaneGeometry(sheet.w, sheet.h);
+        g.rotateX(-Math.PI / 2);
+        const paper = new THREE.Group();
+        paper.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ ...look, map: sheetTex, side: THREE.DoubleSide })));
+        if (sheet.kind === "dxf") {
+          const v = sheet.lines.concat(sheet.curves);
+          const xyz = new Float32Array((v.length / 2) * 3);
+          for (let i = 0; i < v.length; i += 2) xyz.set([v[i] - sheet.w / 2, 0, sheet.h / 2 - v[i + 1]], (i / 2) * 3);
+          const lines = new THREE.BufferGeometry();
+          lines.setAttribute("position", new THREE.BufferAttribute(xyz, 3));
+          paper.add(new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ ...look, color: "#111" })));
+        }
+        paper.children.forEach((o, i) => (o.renderOrder = i - 2));
+        paper.position.copy(
+          v3(...toPlan(under, [sheet.w / 2, sheet.h / 2]), planOnly && !persp ? min[2] - 1 : workZ - 0.05),
+        );
+        paper.rotation.y = (under.rot * Math.PI) / 180;
+        paper.scale.setScalar(under.scale);
+        scene.add(paper);
+      }
+
       // ground grid
       const grid = new THREE.GridHelper(
         Math.ceil(R * 3),
@@ -1463,7 +1537,7 @@ export function ModelView({
         ...(solid ? ([0xc2cad3, 0xd9dfe6] as const) : ([0xe5e5e5, 0xf0f0f0] as const)),
       );
       grid.position.copy(v3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, -0.02));
-      scene.add(grid);
+      if (!sheetTex) scene.add(grid);
 
       if (shaded) {
         const g = new THREE.PlaneGeometry(R * 6, R * 6);
@@ -1576,6 +1650,9 @@ export function ModelView({
         else if (box.isEmpty()) {
           box.setFromPoints([V(min), V(max)]);
           if (editing) for (const g of model.grids) for (const q of [g.a, g.b]) box.expandByPoint(v3(...q, min[2]));
+          if (under && sheet && !model.members.length)
+            for (const q of [0, sheet.w].flatMap((u): P2[] => [0, sheet.h].map((v) => [u, v])))
+              box.expandByPoint(v3(...toPlan(under, q), workZ));
         } else box.expandByScalar(1.5);
         const right = new THREE.Vector3().crossVectors(UP, dir).normalize();
         const up = new THREE.Vector3().crossVectors(dir, right);
@@ -1598,6 +1675,13 @@ export function ModelView({
       // while editing the view keeps its scale as members are added (no jump on every click)
       if (saved && (editing || saved.box === boxKey)) look(saved.dir, saved.target, saved.vh);
       else fit(saved?.dir ?? new THREE.Vector3(...DIRS.iso).normalize());
+      if (showSheet.current && under && sheet) {
+        showSheet.current = false;
+        const c = toPlan(under, [sheet.w / 2, sheet.h / 2]);
+        const a = el.clientWidth / Math.max(el.clientHeight, 1);
+        const size = Math.max(sheet.h, sheet.w / a) * under.scale;
+        look(new THREE.Vector3(...DIRS.plan).normalize(), v3(...c, workZ), size * 1.05);
+      }
       store();
       controls.addEventListener("change", () => {
         store();
@@ -1709,10 +1793,19 @@ export function ModelView({
         const tol = (viewHeight() / Math.max(renderer.domElement.clientHeight, 1)) * 12;
         const pend = pending.current;
         const s = editRef.current;
+        const lines = under && sheet && !elev ? sheet.lines : [];
+        const placing = s.ed.tool === "sheetMove" || s.ed.tool === "sheetScale";
+        // a point of the plan itself: its line ends and crossings, or where the pointer is
+        // walls are modeled on their centers, so that is what goes on a grid; a distance is between lines
+        if (placing && !(s.ed.tool === "sheetMove" && pend.length))
+          return (
+            (under && sheetSnap(under, lines, q, tol, s.ed.tool === "sheetScale")) ?? { at: q, kind: "plan point" }
+          );
         return snapPoint(s.project, q, tol, {
           from: pend[pend.length - 1],
           // ortho keeps lines and moves square to the grid; an area's second corner is diagonal by nature
-          ortho: s.ed.ortho && s.ed.tool !== "measure" && !(s.ed.tool === "draw" && s.shape === "area"),
+          ortho: s.ed.ortho && s.ed.tool !== "measure" && !placing && !(s.ed.tool === "draw" && s.shape === "area"),
+          plan: under?.snap && !placing ? (at) => sheetSnap(under, lines, at, tol) : undefined,
         });
       };
       const GLYPH: Record<string, string> = {
@@ -1721,6 +1814,10 @@ export function ModelView({
         mid: "△ mid",
         "on grid": "× on grid",
         increment: "+",
+        "wall corner": "▣ wall corner",
+        "wall end": "▣ wall end",
+        "wall center": "▤ wall center",
+        "plan point": "◇ plan",
       };
       // member under the pointer: outlined, with its size and result
       const byKey = new Map([...members].map((m) => [`${m.id}#${m.k}`, m]));
@@ -1997,6 +2094,7 @@ export function ModelView({
         deflRef.current = undefined;
         snapRef.current = undefined;
         if (scene.background instanceof THREE.Texture) scene.background.dispose();
+        sheetTex?.dispose();
         sun.shadow.dispose();
         scene.traverse((o) => {
           const m = o as T.Mesh;
@@ -2041,6 +2139,9 @@ export function ModelView({
     hidden,
     amp,
     workZ,
+    planOnly,
+    under,
+    sheet,
     ed.sel,
     ed.more,
     frame,
@@ -2062,6 +2163,19 @@ export function ModelView({
         onDelete={() => removeRef.current?.()}
       />
     ) : null;
+  const underlayPanel = onProject ? (
+    <UnderlayPanel
+      project={project}
+      rows={lvRows}
+      ed={ed}
+      setEd={(patch) => {
+        tools.setEditing(true);
+        setEd(patch);
+      }}
+      onProject={onProject}
+      onPlaced={() => (showSheet.current = true)}
+    />
+  ) : null;
   if (!model)
     return (
       <div className="h-full space-y-2 overflow-auto p-4">
@@ -2070,6 +2184,7 @@ export function ModelView({
           plan location (Plan location in the member editor), set up the lateral model (plan dimensions, stories, wall
           lines, shear walls), or generate a house with the House wizard.
         </div>
+        {underlayPanel}
         {editor("settings")}
       </div>
     );
@@ -2430,7 +2545,7 @@ export function ModelView({
           style={{ display: "none" }}
           className="pointer-events-none absolute z-10 max-w-[230px] rounded border border-slate-400 bg-white/95 px-1.5 py-0.5 text-[11px] text-black shadow"
         />
-        {editing && !project.members.some((m) => m.plan) ? (
+        {editing && !under && !project.members.some((m) => m.plan) ? (
           <ol className="pointer-events-none absolute left-2 top-2 list-decimal space-y-0.5 rounded border border-border bg-white/95 py-2 pl-7 pr-3 text-xs shadow-sm">
             <li>Pick Column or Wall on the ribbon and click the grid.</li>
             <li>Choose the level in the bar above, then draw beams, joists and roof on it.</li>
@@ -2557,13 +2672,15 @@ export function ModelView({
           </span>
           <span>
             Drag: rotate · Right-drag: pan · Wheel: zoom
-            {editing ? " · Snaps: ⊕ grid, □ end, △ mid, × on grid" : ""}
+            {editing
+              ? ` · Snaps: ⊕ grid, □ end, △ mid, × on grid${under?.snap ? ", ▣ ▤ wall centers, ◇ line ends of the plan" : ""}`
+              : ""}
           </span>
         </div>
         <div className="flex shrink-0 gap-0.5">
           {(
             [
-              ...(onProject ? [["grids", "Grids & stories"] as const] : []),
+              ...(onProject ? [["grids", "Grids & stories"] as const, ["underlay", "Plan underlay"] as const] : []),
               ["frame", "Frame analysis"],
               ["path", "Load path"],
               ["check", "Check model"],
@@ -2583,9 +2700,13 @@ export function ModelView({
         </div>
       </div>
       {drawer ? (
-        <div className="h-[40%] shrink-0 overflow-auto border-t border-border bg-card p-2">
+        <div
+          className={`${drawer === "underlay" ? "max-h-[40%]" : "h-[40%]"} shrink-0 overflow-auto border-t border-border bg-card p-2`}
+        >
           {drawer === "grids" ? (
             editor("settings")
+          ) : drawer === "underlay" ? (
+            underlayPanel
           ) : drawer === "frame" ? (
             <FramePanel
               title={project.info.name}
