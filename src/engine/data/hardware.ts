@@ -47,6 +47,12 @@ export interface HardwareItem {
   anchorDia?: number;
   /** minimum post / end-member thickness (hold-downs), in */
   minPost?: number;
+  /** member it is made for, in: inside width of a hanger seat or cap saddle, post width of a cap or base, hanger height */
+  size?: { seat?: number; post?: number; H?: number };
+  /** cap for the end of a beam (one-sided) */
+  end?: boolean;
+  /** hanger with a sloped seat, for rafters at a ridge beam */
+  slope?: boolean;
   /** prefabricated shear panel / portal frame: size (in), allowable in-plane shears (ASD, lb),
    *  drift at the allowable seismic shear (in), allowable anchor tension (lb) */
   panel?: {
@@ -109,6 +115,145 @@ const blank = (
   source: `${CAT} — enter the published values`,
 });
 
+const ESR = (no: string, date: string) => `ICC-ES ${no} (reissued ${date}), DF/SP`;
+const FACE = ESR("ESR-2552", "April 2026");
+/** face-mount hanger: seat width and height (in), nails header / joist, uplift, down at C_D 1.0, 1.15, 1.25 */
+const hanger = (
+  model: string,
+  W: number,
+  H: number,
+  nails: string,
+  uplift: number,
+  down: [number, number, number],
+  use: string,
+): HardwareItem => ({
+  id: model,
+  model,
+  kind: "hanger",
+  manufacturer: SIMPSON,
+  description: `${model} face-mount hanger, ${use}`,
+  fasteners: nails,
+  report: "ICC-ES ESR-2552",
+  uplift,
+  down: { "100": down[0], "115": down[1], "125": down[2] },
+  size: { seat: W, H },
+  checked: true,
+  source: FACE,
+});
+const nails = (header: number, joist: number, d: "10d" | "16d") =>
+  `(${header}) ${d} common to the header, (${joist}) ${d} common to the joist`;
+/** field-sloped rafter hanger LRUZ at a ridge beam, 10d nails */
+const ridgeHanger = (
+  model: string,
+  H: number,
+  joist: number,
+  header: number,
+  uplift: number,
+  down: [number, number, number],
+  use: string,
+): HardwareItem => ({
+  ...hanger(model, 1.5625, H, nails(header, joist, "10d"), uplift, down, use),
+  description: `${model} field-sloped rafter hanger, ${use}`,
+  report: "ICC-ES ESR-2551",
+  slope: true,
+  source: ESR("ESR-2551", "February 2026"),
+});
+/** I-joist hanger IUS (ESR-2552 Table 15B): the load goes by the header nails */
+const IUS: Record<number, [number, number, number]> = {
+  8: [950, 1080, 1165],
+  10: [1185, 1345, 1455],
+  12: [1420, 1615, 1745],
+  14: [1660, 1805, 1805],
+};
+const ius = (W: number, name: string, first: number): HardwareItem[] =>
+  (
+    [
+      [9.5, "9.5", first],
+      [11.875, "11.88", first + 2],
+      [14, "14", 12],
+      [16, "16", 14],
+    ] as [number, string, number][]
+  ).map(([H, d, n]) =>
+    hanger(
+      `IUS${name}/${d}`,
+      W,
+      H,
+      `(${n}) 10d common to the header`,
+      70,
+      IUS[n],
+      `${d.replace(".88", "-7/8").replace(".5", "-1/2")} in. I-joist`,
+    ),
+  );
+/** column cap for a continuous beam (CCQ) and for the end of a beam (ECCQ): beam and post width, uplift, down */
+const cap = (model: string, beam: number, post: number, uplift: number, down: number, end = false): HardwareItem => ({
+  id: model,
+  model: `${model}SDS2.5`,
+  kind: "post-cap",
+  manufacturer: SIMPSON,
+  description: `${model} column cap, ${end ? "end of beam" : "continuous beam"}`,
+  fasteners: `(${end ? 14 : 16}) SDS 1/4 x 2-1/2 in. screws to the beam, (14) to the post`,
+  report: "ICC-ES ESR-2604",
+  uplift,
+  down: { "100": down },
+  size: { seat: beam, post },
+  ...(end ? { end } : {}),
+  checked: true,
+  source: ESR("ESR-2604", "January 2026, revised July 2026"),
+});
+const base = (model: string, post: number, uplift: number, down: number, n: number, anchors: string): HardwareItem => ({
+  id: model,
+  model: `${model}Z`,
+  kind: "post-base",
+  manufacturer: SIMPSON,
+  description: `${model}Z adjustable post base with standoff`,
+  fasteners: `(${n}) 16d common to the post, ${anchors} dia. anchor bolt${anchors.startsWith("(2)") ? "s" : ""}`,
+  report: "ICC-ES ESR-1622",
+  uplift,
+  down: { "100": down },
+  size: { post },
+  checked: true,
+  source: ESR("ESR-1622", "January 2026, revised April 2026"),
+});
+const tie = (model: string, use: string, fasteners: string, uplift: number, F1: number, F2: number): HardwareItem => ({
+  id: model,
+  model,
+  kind: "tie",
+  manufacturer: SIMPSON,
+  description: `${model} hurricane tie, ${use}`,
+  fasteners,
+  report: "ICC-ES ESR-2613",
+  uplift,
+  F1,
+  F2,
+  checked: true,
+  source: ESR("ESR-2613", "June 2026"),
+});
+const strap = (model: string, description: string, fasteners: string, tension: number): HardwareItem => ({
+  id: model,
+  model,
+  kind: "strap",
+  manufacturer: SIMPSON,
+  description,
+  fasteners,
+  report: "ICC-ES ESR-2105",
+  tension,
+  checked: true,
+  source: ESR("ESR-2105", "January 2026"),
+});
+const clip = (model: string, description: string, fasteners: string, F1: number, F2?: number): HardwareItem => ({
+  id: model,
+  model,
+  kind: "angle",
+  manufacturer: SIMPSON,
+  description,
+  fasteners,
+  report: "ICC-ES ESR-3096",
+  F1,
+  ...(F2 ? { F2 } : {}),
+  checked: true,
+  source: ESR("ESR-3096", "January 2026"),
+});
+
 export function defaultHardware(): HardwareItem[] {
   return [
     hd("HDU2-SDS2.5", 3075, 0.088, 0.625, "(6) SDS 1/4 × 2-1/2 in.", 3),
@@ -151,16 +296,112 @@ export function defaultHardware(): HardwareItem[] {
       checked: true,
       source: CAT19,
     },
-    blank("LUS26", "hanger", "LUS26 face-mount hanger, 2x6", "per catalog"),
-    blank("LUS28", "hanger", "LUS28 face-mount hanger, 2x8", "per catalog"),
-    blank("LUS210", "hanger", "LUS210 face-mount hanger, 2x10", "per catalog"),
-    blank("HUS210", "hanger", "HUS210 face-mount hanger, 2x10", "per catalog"),
+    hanger("LUS26", 1.5625, 4.75, nails(4, 4, "10d"), 1165, [865, 990, 1060], "2x6"),
+    hanger("LUS28", 1.5625, 6.625, nails(6, 4, "10d"), 1165, [1100, 1260, 1350], "2x8"),
+    hanger("LUS210", 1.5625, 7.8125, nails(8, 4, "10d"), 1165, [1335, 1530, 1640], "2x10, 2x12"),
+    hanger("HUS28", 1.625, 7.0625, nails(22, 8, "16d"), 1760, [4095, 4095, 4095], "2x8, 2x10"),
+    hanger("HUS210", 1.625, 9.0625, nails(30, 10, "16d"), 2635, [5450, 5795, 5830], "2x10, 2x12"),
+    hanger("LUS26-2", 3.125, 4.9375, nails(4, 4, "16d"), 1060, [1030, 1170, 1265], "(2) 2x6"),
+    hanger("LUS28-2", 3.125, 7, nails(6, 4, "16d"), 1060, [1315, 1490, 1610], "(2) 2x8"),
+    hanger("LUS210-2", 3.125, 8.9375, nails(8, 6, "16d"), 1445, [1830, 2075, 2245], "(2) 2x10"),
+    hanger("LUS214-2", 3.125, 10.9375, nails(10, 6, "16d"), 1445, [2110, 2395, 2590], "(2) 2x12, (2) 2x14"),
+    hanger("HHUS210-2", 3.3125, 9.125, nails(30, 10, "16d"), 3550, [5690, 6420, 6485], "(2) 2x10, (2) 2x12"),
+    hanger("LUS210-3", 4.625, 8.8125, nails(8, 6, "16d"), 1445, [1830, 2075, 2245], "(3) 2x10"),
+    hanger("HGUS210-3", 4.9375, 9.1875, nails(46, 16, "16d"), 4095, [9100, 9100, 9100], "(3) 2x10, (3) 2x12"),
+    hanger("LUS46", 3.5625, 4.75, nails(4, 4, "16d"), 1060, [1030, 1170, 1265], "4x6"),
+    hanger("LUS48", 3.5625, 6.75, nails(6, 4, "16d"), 1060, [1315, 1490, 1610], "4x8"),
+    hanger("LUS410", 3.5625, 8.75, nails(8, 6, "16d"), 1445, [1830, 2075, 2245], "4x10, 4x12"),
+    hanger("LUS414", 3.5625, 10.75, nails(10, 6, "16d"), 1445, [2110, 2395, 2590], "4x12, 4x14"),
+    hanger("HHUS48", 3.625, 7.125, nails(22, 8, "16d"), 1760, [4255, 4800, 5165], "4x8, 4x10"),
+    hanger("HHUS410", 3.625, 9, nails(30, 10, "16d"), 3550, [5690, 6420, 6485], "3-1/2 in. beam, 9 to 15 in. deep"),
+    hanger(
+      "HGUS410",
+      3.625,
+      9.0625,
+      nails(46, 16, "16d"),
+      4095,
+      [9100, 9100, 9100],
+      "3-1/2 in. beam, 9-1/4 to 15 in. deep",
+    ),
+    hanger(
+      "HGUS412",
+      3.625,
+      10.4375,
+      nails(56, 20, "16d"),
+      5205,
+      [11915, 13330, 14290],
+      "3-1/2 in. beam, 11-1/4 to 17 in. deep",
+    ),
+    hanger("HHUS5.50/10", 5.5, 9, nails(30, 10, "16d"), 3550, [5690, 6420, 6485], "5-1/2 in. beam, 9 to 15 in. deep"),
+    hanger(
+      "HGUS5.50/10",
+      5.5,
+      8.9375,
+      nails(46, 16, "16d"),
+      4095,
+      [9100, 9100, 9100],
+      "5-1/2 in. beam, 9 to 14 in. deep",
+    ),
+    hanger(
+      "HGUS5.50/12",
+      5.5,
+      10.5,
+      nails(56, 20, "16d"),
+      5205,
+      [11915, 13330, 14290],
+      "5-1/2 in. beam, 11 to 17 in. deep",
+    ),
+    hanger(
+      "HGUS5.25/12",
+      5.25,
+      10.625,
+      nails(56, 20, "16d"),
+      5205,
+      [11915, 13330, 14290],
+      "5-1/4 in. beam, 11 to 17 in. deep",
+    ),
+    ridgeHanger("LRU26Z", 5.25, 5, 4, 600, [865, 990, 990], "2x6"),
+    ridgeHanger("LRU28Z", 6.9375, 5, 6, 805, [1050, 1050, 1050], "2x8"),
+    ridgeHanger("LRU210Z", 8.1875, 7, 6, 1015, [1295, 1480, 1495], "2x10"),
+    ridgeHanger("LRU212Z", 10.6875, 7, 6, 1305, [1295, 1430, 1430], "2x12"),
+    ...ius(1.875, "1.81", 8),
+    ...ius(2.125, "2.06", 8),
+    ...ius(2.4375, "2.37", 8),
+    ...ius(3.625, "3.56", 10),
+    cap("CCQ44", 3.625, 3.625, 5370, 19020),
+    cap("CCQ46", 3.625, 5.5, 6785, 24065),
+    cap("CCQ5-6", 5.25, 5.5, 6785, 28190),
+    cap("CCQ64", 5.5, 3.625, 5370, 28585),
+    cap("CCQ66", 5.5, 5.5, 6785, 33275),
+    cap("CCQ68", 5.5, 7.5, 6785, 37815),
+    cap("ECCQ44", 3.625, 3.625, 3785, 7655, true),
+    cap("ECCQ46", 3.625, 5.5, 3785, 12030, true),
+    cap("ECCQ5-6", 5.25, 5.5, 5355, 17615, true),
+    cap("ECCQ64", 5.5, 3.625, 3785, 12030, true),
+    cap("ECCQ66", 5.5, 5.5, 3785, 18905, true),
+    cap("ECCQ68", 5.5, 7.5, 3785, 25780, true),
     blank("BC4", "post-cap", "BC4 post cap, 4x post", "per catalog"),
     blank("BC6", "post-cap", "BC6 post cap, 6x post", "per catalog"),
-    blank("ABU44", "post-base", "ABU44 adjustable post base, 4x4", "per catalog"),
-    blank("ABU66", "post-base", "ABU66 adjustable post base, 6x6", "per catalog"),
-    blank("A35", "angle", "A35 framing angle", "per catalog"),
-    blank("H1", "tie", "H1 hurricane tie", "per catalog"),
+    base("ABU44", 3.5625, 1900, 7570, 12, "5/8 in."),
+    base("ABU46", 3.5625, 2405, 12520, 12, "5/8 in."),
+    base("ABU66", 5.5, 2475, 18205, 12, "5/8 in."),
+    base("ABU88", 7.5, 2570, 22405, 18, "(2) 5/8 in."),
+    clip("A35", "A35 framing angle", "(12) SD #9 x 1-1/2 in. screws", 695, 845),
+    clip("LTP4", "LTP4 lateral tie plate", "(12) SD #9 x 1-1/2 in. screws", 910),
+    tie(
+      "H1",
+      "rafter / truss to plates",
+      '(6) 0.131" x 1-1/2" to the rafter, (4) 0.131" x 2-1/2" to the plates',
+      470,
+      510,
+      190,
+    ),
+    tie("H1A", "rafter / truss to plates", '(4) 0.131" x 1-1/2" to the rafter, (4) to the plates', 545, 420, 265),
+    tie("H10A", "rafter / truss to plates", '(9) 0.148" x 1-1/2" to the rafter, (9) to the plates', 1040, 565, 285),
+    strap("LSTA24", "LSTA24 strap tie, 20 ga x 24 in.", "(18) 10d x 2-1/2 in. common, half in each member", 1235),
+    strap("MSTA36", "MSTA36 strap tie, 16 ga x 36 in.", "(26) 10d x 2-1/2 in. common, half in each member", 2050),
+    strap("MSTC40", "MSTC40 strap tie, 16 ga x 40-1/4 in.", "(52) 16d sinkers, half in each member", 4735),
+    strap("CMST14", "CMST14 coiled strap, 14 ga", "(56) 16d x 2-1/2 in. common, half in each member", 6475),
   ];
 }
 

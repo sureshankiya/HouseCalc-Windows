@@ -376,6 +376,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
           recv: c.r,
           support: 0,
           a: pt,
+          z: o.inst.bottom,
           link: { kind: "point", sourceId: o.inst.m.id, support: 0, label: "", factor: 1 } as RawHit["link"],
           covered: entered(c.r.m, o.inst.m),
         }

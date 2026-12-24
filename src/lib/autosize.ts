@@ -24,6 +24,8 @@ export interface SizeOption {
 type Cand = { label: string; w: number; member: MemberSpec; group?: string };
 
 const SAWN = ["2x4", "2x6", "2x8", "2x10", "2x12"];
+/** bearing area of a heavy hex head, in² (across the flats 1.5 d + 1/8 in.) */
+const headArea = (d: number) => (Math.sqrt(3) / 2) * (1.5 * d + 0.125) ** 2 - (Math.PI * d * d) / 4;
 const area = (size: string) => {
   const [b, d] = size.split("x").map(Number);
   return b * d;
@@ -165,6 +167,51 @@ function candidates(m: MemberSpec): Cand[] {
           })),
         ),
       );
+    case "steelConnection": {
+      const sh = steelShape(m.beam.shape);
+      const most = Math.min(8, Math.floor((sh.d - 2 * sh.kdes - 2 * m.bolt.Lev) / m.bolt.s) + 1);
+      return [0.75, 0.875].flatMap((d) =>
+        [0.25, 0.375, 0.5].flatMap((t) =>
+          Array.from({ length: Math.max(0, most - 1) }, (_, i) => i + 2).map((n) =>
+            set(`(${n}) ${fmtInFraction(d)} in. bolts, ${fmtInFraction(t)} in. plate`, n * d * d + t, {
+              bolt: { ...m.bolt, d, n },
+              plate: { ...m.plate, t },
+              angle: { ...m.angle, t: Math.max(0.25, t) },
+              // 5/8 of the plate thickness: the plate yields before the weld
+              weld: { ...m.weld, w: Math.ceil((t * 5) / 8 / 0.0625) * 0.0625 },
+            }),
+          ),
+        ),
+      );
+    }
+    case "basePlate": {
+      const sh = steelShape(m.column);
+      return [4, 6, 8].flatMap((over) => {
+        // the rods outside the column, 1-1/2 in. from the plate's edge
+        const [N, B] = [Math.ceil(sh.d) + over + 2, Math.ceil(sh.bf) + over + 2];
+        return [0.625, 0.75, 1].flatMap((d) =>
+          [0.5, 0.75, 1, 1.25].map((tp) =>
+            set(`${N} × ${B} × ${fmtInFraction(tp)} in., (4) ${fmtInFraction(d)} in. rods`, N * B * tp + 40 * d * d, {
+              plate: { ...m.plate, N, B, tp },
+              rod: { ...m.rod, d, sx: N - 3, sy: B - 3, e1: 1.5, Abrg: headArea(d) },
+            }),
+          ),
+        );
+      });
+    }
+    case "beamBearing": {
+      const sh = steelShape(m.beam);
+      const N = Math.min(m.wall.t - 1, 8);
+      return [2, 4, 6].flatMap((over) =>
+        [0.5, 0.75, 1, 1.25].map((tp) => {
+          const B = Math.ceil(sh.bf) + over;
+          return set(`${fmt(N, 1)} × ${B} × ${fmtInFraction(tp)} in.`, N * B * tp, {
+            plate: { ...m.plate, N, B, tp },
+            ...(m.anchors ? { anchors: { ...m.anchors, sy: Math.max(m.anchors.sy, B - 3) } } : {}),
+          });
+        }),
+      );
+    }
     case "footing": {
       const n0 = m.rebar?.count;
       const steps = m.type === "pad" ? 0.5 : 0.25;

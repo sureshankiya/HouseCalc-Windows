@@ -124,14 +124,25 @@ describe("model builder", () => {
 describe("connection schedule", () => {
   it("lists every joint with its connection and per-connection demand; never assumes a capacity", async () => {
     const { connectionSchedule } = await import("@/lib/connections");
-    const p = padenDriveProject();
+    const caps = (h: { kind: string }) => h.kind === "post-cap";
+    const listed = padenDriveProject();
+    // a hardware list without allowables for post caps: the hardware is left to select
+    const p = {
+      ...listed,
+      hardware: listed.hardware.map((h) => (caps(h) ? { ...h, down: undefined, uplift: undefined } : h)),
+    };
     const js = connectionSchedule(p, designProject(p));
     expect(js).toHaveLength(20);
     const cap = js.find((j) => j.sourceMark === "B-2" && j.receiverMark === "P-1")!;
     expect(cap.type).toBe("Post cap");
     expect(cap.down.R).toBeGreaterThan(1000);
-    // the catalogue list has no allowables entered for post caps: the hardware is left to select
     expect(cap.status).toBe("select");
+    // with the published allowables: the lightest end cap for the beam and post it joins
+    const made = connectionSchedule(listed, designProject(listed)).find(
+      (j) => j.mark === cap.mark && j.code === "cap",
+    )!;
+    expect(made.hardwareId).toBe("ECCQ66");
+    expect(made.dc!).toBeCloseTo(made.down.R / 18905, 6);
     expect(js.find((j) => j.sourceMark === "P-1")!.type).toBe("Post base");
     expect(js.find((j) => j.sourceMark === "T-1")!.kind).toBe("tie");
   });

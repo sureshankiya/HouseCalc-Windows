@@ -1583,6 +1583,9 @@ export const hardwareItemSchema = z.object({
   deflection: nonneg.optional(),
   anchorDia: pos.optional(),
   minPost: pos.optional(),
+  size: z.object({ seat: pos.optional(), post: pos.optional(), H: pos.optional() }).optional(),
+  end: z.boolean().optional(),
+  slope: z.boolean().optional(),
   panel: z
     .object({
       type: z.enum(["prefab", "portal"]),

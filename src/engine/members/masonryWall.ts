@@ -44,6 +44,8 @@ import { governingCheck, type Check } from "../design/wood";
 import { asce7Of, type DesignContext, type ExtraLoad, type LoadLine } from "./common";
 import type { MemberResultBase } from "./types";
 
+const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
 export type WallSupport = "pinned-fixed" | "pinned-pinned" | "fixed-fixed" | "cantilever";
 
 export interface MasonryWallInput {
@@ -75,7 +77,7 @@ export interface MasonryWallInput {
   fy: number;
   vertical: { size: string; spacing: number; layout: "center" | "offset" | "each-face"; d?: number };
   horizontal: { size: string; count: number; spacing: number };
-  /** top loads, plf by type (line links + entries) */
+  /** top loads: plf by type (line links + entries), and point loads on it (lb at x ft) */
   extra: ExtraLoad[];
   /** eccentricity of the top load from the wall centre line, in (+ toward the interior) */
   eccentricity: number;
@@ -260,8 +262,15 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
 
   // ---------------- loads
   const top = zeroLoads();
+  /** point loads on the wall by place along it, lb */
+  const points: { x: number; label: string; P: LoadVector }[] = [];
   for (const e of w.extra) {
-    if (e.kind !== "line") throw new Error(`${e.label}: walls take line loads (plf) — use a line link`);
+    if (e.kind === "point") {
+      const at = points.find((q) => Math.abs(q.x - e.x!) < 0.1);
+      if (at) at.P[e.type] += e.P ?? 0;
+      else points.push({ x: e.x!, label: e.label, P: { ...zeroLoads(), [e.type]: e.P ?? 0 } });
+      continue;
+    }
     top[e.type] += e.w ?? 0;
     lines.push({
       type: e.type,
@@ -270,6 +279,43 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       value: e.w ?? 0,
       unit: "plf",
     });
+  }
+  const lineTop = { ...top };
+  // the strip under the heaviest point load: spread along the wall as the code allows, plate 8 in. long
+  const PLATE = 8 / 12;
+  points.sort((a, b) => a.x - b.x);
+  const spread = points.map((q, i) => {
+    const side = cmu ? w.h / 4 : (4 * t) / 24;
+    const gap = Math.min(
+      ...points.filter((_, k) => k !== i).map((o) => Math.abs(o.x - q.x)),
+      PLATE + 2 * side,
+      PLATE / 2 + side + clampTo(q.x, 0, w.L),
+      PLATE / 2 + side + clampTo(w.L - q.x, 0, w.L),
+    );
+    return { ...q, L: Math.max(PLATE, gap), sum: LOAD_TYPES.reduce((s, tp) => s + Math.max(0, q.P[tp]), 0) };
+  });
+  const heavy = [...spread].sort((a, b) => b.sum / b.L - a.sum / a.L)[0];
+  if (heavy) {
+    for (const tp of LOAD_TYPES) {
+      if (!heavy.P[tp]) continue;
+      top[tp] += heavy.P[tp] / heavy.L;
+      lines.push({
+        type: tp,
+        label: heavy.label,
+        expr: `${fmt(heavy.P[tp], 0)} lb at ${fmt(heavy.x, 2)} ft, spread over ${fmt(heavy.L, 2)} ft of wall`,
+        value: heavy.P[tp] / heavy.L,
+        unit: "plf",
+      });
+    }
+    assumptions.push(
+      fromDefault(
+        "Point load on the wall",
+        cmu
+          ? `spread from an 8 in. plate at 2 vertical to 1 horizontal down to mid-height: ${fmt(heavy.L, 2)} ft of wall, not past its end or the next load`
+          : `carried by the plate length + 4 t = ${fmt(heavy.L, 2)} ft of wall, not past its end or the next load`,
+        cmu ? `TMS 402 ${getCycle(ctx.cycleId).edition === "2024" ? "§5.1.1" : "§5.1.3"}` : "ACI 318-19 §11.2.3.1",
+      ),
+    );
   }
   lines.push({
     type: "D",
@@ -381,6 +427,13 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     P += (c.factors.D ?? 0) * self.w * (Htot - x);
     return P;
   };
+  /** over the whole wall: the line loads and every point load */
+  const axialWall = (c: Combination) =>
+    axialAt(c, 0) * w.L +
+    LOAD_TYPES.reduce(
+      (s, tp) => s + (c.factors[tp] ?? 0) * ((lineTop[tp] - top[tp]) * w.L + points.reduce((n, q) => n + q.P[tp], 0)),
+      0,
+    );
   const effects = (c: Combination, sign: 1 | -1, i: number) => {
     let M = 0;
     let V = 0;
@@ -706,7 +759,7 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       const V = Math.abs((c.factors.W ?? 0) * w.inPlane.W) + Math.abs((c.factors.E ?? 0) * w.inPlane.E);
       if (!V) continue;
       const M = V * hIp * 12;
-      const P = axialAt(c, 0) * w.L;
+      const P = axialWall(c);
       let shearCap: number;
       let shearText: string;
       let Mcap: number;
@@ -834,14 +887,30 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     flags.push("Concrete wall reinforced at the center line: confirm cover from both faces (ACI 318 20.5.1.3)");
 
   // ---------------- reactions (per foot at the base)
-  const base = addLoads(top, loadVector({ D: self.w * Htot }));
+  const base = addLoads(lineTop, loadVector({ D: self.w * Htot }));
   const asdForReact = relevantCombinations(
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
     present,
   );
-  const net = asdForReact.map((c) => ({ c, v: LOAD_TYPES.reduce((s, tp) => s + (c.factors[tp] ?? 0) * base[tp], 0) }));
-  const maxR = net.reduce((a, x) => (x.v > a.v ? x : a));
-  const minR = net.reduce((a, x) => (x.v < a.v ? x : a));
+  const reaction = (support: number, name: string, x: number, byType: LoadVector, perFoot?: LoadVector) => {
+    const net = asdForReact.map((c) => ({
+      c,
+      v: LOAD_TYPES.reduce((s, tp) => s + (c.factors[tp] ?? 0) * byType[tp], 0),
+    }));
+    const maxR = net.reduce((a, q) => (q.v > a.v ? q : a));
+    const minR = net.reduce((a, q) => (q.v < a.v ? q : a));
+    return {
+      support,
+      name,
+      x,
+      byType,
+      ...(perFoot ? { perFoot } : {}),
+      maxDown: maxR.v,
+      maxDownCombo: maxR.c.label,
+      minNet: minR.v,
+      minNetCombo: minR.c.label,
+    };
+  };
   const callout =
     `${fmt(t, 3).replace(/0+$/, "").replace(/\.$/, "")} in. ${cmu ? "CMU, fully grouted" : `concrete (f'c ${fmt(fc, 0)} psi)`}, ` +
     `${w.vertical.size} @ ${fmt(w.vertical.spacing, 0)} in. vert.${layers === 2 ? " each face" : ""}, ` +
@@ -857,18 +926,10 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     pass: checks.every((c) => c.pass),
     governing: governingCheck(checks),
     checks,
+    // the wall's line load, then each point load at its place: what is below spreads them itself
     reactions: [
-      {
-        support: 0,
-        name: "Base",
-        x: 0,
-        byType: base,
-        perFoot: base,
-        maxDown: maxR.v,
-        maxDownCombo: maxR.c.label,
-        minNet: minR.v,
-        minNetCombo: minR.c.label,
-      },
+      reaction(0, "Base", 0, base, base),
+      ...points.map((q, i) => reaction(i + 1, `Load at ${fmt(q.x, 1)} ft`, q.x, q.P)),
     ],
     loadLines: lines,
     assumptions,

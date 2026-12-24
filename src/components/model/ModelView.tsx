@@ -63,6 +63,7 @@ import { follow } from "@/lib/modelFollow";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
 import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
 import { addSection, levelOf } from "@/lib/modelSetup";
+import { connectionSchedule, type Joint, jointSticks, jointText } from "@/lib/connections";
 import { BEAMS, FLOORS, POSTS, ROOF, STANDING, TRUSSES, WALLS } from "@/lib/kinds";
 import {
   alongElement,
@@ -80,7 +81,16 @@ import {
 
 type Mode = "physical" | "analytical" | "results";
 type ResultKind = "util" | "M" | "V" | "N" | "defl" | "react" | "soil";
-type Layer = "walls" | "framing" | "foundation";
+type Layer = "walls" | "framing" | "foundation" | "joints";
+const LAYER_NAME: Record<Layer, string> = {
+  walls: "Walls",
+  framing: "Framing",
+  foundation: "Foundation",
+  joints: "Connections",
+};
+/** a connection made or detailed, still to be created, without hardware or failing */
+const jointColor = (j: Joint) =>
+  j.status === "select" || (j.dc ?? 0) > 1 ? STATE_COLOR.FAIL : j.status === "suggested" ? 0xf59e0b : 0x1e3a5f;
 
 /** distance along a placed member to the point of it nearest q */
 const cutAt = (l: { a: P2; b: P2 }, q: P2) => {
@@ -277,7 +287,7 @@ export function ModelView({
   const [bw, setBw] = useState(false);
   const [sheathing, setSheathing] = useState(true);
   const [grids, setGrids] = useState(true);
-  const [tags, setTags] = useState<"mark" | "size">("mark");
+  const [tags, setTags] = useState<"mark" | "size" | "joints">("mark");
   const [persp, setPersp] = useState(false);
   const [shadows, setShadows] = useState(true);
   /** members taken out of the view */
@@ -294,7 +304,14 @@ export function ModelView({
     cutRef.current = { z: cutZ, y: cutY };
     applyCutRef.current?.();
   }, [cutZ, cutY]);
-  const [layers, setLayers] = useState<Record<Layer, boolean>>({ walls: true, framing: true, foundation: true });
+  const [layers, setLayers] = useState<Record<Layer, boolean>>({
+    walls: true,
+    framing: true,
+    foundation: true,
+    joints: true,
+  });
+  const showJoints = layers.joints && mode === "physical";
+  const joints = useMemo(() => (showJoints ? connectionSchedule(project, design) : []), [showJoints, project, design]);
   /** "all", "only:<level id>", "upto:<level id>" or "grid:<name>" (elevation on a grid line) */
   const [level, setLevel] = useState("all");
 
@@ -1271,6 +1288,16 @@ export function ModelView({
         const edgeMat = bw
           ? new THREE.LineBasicMaterial({ color: 0x111111 })
           : new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.35 });
+        const seen = new Set(members.map((m) => `${m.id}#${m.k}`));
+        joints.forEach((j, i) => {
+          const mat = matFor(bw ? 0x111111 : jointColor(j), 1);
+          for (const q of j.places) {
+            if (!seen.has(`${j.sourceId}#${q.k}`) || !seen.has(`${j.receiverId}#${q.recvK}`)) continue;
+            for (const st of jointSticks(j, q, project)) addStick(st, mat, `joint:${i}#${q.k}`);
+            if (labels && tags === "joints")
+              label(j.mark, V(q.to ? (q.at.map((c, n) => (c + q.to![n]) / 2) as Vec) : q.at), "font-semibold");
+          }
+        });
         const chosen = new Set(selection({ sel: ed.sel, more: ed.more }).map((r) => `${r.id}#${r.k}`));
         for (const m of members) {
           const active = editing && ed.sel ? chosen.has(`${m.id}#${m.k}`) : m.id === activeId;
@@ -1955,7 +1982,8 @@ export function ModelView({
         return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       };
       /** member and location under the pointer ("id#k" on batched pieces) */
-      const hitOf = (e: PointerEvent, takes?: (id: string) => boolean): LocRef | undefined => {
+      /** the member under the pointer; at a connection, the member it supports and the joint */
+      const hitOf = (e: PointerEvent, takes?: (id: string) => boolean): (LocRef & { joint?: Joint }) | undefined => {
         ray.setFromCamera(ndc(e), camera);
         const raw = (h: T.Intersection) =>
           (h.object.userData.memberId as string | undefined)
@@ -1967,7 +1995,8 @@ export function ModelView({
           .find((x) => x && (!takes || takes(x.split("#")[0])));
         if (!hit) return undefined;
         const [id, k] = hit.split("#");
-        return { id, k: Number(k) || 0 };
+        const joint = id.startsWith("joint:") ? joints[Number(id.slice(6))] : undefined;
+        return joint ? { id: joint.sourceId, k: Number(k) || 0, joint } : { id, k: Number(k) || 0 };
       };
       // work plane at the level datum, snap marker and rubber band (editing only)
       const planAt = (e: PointerEvent, z = workZ): P2 | undefined => {
@@ -2056,7 +2085,7 @@ export function ModelView({
       scene.add(glow);
       let over = "";
       let hoverFrame = 0;
-      const hover = (e: PointerEvent | undefined, h: LocRef | undefined = e && hitOf(e)) => {
+      const hover = (e: PointerEvent | undefined, h: (LocRef & { joint?: Joint }) | undefined = e && hitOf(e)) => {
         const m = h && (byKey.get(`${h.id}#${h.k}`) ?? members.find((x) => x.id === h.id));
         const key = m ? `${m.id}#${m.k}` : "";
         const box = tip.current;
@@ -2066,7 +2095,9 @@ export function ModelView({
             const o = el.getBoundingClientRect();
             box.style.left = `${Math.min(e.clientX - o.left + 14, o.width - 240)}px`;
             box.style.top = `${e.clientY - o.top + 14}px`;
-            box.textContent = `${m.label} — ${m.callout ?? m.tag}${m.ratio !== undefined ? `  D/C ${fmt(m.ratio, 2)}` : ""}${m.state ? `  ${m.state}` : ""}`;
+            box.textContent = h?.joint
+              ? `${jointText(h.joint)}${h.joint.dc !== undefined ? `  D/C ${fmt(h.joint.dc, 2)}` : ""}`
+              : `${m.label} — ${m.callout ?? m.tag}${m.ratio !== undefined ? `  D/C ${fmt(m.ratio, 2)}` : ""}${m.state ? `  ${m.state}` : ""}`;
           }
         }
         renderer.domElement.style.cursor = m ? "pointer" : "";
@@ -2301,7 +2332,8 @@ export function ModelView({
         const s = editRef.current;
         if (s.editing) {
           const add = e.ctrlKey || e.metaKey || e.shiftKey;
-          if (s.ed.tool === "select") s.pick(undefined, hitOf(e), add);
+          const at = s.ed.tool === "select" ? hitOf(e) : undefined;
+          if (s.ed.tool === "select") s.pick(undefined, at && { id: at.id, k: at.k }, add);
           else if (s.ed.tool === "quick") s.pick(planAt(e), undefined, false, zAt(e));
           else if (s.ed.tool === "divide" || s.ed.tool === "opening") {
             const c = s.ed.tool === "divide" ? cutUnder(e) : wallUnder(e);
@@ -2310,7 +2342,7 @@ export function ModelView({
           return;
         }
         const hit = hitOf(e);
-        if (hit) selectRef.current(hit.id);
+        if (hit) selectRef.current(hit.joint?.designId ?? hit.id);
       };
       renderer.domElement.addEventListener("pointerdown", onDown);
       renderer.domElement.addEventListener("pointerup", onUp);
@@ -2358,6 +2390,7 @@ export function ModelView({
     labels,
     floors,
     layers,
+    joints,
     mode,
     result,
     loadCase,
@@ -2704,15 +2737,14 @@ export function ModelView({
           >
             <option value="mark">Tags: mark</option>
             <option value="size">Tags: mark + size</option>
+            <option value="joints">Tags: marks + connections</option>
           </select>
           <div className="grid grid-cols-2 gap-1.5">
             {flag("Labels", labels, setLabels)}
             {flag("Grids & levels", grids, setGrids)}
-            {(["walls", "framing", "foundation"] as Layer[]).map((k) =>
-              flag({ walls: "Walls", framing: "Framing", foundation: "Foundation" }[k], layers[k], (v) =>
-                setLayers((x) => ({ ...x, [k]: v })),
-              ),
-            )}
+            {(Object.keys(LAYER_NAME) as Layer[])
+              .filter((k) => k !== "joints" || mode === "physical")
+              .map((k) => flag(LAYER_NAME[k], layers[k], (v) => setLayers((x) => ({ ...x, [k]: v }))))}
             {mode === "physical" ? (
               <>
                 {flag("Sheathing", sheathing, setSheathing)}

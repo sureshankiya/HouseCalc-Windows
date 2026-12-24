@@ -62,6 +62,8 @@ export interface Inst {
   b: P2;
   top: number;
   bottom: number;
+  /** width of its widest piece, ft: a wall's thickness, a beam's width */
+  w: number;
 }
 
 interface Bearing {
@@ -130,6 +132,9 @@ export interface RawHit {
   a: P2;
   b?: P2;
   range?: [number, number];
+  /** elevation of the bearing (at a), and how much its line rises to b, ft */
+  z: number;
+  climb?: number;
   link: Omit<LinkedLoad, "id">;
   /** the receiver carries this source's load as its own entered input */
   covered: boolean;
@@ -179,8 +184,10 @@ export function instances(p: Project, design?: ProjectDesign): Inst[] {
     const built = buildMember(m, design?.outcomes.get(m.id)?.result, [0, 0]);
     let top = -Infinity;
     let bottom = Infinity;
+    let w = 0;
     for (const st of built?.physical ?? []) {
       if (st.mat && SKIN.has(st.mat)) continue;
+      w = Math.max(w, st.w);
       const vertical = Math.abs(st.a[0] - st.b[0]) < 1e-9 && Math.abs(st.a[1] - st.b[1]) < 1e-9;
       const h = vertical ? 0 : st.d / 2;
       top = Math.max(top, st.a[2] + h, st.b[2] + h);
@@ -189,7 +196,7 @@ export function instances(p: Project, design?: ProjectDesign): Inst[] {
     if (!Number.isFinite(top)) top = bottom = pl.z;
     // its hold-down and sill anchors reach into the footing: it stands on its sill plate
     else if (m.kind === "shearWall") bottom = pl.z;
-    return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom };
+    return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom, w };
   });
 }
 
@@ -510,6 +517,8 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           a: b.a,
           b: b.b,
           range,
+          z: b.z,
+          climb: b.climb,
           via,
           link: { ...link, sourceId: src.m.id },
           covered: entered(recv.m, src.m),

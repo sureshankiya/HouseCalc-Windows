@@ -10,7 +10,7 @@ import { fmt } from "@/engine/core/fmt";
 import { LOAD_TYPES } from "@/engine/core/loads";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import { connectionSchedule, createConnectors } from "@/lib/connections";
+import { connectionSchedule, createConnectors, placesOf } from "@/lib/connections";
 import { autoLink, findLoadPath, takedown, type LinkProposal } from "@/lib/loadPath";
 import { buildModel, type BuildResult } from "@/lib/modelBuilder";
 
@@ -60,7 +60,7 @@ export function LoadPathPanel({
         ? ["Member", "Support", "Plan X, Y, EL (ft)", "Finding"]
         : tab === "takedown"
           ? ["Member", ...types.map((t) => t), "Unit", "From"]
-          : ["Joint", "Connection", ...jt, "Max down (ASD)", "Net uplift", "Hardware"];
+          : ["Mark", "Joint", "Places", "Connection", ...jt, "Max down (ASD)", "Net uplift", "Made with", "D/C"];
 
   return (
     <div className="space-y-2 rounded-md border border-border bg-card p-2">
@@ -106,9 +106,10 @@ export function LoadPathPanel({
               type="button"
               disabled={!suggested.length}
               className={btn}
+              title="Hangers, caps, bases and ties from the hardware list; shear tabs, base plates and bearing plates at the lightest size that passes. Each gets its own calculation sheet."
               onClick={() => onProject((p) => createConnectors(p, joints))}
             >
-              Create {suggested.length} connector{suggested.length === 1 ? "" : "s"}
+              Create {suggested.length} connection{suggested.length === 1 ? "" : "s"}
             </button>
           </>
         ) : null}
@@ -127,7 +128,7 @@ export function LoadPathPanel({
               ? "Supports with nothing below them, and members whose design span differs from the plan."
               : tab === "takedown"
                 ? "Unfactored load arriving through links, by load type (posts, columns, pads: lb; strip footings: plf)."
-                : "Every joint of the load path: demand per connection (unfactored, governing ASD down and net uplift) and the hardware — designed (CN-#), suggested from the hardware list (catalog allowables entered), or to select. Capacities are never assumed."}
+                : "Every joint of the load path, same connection same mark: demand (unfactored, governing ASD down and net uplift) and what makes it: a designed connection, hardware from the list (published allowables), a code fastening or typical detail, or to select where nothing listed fits."}
         </span>
       </div>
       <div className="max-h-80 overflow-auto">
@@ -182,11 +183,13 @@ export function LoadPathPanel({
                       <tr
                         key={i}
                         className={`cursor-pointer hover:bg-muted ${j.receiverId === activeId ? "bg-blue-50" : ""}`}
-                        onClick={() => onSelect(j.sourceId)}
+                        onClick={() => onSelect(j.designId ?? j.sourceId)}
                       >
+                        <td className={`${cell} font-semibold`}>{j.mark}</td>
                         <td className={cell}>
                           {j.sourceMark} {j.supportName} → {j.receiverMark}
                         </td>
+                        <td className={cell}>{placesOf(j) || "—"}</td>
                         <td className={cell}>{j.type}</td>
                         {jt.map((t) => (
                           <td key={t} className={cell}>
@@ -198,6 +201,9 @@ export function LoadPathPanel({
                         </td>
                         <td className={cell}>{j.uplift ? `${fmt(j.uplift.R, 0)} ${j.unit}` : "—"}</td>
                         <td className={`${cell} ${j.status === "select" ? "font-semibold" : ""}`}>{j.hardware}</td>
+                        <td className={`${cell} ${(j.dc ?? 0) > 1 ? "font-semibold text-red-700" : ""}`}>
+                          {j.dc === undefined ? "—" : fmt(j.dc, 2)}
+                        </td>
                       </tr>
                     ))
                   : td.map((r) => (

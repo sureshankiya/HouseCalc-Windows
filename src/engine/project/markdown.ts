@@ -430,11 +430,14 @@ function parseSheet(text: string, skipped: MarkdownReport["skipped"]): Section[]
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
+/** the next key is a place in a list (the load-duration columns 100 to 160 of a connector are named, not counted) */
+const isIndex = (path: string[], i: number) => /^\d+$/.test(path[i + 1]) && path[i] !== "down";
+
 function setPath(root: Record<string, unknown>, path: string[], value: unknown) {
   let o: Record<string, unknown> | unknown[] = root;
   for (let i = 0; i < path.length - 1; i++) {
     const k = path[i];
-    const nextIsIndex = /^\d+$/.test(path[i + 1]);
+    const nextIsIndex = isIndex(path, i);
     const cur = (o as Record<string, unknown>)[k];
     if (cur === null || typeof cur !== "object") (o as Record<string, unknown>)[k] = nextIsIndex ? [] : {};
     o = (o as Record<string, unknown>)[k] as Record<string, unknown>;
@@ -629,7 +632,7 @@ export function applyMarkdown(current: Project, text: string, opts: { mode?: "fi
   const listsSeen = new Set<string>();
   const put = (root: Record<string, unknown>, path: string[], value: unknown, scope: string) => {
     for (let i = 0; i < path.length - 1 && complete; i++) {
-      if (!/^\d+$/.test(path[i + 1])) continue;
+      if (!isIndex(path, i)) continue;
       const key = `${scope}:${path.slice(0, i + 1).join(".")}`;
       if (listsSeen.has(key)) continue;
       listsSeen.add(key);
