@@ -63,6 +63,8 @@ export interface MemberReaction {
   /** most negative (uplift) net reaction over the combinations, lb */
   minNet: number;
   minNetCombo: string;
+  /** a point load come down a masonry or concrete wall: the length of wall it has spread over, ft */
+  over?: number;
 }
 
 export interface MemberAlternatives {

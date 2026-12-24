@@ -279,6 +279,7 @@ function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcom
             label,
             P,
             x: l.x ?? 0,
+            ...(r.over ? { over: r.over } : {}),
             source: { memberId: l.sourceId, support: l.support },
           });
       }
@@ -464,7 +465,26 @@ const SELF_CONTAINED = new Set<MemberSpec["kind"]>([
   "concreteBeam",
   "concreteSlab",
   "concreteColumn",
+  "slabOnGrade",
+  "steelColumn",
+  "masonryWall",
+  "retainingWall",
+  "ledger",
+  "lintel",
+  "truss",
+  "woodTruss",
+  "steelTruss",
+  "purlin",
+  "cfsWall",
+  "cfsOpening",
+  "crawlSpace",
+  "guardPost",
+  "connection",
+  "tieIn",
+  "handCalc",
 ]);
+const isAlone = (m: MemberSpec) =>
+  m.kind === "steelBeam" ? !m.collector : SELF_CONTAINED.has(m.kind) && !(m.kind === "footing" && m.locations?.length);
 /**
  * Results of unchanged members, so an edit designs again only what it reaches. The key is everything the
  * design reads; other criteria empty it.
@@ -480,7 +500,7 @@ function designMember(
   outcomes: Map<string, DesignOutcome>,
   lateral: LateralResult | undefined,
 ): AnyResult {
-  const alone = SELF_CONTAINED.has(m.kind) && !(m.kind === "footing" && m.locations?.length);
+  const alone = isAlone(m);
   const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked]) : "";
   const known = alone ? designed.get(key) : undefined;
   if (known) return known;

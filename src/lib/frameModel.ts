@@ -63,7 +63,10 @@ import {
   liftOff,
   soilResult,
   subgrade,
+  wallBeam,
+  wallShare,
   widest,
+  type WallBeam,
   type WidePart,
   type FrameSoil,
   type SoilResult,
@@ -430,6 +433,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   const padOn: { pad: Inst; o: Obj; s: number; wide: WidePart }[] = [];
   /** the footing designed under a shear wall, drawn on the strip of its line: the strip has its section there */
   const wallOn: { f: HoldownFootingSpec; o: Obj; wide: WidePart }[] = [];
+  /** masonry and concrete walls standing on a strip: they bend with it */
+  const beamsOn: { o: Obj; wall: WallBeam }[] = [];
+  const wallsOf = (o: Obj) => beamsOn.flatMap((q) => (q.o === o ? [q.wall] : []));
   const wideOf = (o: Obj) => [...padOn, ...wallOn].filter((q) => q.o === o).map((q) => q.wide);
   const sizeOf = (i: Inst) => {
     const f = spec(i);
@@ -475,12 +481,18 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     }
     for (const i of springs ? insts : []) {
       const f = i.m;
-      if (f.kind !== "holdownFooting" || !level(a.inst, i)) continue;
+      const on =
+        f.kind === "masonryWall"
+          ? Math.abs(i.bottom - a.inst.top) < 0.5
+          : f.kind === "holdownFooting" && level(a.inst, i);
+      if (!on) continue;
       const off = Math.max(...[i.a, i.b].map((q) => Math.abs((q[0] - a.a[0]) * a.u[1] - (q[1] - a.a[1]) * a.u[0])));
       const [from, to] = [recvX(a, i.a), recvX(a, i.b)].sort((x, y) => x - y);
       if (off > Math.max(PLAN_TOL, spec(a.inst).B / 2) || to - from < 0.5) continue;
       a.stations.push(from, to);
-      wallOn.push({ f, o: a, wide: { from, to, mark: f.mark, B: f.B, h: f.h, long: f.longitudinal } });
+      if (f.kind === "masonryWall") beamsOn.push({ o: a, wall: wallBeam(f, from, to) });
+      if (f.kind === "holdownFooting")
+        wallOn.push({ f, o: a, wide: { from, to, mark: f.mark, B: f.B, h: f.h, long: f.longitudinal } });
     }
   });
   const headerAt = (w: Obj, x: number) => headers.get(w.key)?.find((h) => x > h.lo + SNAP && x < h.hi - SNAP);
@@ -711,7 +723,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         const [b, d] = [at.B * 12, at.h];
         const gross = rect(concreteE(p.criteria.concrete.fc), b, d);
         // no torsional stiffness (1 % left, so that a strip on its own does not spin)
-        const sec = { ...gross, J: 0.01 * gross.J };
+        const share = wallShare(wallsOf(o), (s + t) / 2, gross.E, b, d);
+        const sec = { ...gross, Iz: gross.Iz / (1 - share), J: 0.01 * gross.J };
         o.els.push(push(o, idx(node(o, s)), idx(node(o, t)), sec, "footing", s, { b, d }));
       }
     } else if (o.role === "post") {
@@ -837,6 +850,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         ...{ key: o.key, mark: f.mark, k: o.inst.k, memberId: f.id, L: o.L, x: o.stations },
         nodes: o.stations.map((s) => idx(node(o, s))),
         wide: wideOf(o),
+        walls: wallsOf(o),
       });
     }
     for (const { f, o, wide } of wallOn) {

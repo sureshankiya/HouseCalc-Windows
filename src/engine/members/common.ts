@@ -160,6 +160,8 @@ export interface ExtraLoad {
   x2?: number;
   P?: number;
   x?: number;
+  /** point: the length it already acts over (come down a masonry or concrete wall), ft */
+  over?: number;
   /** load-path link: reaction of another member's support carried here */
   source?: { memberId: string; support: number };
   /** kind "drift": snow drift peak at x, tapering toward `dir` */

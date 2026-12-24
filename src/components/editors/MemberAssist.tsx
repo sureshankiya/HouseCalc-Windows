@@ -87,32 +87,36 @@ export function MemberAssist({ p, m, set }: { p: Project; m: MemberSpec; set: Se
 }
 
 export function SizingPanel({ p, set, onSelect }: { p: Project; set: SetProject; onSelect: (id: string) => void }) {
-  const [state, setState] = useState<{ p: Project; rows?: Resize[]; step?: string }>();
+  const [state, setState] = useState<{ p: Project; rows?: Resize[]; step?: string; all?: boolean }>();
   const cur = state?.p === p ? state : undefined;
-  const run = () => {
-    setState({ p, step: "Checking…" });
-    void sizeFailing(p, (i, n) => setState({ p, step: `Sizing member ${i + 1} of ${n}…` })).then((rows) =>
-      setState((s) => (s?.p === p ? { p, rows } : s)),
+  const run = (all: boolean) => {
+    setState({ p, all, step: "Checking…" });
+    void sizeFailing(p, (i, n) => setState({ p, all, step: `Sizing member ${i + 1} of ${n}…` }), all).then((rows) =>
+      setState((s) => (s?.p === p ? { p, all, rows } : s)),
     );
   };
   const apply = (rows: Resize[]) =>
     set((q) => ({ ...q, members: q.members.map((m) => rows.find((r) => r.id === m.id)?.option?.member ?? m) }));
   const usable = cur?.rows?.filter((r) => r.option) ?? [];
   return (
-    <Section title="Size the failing members">
+    <Section title="Size members">
       <Hint>
-        Finds the lightest standard size that passes for each new member that fails, from the roof down. Existing
+        Finds the lightest standard size that passes, from the roof down: for each new member that fails, or for all of
+        them. Lighter sizes keep the depth of the floors, roofs and flush beams and the thickness of the walls. Existing
         members are left alone. Nothing changes until you apply it, and Undo takes it back.
       </Hint>
-      <AddButton onClick={run}>{cur?.step ?? "Find sizes"}</AddButton>
+      <div className="flex flex-wrap gap-2">
+        <AddButton onClick={() => run(false)}>{(!cur?.all && cur?.step) || "Size failing members"}</AddButton>
+        <AddButton onClick={() => run(true)}>{(cur?.all && cur.step) || "Optimize all members"}</AddButton>
+      </div>
       {cur?.rows ? (
         cur.rows.length ? (
           <>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left text-muted-foreground">
-                  {["Mark", "D/C now", "Proposed size", "D/C"].map((h) => (
-                    <th key={h} className="py-1 font-medium">
+                  {["Mark", "Size now", "D/C", "Proposed size", "D/C"].map((h, i) => (
+                    <th key={i} className="py-1 pr-2 font-medium">
                       {h}
                     </th>
                   ))}
@@ -126,7 +130,8 @@ export function SizingPanel({ p, set, onSelect }: { p: Project; set: SetProject;
                         {r.mark}
                       </button>
                     </td>
-                    <td>{r.before === undefined ? "error" : fmt(r.before, 2)}</td>
+                    <td className="pr-2">{r.now}</td>
+                    <td className="pr-2">{r.before === undefined ? "error" : fmt(r.before, 2)}</td>
                     <td>{r.option?.label ?? "none passes"}</td>
                     <td>{r.option ? fmt(r.option.ratio, 2) : ""}</td>
                   </tr>
@@ -141,7 +146,11 @@ export function SizingPanel({ p, set, onSelect }: { p: Project; set: SetProject;
             <Hint>{FIT}</Hint>
           </>
         ) : (
-          <Hint>No new member that can be sized is failing.</Hint>
+          <Hint>
+            {cur.all
+              ? "No new member has a lighter standard size that passes."
+              : "No new member that can be sized is failing."}
+          </Hint>
         )
       ) : null}
     </Section>

@@ -41,6 +41,7 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
+import { hillsideHouseProject } from "@/lib/hillsideHouse";
 import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
 import { buildPackage, frameAvailable, modelAvailable, validationItems } from "@/components/report/package";
 import { MemberEditor } from "@/components/editors/MemberEditor";
@@ -150,6 +151,14 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
     make: twoStoryHouseProject,
     model: true,
     text: "Two-story house loaded (3D model on bearing walls, shear walls and strip footings).",
+  },
+  {
+    label: "Hillside",
+    title:
+      "Two-story house on a hillside with every member type: basement, crawl space, hip roof, deck, concrete garage, steel workshop",
+    make: hillsideHouseProject,
+    model: true,
+    text: "Hillside house loaded (3D model of the house, the garage and terrace, and the workshop).",
   },
   {
     label: "Truss check",
@@ -676,7 +685,7 @@ function Index() {
                 />
               </RibbonGroup>
               <RibbonGroup name="Sample projects">
-                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3)].map((col, i) => (
+                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3, 6), EXAMPLES.slice(6)].map((col, i) => (
                   <Stack key={i}>
                     {col.map((x) => (
                       <SmallCommand
@@ -685,9 +694,13 @@ function Index() {
                         label={x.label}
                         title={x.title}
                         onClick={() => {
-                          const p = x.make();
-                          load(p, x.text, x.model ? null : undefined);
-                          if (x.model) setMode("model");
+                          setMessage({ tone: "info", text: `Building ${x.label}…` });
+                          // the message first: a drawn house takes a few seconds
+                          setTimeout(() => {
+                            const p = x.make();
+                            load(p, x.text, x.model ? null : undefined);
+                            if (x.model) setMode("model");
+                          }, 30);
                         }}
                       />
                     ))}

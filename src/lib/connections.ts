@@ -50,6 +50,7 @@ export type JointCode =
   | "pocket"
   | "cast"
   | "dowels"
+  | "hipSeat"
   | "bearing";
 
 /** one place of a joint on the model */
@@ -113,6 +114,7 @@ export const JOINT_NAME: Record<JointCode, string> = {
   tie: "Rafter / truss tie",
   seat: "Joist bearing",
   jack: "Jack rafter",
+  hipSeat: "Hip / valley beam",
   saddle: "Column saddle",
   studs: "Stud pack",
   jamb: "Header at jamb",
@@ -207,7 +209,7 @@ const NAILS = {
 function madeOf(
   src: MemberSpec,
   recv: MemberSpec,
-  o: { flush: boolean; line: boolean; via?: RawHit["via"]; jack?: boolean },
+  o: { flush: boolean; line: boolean; via?: RawHit["via"]; jack?: boolean; hip?: boolean },
 ): Made {
   const s = src.kind;
   const r = recv.kind;
@@ -229,7 +231,7 @@ function madeOf(
         : "3/8 in. seat plate, (2) 3/4 in. A325 bolts",
     };
   if (AREAS.has(s)) {
-    if (o.jack) return { code: "jack", type: "Jack rafters at the hip or valley", detail: NAILS.jack };
+    if (o.jack && BEAMS.has(r)) return { code: "jack", type: "Jack rafters at the hip or valley", detail: NAILS.jack };
     if (r === "ledger" || (BEAMS.has(r) && o.flush))
       return {
         code: "hanger",
@@ -276,6 +278,12 @@ function madeOf(
     return { code: "studs", type: "Bearing plate on the stud pack", by: "wall stud-pack check" };
   }
   if (BEAMS.has(s)) {
+    if (o.hip && POSTS.has(r))
+      return {
+        code: "hipSeat",
+        type: "Hip / valley beam on the post",
+        detail: "beveled bearing block, full bearing on the post; (2) strap ties for the uplift listed",
+      };
     if (r === "post") return { code: "cap", type: "Post cap", kind: "post-cap" };
     if (POSTS.has(r))
       return {
@@ -482,7 +490,13 @@ export function connectionSchedule(p: Project, design: ProjectDesign): Joint[] {
       ? topAt(h.recv, h.b ? [(h.a[0] + h.b[0]) / 2, (h.a[1] + h.b[1]) / 2] : h.a) > h.z + 0.1
       : !!a && !!b && b.top > a.bottom + 0.1;
     const line = !!r.perFoot && WALLS.has(src.kind);
-    const made = madeOf(src, recv, { flush, line, via: h?.via, jack: pair.label === JACKS || h?.link.label === JACKS });
+    const made = madeOf(src, recv, {
+      flush,
+      line,
+      via: h?.via,
+      jack: pair.label === JACKS || h?.link.label === JACKS,
+      hip: src.kind === "beam" && !!src.pitch,
+    });
     const R = line ? r.perFoot! : r.byType;
     const present: Partial<Record<LoadType, boolean>> = { D: true };
     for (const x of LOAD_TYPES) if (Math.abs(R[x]) > 1e-9) present[x] = true;
@@ -668,11 +682,15 @@ function fitted(spec: MemberSpec, src: MemberSpec, recv: MemberSpec): MemberSpec
   if (spec.kind === "basePlate" && src.kind === "steelColumn") {
     const foot = recv.kind === "footing" ? recv : undefined;
     const half = (x: number) => (x * 12) / 2;
+    // on a wall: N along it, B across its thickness
+    const wall = recv.kind === "masonryWall" ? recv : undefined;
     const edges: [number, number, number, number] = foot
       ? foot.pier
         ? [foot.c1 / 2, foot.c1 / 2, (foot.c2 ?? foot.c1) / 2, (foot.c2 ?? foot.c1) / 2]
         : [half(foot.B), half(foot.B), half(foot.L ?? foot.B), half(foot.L ?? foot.B)]
-      : spec.foundation.edges;
+      : wall
+        ? [24, 24, wall.t / 2, wall.t / 2]
+        : spec.foundation.edges;
     return {
       ...spec,
       method: src.method,

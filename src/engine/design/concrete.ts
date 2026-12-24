@@ -175,6 +175,7 @@ export function momentAtAxial(Pu: number, b: number, t: number, bars: StrengthBa
   if (f(lo) > Pu) return { ok: false as const, phiPnMax, c: NaN, phiMn: 0, phi: 0.9, epsT: 0, a: 0 };
   for (let i = 0; i < 200; i++) {
     const mid = (lo + hi) / 2;
+    if (mid === lo || mid === hi) break;
     if (f(mid) > Pu) hi = mid;
     else lo = mid;
   }

@@ -124,6 +124,7 @@ export function asdMomentCapacity(
   const solve = (fn: (c: number) => number, lo: number, hi: number) => {
     for (let i = 0; i < 200; i++) {
       const mid = (lo + hi) / 2;
+      if (mid === lo || mid === hi) break;
       if (fn(mid) > P) hi = mid;
       else lo = mid;
     }

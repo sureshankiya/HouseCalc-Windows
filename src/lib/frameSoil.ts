@@ -20,7 +20,7 @@ import type { CaseSolution, ElementForces, FrameSolution } from "@/engine/analys
 import { solveLinear } from "@/engine/analysis/trussSolver";
 import { fmt } from "@/engine/core/fmt";
 import { bar, flexure, oneWayShear, plainFlexure, plainOneWayShear } from "@/engine/design/concrete";
-import type { FootingSpec, Project } from "@/engine/project/schema";
+import type { FootingSpec, MasonryWallSpec, Project } from "@/engine/project/schema";
 import {
   combineCases,
   vectorOf,
@@ -53,6 +53,41 @@ export interface WidePart extends Pick<FootingSpec, "h" | "rebar" | "rebarTop"> 
   to: number;
   B: number;
 }
+/** a masonry or concrete wall standing on a strip: with it they are one deep beam along the footing */
+export interface WallBeam {
+  mark: string;
+  from: number;
+  to: number;
+  /** E I cracked, less its shear deformation over its length, lb-in² */
+  EI: number;
+  /** strength in its plane, bending (horizontal bars) and shear, lb-ft and lb */
+  M: number;
+  V: number;
+}
+/** share of the walls in the section of a strip (concrete, `E`, b × h, in) at x */
+export const wallShare = (walls: WallBeam[], x: number, E: number, b: number, h: number) => {
+  const EI = walls.filter((w) => x > w.from && x < w.to).reduce((s, w) => s + w.EI, 0);
+  return EI / (EI + (E * b * h ** 3) / 12);
+};
+/** the wall as a beam of its length, on its side: 0.35 I_g (ACI 318-19 Table 6.6.3.1.1(a)), G = 0.4 E */
+export function wallBeam(m: MasonryWallSpec, from: number, to: number): WallBeam {
+  const [H, t, l] = [m.h * 12, m.t, (to - from) * 12];
+  const cmu = m.material === "cmu" && m.cmu;
+  const f = cmu ? cmu.fm : (m.concrete?.fc ?? 2500);
+  const E = cmu ? 900 * f : concreteE(f);
+  const Ig = (t * H ** 3) / 12;
+  // the horizontal bars over the height yield (T = A_s f_y), the edge in compression
+  const T = ((m.horizontal.count * bar(m.horizontal.size).A * H) / m.horizontal.spacing) * m.fy;
+  const a = T / ((cmu ? 0.8 : 0.85) * f * t);
+  return {
+    ...{ mark: m.mark, from, to },
+    // a load at the middle: 5/6 of the section in shear
+    EI: (0.35 * E * Ig) / (1 + (12 * 0.35 * Ig) / (0.4 * ((5 * t * H) / 6) * l ** 2)),
+    M: (0.9 * T * Math.max(0, H - a)) / 2 / 12,
+    // TMS 402 §9.3.3 with M / (V d) = 1, φ = 0.8; ACI 318 22.5.5.1 with 0.8 H, φ = 0.75
+    V: cmu ? 0.8 * 2.25 * Math.sqrt(f) * t * H : 0.75 * 2 * Math.sqrt(f) * t * 0.8 * H,
+  };
+}
 /** the section of a strip at x: its own, or with the pad or the shear-wall footing there */
 export const widest = (m: Pick<FootingSpec, "B" | "h" | "longitudinal">, wide: WidePart[], x: number) => {
   const at = wide.filter((q) => x > q.from && x < q.to);
@@ -79,6 +114,7 @@ export interface FrameSoil {
     x: number[];
     nodes: number[];
     wide: WidePart[];
+    walls: WallBeam[];
   }[];
   /** loads that land straight on a footing location from members outside the frame */
   direct: Map<string, CaseVector>;
@@ -187,6 +223,8 @@ export interface StripResult {
   bottom: StripPeak;
   top: StripPeak;
   shear: StripPeak;
+  /** the walls on it as deep beams along it: their part of the bending and shear */
+  walls: { mark: string; bending: StripPeak; shear: StripPeak }[];
   /** in (ASD, footing weight not included): largest, and largest difference along the footing in one combination */
   settlement: { max: number; combo: string; diff: number; diffCombo: string };
   /** least share of the length on the soil (ASD) */
@@ -281,18 +319,28 @@ export function soilResult(
       StripResult,
       "xs" | "mid" | "Mmax" | "Mmin" | "Vmax" | "Vmin"
     >;
+    const walls = st.walls.map((w) => ({ mark: w.mark, bending: peak(w.M), shear: peak(w.V) }));
     for (const e of o.els.filter((q) => q >= 0)) {
       const mid = model.info[e].s + sol.axes[e].L / 2;
       const here = strengthOf(m, p, st.wide, mid);
+      const { b = 0, d = 0 } = model.info[e];
+      const EI = (concreteE(p.criteria.concrete.fc) * b * d ** 3) / 12;
+      const on = st.walls.map((w) => (mid > w.from && mid < w.to ? w.EI : 0));
+      const all = on.reduce((s, v) => s + v, EI);
       forces[e][0].x.forEach((xx, j) => {
         const x = model.info[e].s + xx;
-        const M = vectorOf(ix, (i) => forces[e][i].Mz[j]);
-        const V = vectorOf(ix, (i) => forces[e][i].Vy[j]);
+        const part = EI / all;
+        const M = vectorOf(ix, (i) => forces[e][i].Mz[j] * part);
+        const V = vectorOf(ix, (i) => forces[e][i].Vy[j] * part);
         const [ms, vs] = [strength.map((c) => combineCases(M, c)), strength.map((c) => combineCases(V, c))];
         strength.forEach((c, i) => {
           take(bottom, ms[i], x, c.label, here.bottom);
           take(top, -ms[i], x, c.label, here.top);
           take(shear, Math.abs(vs[i]), x, c.label, here.V);
+          walls.forEach((w, n) => {
+            take(w.bending, Math.abs(ms[i] * on[n]) / EI, x, c.label);
+            take(w.shear, Math.abs(vs[i] * on[n]) / EI, x, c.label);
+          });
         });
         env.xs.push(x);
         env.mid.push(mid);
@@ -313,8 +361,26 @@ export function soilResult(
     return {
       under,
       ...{ key: st.key, memberId: st.memberId, mark: st.mark, k: st.k, L: st.L, B: m.B, h: m.h },
-      ...{ plain: cap.plain, x: st.x, q, qMin, ...env, pressure, bottom, top, shear, settlement, contact, loose },
-      pass: !loose && [pressure, bottom, top, shear].every((v) => v.demand <= v.capacity),
+      ...{
+        plain: cap.plain,
+        x: st.x,
+        q,
+        qMin,
+        ...env,
+        pressure,
+        bottom,
+        top,
+        shear,
+        walls,
+        settlement,
+        contact,
+        loose,
+      },
+      pass:
+        !loose &&
+        [pressure, bottom, top, shear, ...walls.flatMap((w) => [w.bending, w.shear])].every(
+          (v) => v.demand <= v.capacity,
+        ),
     };
   });
   const lift = (c: FrameCombo) => Object.keys(c.factors).some((t) => t.startsWith("~"));
@@ -333,7 +399,11 @@ export const stripWorst = (s: StripResult) =>
       ["bending, bottom", s.bottom],
       ["bending, top", s.top],
       ["shear", s.shear],
-    ] as const
+      ...s.walls.flatMap((w) => [
+        [`bending of ${w.mark} along it`, w.bending] as const,
+        [`shear of ${w.mark} along it`, w.shear] as const,
+      ]),
+    ] as [string, StripPeak][]
   ).reduce((a, b) => (b[1].demand / b[1].capacity > a[1].demand / a[1].capacity ? b : a));
 
 export function soilTables(r: SoilResult): LateralTable[] {
@@ -403,13 +473,38 @@ export function soilTables(r: SoilResult): LateralTable[] {
         };
       }),
     },
+    {
+      title: "Masonry and concrete walls along the footings on soil springs (strength)",
+      head: ["Wall", "Footing", "Mu / φMn (lb-ft)", "Combination", "Vu / φVn (lb)", "Combination", "D/C", "Result"],
+      align: ["left", "left", "right", "left", "right", "left", "right", "center"],
+      rows: r.strips.flatMap((s) =>
+        s.walls.map((w) => ({
+          id: s.memberId,
+          cells: [
+            w.mark,
+            name(s),
+            of(w.bending),
+            where(w.bending),
+            of(w.shear),
+            where(w.shear),
+            fmt(Math.max(...[w.bending, w.shear].map((q) => q.demand / q.capacity)), 2),
+          ],
+          pass: [w.bending, w.shear].every((q) => q.demand <= q.capacity),
+        })),
+      ),
+    },
   ].filter((t) => t.rows.length) as LateralTable[];
 }
 
 /** what the footings on springs mean, for the panel and the sheet */
 export const soilNotes = (soil: FrameSoil, r: SoilResult): string[] => [
   `Footings on soil springs: modulus of subgrade reaction k_s = ${fmt(soil.ks, 1)} lb/in³ (${fmt(soil.ks * 1.728, 0)} kcf), ${soil.source}.`,
-  "Strip footings are beam elements of B × h, 1 ft or less, E_c = 57,000 √f'c (ACI 318 19.2.2.1), gross section, with a spring k_s B s at each node; a pad on its own is one spring k_s B L; a pad cast with a strip widens the strip over its length, with its bars; the footing designed under a shear wall of the line (HF) gives its width, depth and bars over its length. Footings that meet are joined at that point for settlement and shear, not for torsion. A stem wall counts as weight only.",
+  "Strip footings are beam elements of B × h, 1 ft or less, E_c = 57,000 √f'c (ACI 318 19.2.2.1), gross section, with a spring k_s B s at each node; a pad on its own is one spring k_s B L; a pad cast with a strip widens the strip over its length, with its bars; the footing designed under a shear wall of the line (HF) gives its width, depth and bars over its length. Footings that meet are joined at that point for settlement and shear, not for torsion.",
+  ...(r.strips.some((s) => s.walls.length)
+    ? [
+        "A masonry or concrete wall on a strip is a deep beam with it: 0.35 I_g (ACI 318-19 Table 6.6.3.1.1(a)) less its shear deformation over its length. The two share the bending and shear by stiffness; the wall carries its part with its horizontal bars, A_s f_y (H − a) / 2.",
+      ]
+    : []),
   "The pressure includes the footing and the soil over it and is compared with the allowable value without a one-third increase. Moments and shears are from the net pressure and are taken at the loads, not at a distance d from them.",
   "Bending along the strip: longitudinal bars (ACI 318 22.2, 13.3.2.1); with less than the minimum steel of 9.6.1.2 the bars cover 4/3 of the moment (9.6.1.3). Without bars: plain concrete (14.5.2, 14.5.5). Bending across the strip is in the footing's own design.",
   r.lifted

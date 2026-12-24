@@ -287,6 +287,14 @@ export function refResolver(p: Project, entries: SheetEntry[], pages?: Record<st
     });
 }
 
+/** these end the load path: on the soil, on the wall they are anchored to */
+const ENDS = new Set<MemberSpec["kind"]>(["retainingWall", "beamBearing", "guardPost"]);
+/** bolted, welded or cast at their ends: the joint takes tension without a wood connector (see the connection schedule) */
+const HELD = new Set<MemberSpec["kind"]>([
+  ...(["steelBeam", "steelColumn", "steelTruss", "purlin", "guardPost"] as const),
+  ...(["masonryWall", "concreteBeam", "concreteColumn", "concreteSlab"] as const),
+]);
+
 export interface PackageCheck {
   ok: boolean;
   text: string;
@@ -312,11 +320,26 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
   const tied = new Set(
     p.members.flatMap((m) => (m.kind === "connector" || m.kind === "uplift" ? [`${m.sourceId}:${m.support}`] : [])),
   );
+  // a wind uplift path ties the walls and headers from its source down
+  const onPath = new Set(p.members.flatMap((m) => (m.kind === "uplift" ? [m.sourceId] : [])));
+  for (let n = 0; n < onPath.size;) {
+    n = onPath.size;
+    for (const m of p.members)
+      if (
+        (m.kind === "wall" || (m.kind === "beam" && m.role === "header")) &&
+        m.links.some((l) => onPath.has(l.sourceId))
+      )
+        onPath.add(m.id);
+  }
+  for (const m of p.members) if (m.kind === "uplift") onPath.delete(m.sourceId);
   // a repeated member (typical post, pad) is linked at its governing location only: the others are in the geometry
   let hits: RawHit[] | undefined;
   const typical = (id: string, support: number) =>
-    (hits ??= p.members.some((m) => m.plan?.also?.length) ? findLoadPath(p, design).hits : []).some(
-      (h) => h.src.m.id === id && h.support === support && h.recv.m.links.some((l) => l.sourceId === id),
+    (hits ??= p.members.some((m) => m.plan) ? findLoadPath(p, design).hits : []).some(
+      (h) =>
+        h.src.m.id === id &&
+        h.support === support &&
+        (h.covered || h.recv.m.links.some((l) => l.sourceId === id || h.recv.m.plan?.also?.length)),
     );
   const uncarried: string[] = [];
   const untied: string[] = [];
@@ -329,9 +352,11 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "ledger") return;
       // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
       if (o.result!.kind === "shearWall") return;
+      if (ENDS.has(o.result!.kind) || (o.spec.kind === "wall" && o.spec.nonBearing)) return;
       if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`) && !typical(o.spec.id, i))
         uncarried.push(`${o.result!.mark} ${r.name}`);
-      if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`)) untied.push(`${o.result!.mark} ${r.name}`);
+      if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`) && !onPath.has(o.spec.id) && !HELD.has(o.spec.kind))
+        untied.push(`${o.result!.mark} ${r.name}`);
     });
   }
   const out: PackageCheck[] = [

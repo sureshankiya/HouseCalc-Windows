@@ -892,7 +892,13 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
     present,
   );
-  const reaction = (support: number, name: string, x: number, byType: LoadVector, perFoot?: LoadVector) => {
+  const reaction = (
+    support: number,
+    name: string,
+    x: number,
+    byType: LoadVector,
+    o: { perFoot?: LoadVector; over?: number },
+  ) => {
     const net = asdForReact.map((c) => ({
       c,
       v: LOAD_TYPES.reduce((s, tp) => s + (c.factors[tp] ?? 0) * byType[tp], 0),
@@ -904,7 +910,7 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       name,
       x,
       byType,
-      ...(perFoot ? { perFoot } : {}),
+      ...o,
       maxDown: maxR.v,
       maxDownCombo: maxR.c.label,
       minNet: minR.v,
@@ -928,8 +934,8 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     checks,
     // the wall's line load, then each point load at its place: what is below spreads them itself
     reactions: [
-      reaction(0, "Base", 0, base, base),
-      ...points.map((q, i) => reaction(i + 1, `Load at ${fmt(q.x, 1)} ft`, q.x, q.P)),
+      reaction(0, "Base", 0, base, { perFoot: base }),
+      ...spread.map((q, i) => reaction(i + 1, `Load at ${fmt(q.x, 1)} ft`, q.x, q.P, { over: q.L })),
     ],
     loadLines: lines,
     assumptions,

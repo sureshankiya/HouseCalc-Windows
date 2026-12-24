@@ -8,7 +8,7 @@
 import { fmtFtIn } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { lateralFromModel, ownShearWalls, takeLateral } from "./lateralModel";
-import { autoLink, placedLinks, unlinked } from "./loadPath";
+import { autoLink, placedLinks, unlinked, type RawHit } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
 import { addPacks } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
@@ -72,17 +72,40 @@ const stale = (m: MemberSpec, before: MemberSpec | undefined) => {
   return packs.length < m.packs.length ? { ...m, packs } : undefined;
 };
 
+const STEEL = new Set<MemberSpec["kind"]>(["steelBeam", "steelColumn"]);
+const CONCRETE = new Set<MemberSpec["kind"]>(["masonryWall", "concreteBeam", "concreteColumn", "footing"]);
+/** the bearing check of a steel beam for what is under it on the model: steel, concrete, or the post drawn there */
+function seated(p: Project, hits: RawHit[]): Project {
+  const under = new Map(hits.map((h) => [`${h.src.m.id}|${h.support}`, h.recv.m]));
+  const members = p.members.map((m) => {
+    if (m.kind !== "steelBeam" || !m.plan) return m;
+    const n = Math.max(m.bearing.length, m.spans.length + 1);
+    const bearing = Array.from({ length: n }, (_, k) => {
+      const now = m.bearing[k] ?? m.bearing[m.bearing.length - 1];
+      const r = under.get(`${m.id}|${k}`);
+      const support =
+        r && (STEEL.has(r.kind) ? ("steel" as const) : CONCRETE.has(r.kind) ? ("concrete" as const) : undefined);
+      if (support) return now.support === support ? now : { lb: now.lb, support };
+      if (r?.kind !== "post" || r.material.kind !== "sawn") return now;
+      const { species, grade, size } = r.material;
+      return { lb: now.lb, support: "post" as const, species, grade, size };
+    });
+    return JSON.stringify(bearing) === JSON.stringify(m.bearing) ? m : { ...m, bearing };
+  });
+  return members.some((m, i) => m !== p.members[i]) ? { ...p, members } : p;
+}
+
 /**
  * The load path of the placed members taken again from the geometry; links to members off the model stay.
  * A point load on a stud wall gets its (2) studs: without them the wall has no design, and what it carries
  * does not reach the members below.
  */
 export function reconnect(p: Project): Project {
-  let { project } = autoLink(unlinked(p));
+  let { project, hits } = autoLink(unlinked(p));
   const was = new Map(p.members.map((m) => [m.id, m]));
   const less = project.members.map((m) => stale(m, was.get(m.id)) ?? m);
   if (less.some((m, i) => m !== project.members[i]))
-    project = autoLink(unlinked({ ...project, members: less })).project;
+    ({ project, hits } = autoLink(unlinked({ ...project, members: less })));
   // a wall that gets its design passes point loads on to the wall below: once per story
   for (let i = 0; i < 12; i++) {
     const r = addPacks(
@@ -91,8 +114,9 @@ export function reconnect(p: Project): Project {
       true,
     );
     if (!r.packs.length) break;
-    project = autoLink(unlinked(r.project)).project;
+    ({ project, hits } = autoLink(unlinked(r.project)));
   }
+  project = seated(project, hits);
   connected.set(project, true);
   return project;
 }

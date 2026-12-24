@@ -15,43 +15,28 @@
  */
 
 import { newProject } from "@/engine/project/example";
-import type { MemberSpec, Project } from "@/engine/project/schema";
-import { newId, newMemberSpec } from "@/engine/project/templates";
-import { minKings } from "@/engine/members/wall";
-import { drawOn, type Target } from "./modelDraw";
+import type { Project } from "@/engine/project/schema";
 import { lateralFromModel, takeLateral } from "./lateralModel";
-import { levelRows, type DrawKind } from "./modelEdit";
 import { reconnect } from "./modelFollow";
 import { storyLevels } from "./modelGroup";
+import {
+  bars5,
+  door,
+  IN,
+  lvl,
+  r3,
+  run,
+  sawn,
+  Sketch,
+  sw,
+  target,
+  window,
+  type Of,
+  type Seg,
+  type WallRun,
+} from "./sampleTools";
 
-type Kind = MemberSpec["kind"];
-type Of<K extends Kind> = Extract<MemberSpec, { kind: K }>;
-type Seg = [x1: number, y1: number, x2: number, y2: number];
-interface Opening {
-  type: "door" | "window";
-  /** left edge from the start of the wall and width, ft */
-  x: number;
-  w: number;
-  head: number;
-  sill?: number;
-}
 type LineKey = "1" | "2" | "3" | "A" | "B" | "C";
-/** a stretch of a wall line of one story, with its openings and its shear walls */
-interface WallRun {
-  name: string;
-  at: Seg;
-  type: "exterior bearing" | "exterior" | "interior bearing" | "interior";
-  line?: LineKey;
-  openings: Opening[];
-  shear: Shear[];
-}
-interface Shear {
-  from: number;
-  b: number;
-  /** panel edge nailing, in o.c. */
-  nail: number;
-  holdown: string;
-}
 /** a wall line of the lateral system */
 interface Line {
   dir: "X" | "Y";
@@ -63,25 +48,11 @@ interface Line {
   footing: { B: number; h: number; depth: number; bars: number };
 }
 
-const r3 = (v: number) => Math.round(v * 1000) / 1000;
-const IN = 1 / 12;
 /** floor to floor, and floor to the roof plate, ft; the floor joists are 2x12 */
 const HEIGHTS = [10, 9];
 const JOIST = 11.25 * IN;
 const PLATE = [r3(HEIGHTS[0] - JOIST), HEIGHTS[1]];
 const STORY = ["first story", "second story"];
-
-const door = (x: number, w: number, head = 6.875): Opening => ({ type: "door", x, w, head });
-const window = (x: number, w: number): Opening => ({ type: "window", x, w, head: 6.875, sill: 3 });
-const sw = (from: number, b: number, nail: number, holdown: string): Shear => ({ from, b, nail, holdown });
-const run = (
-  name: string,
-  at: Seg,
-  type: WallRun["type"],
-  line: LineKey | undefined,
-  openings: Opening[],
-  shear: Shear[],
-): WallRun => ({ name, at, type, line, openings, shear });
 
 const RUNS: WallRun[][] = [
   [
@@ -151,34 +122,10 @@ const along = (k: LineKey, from: number, length: number): Seg => {
   const { dir, pos } = LINES[k];
   return dir === "X" ? [from, pos, from + length, pos] : [pos, from, pos, from + length];
 };
-const sizeOf = ({ B, h, depth, bars }: Line["footing"]) => ({
-  B,
-  h,
-  depth,
-  longitudinal: { size: "#5", top: bars, bottom: bars },
-});
-
-const target = ([a, b, c, d]: Seg): Target => ({ a: [a, b], b: [c, d] });
-/** a stretch of a wall, on plan */
-const part = ([x1, y1, x2]: Seg, from: number, length: number): Seg =>
-  x1 === x2 ? [x1, r3(y1 + from), x1, r3(y1 + from + length)] : [r3(x1 + from), y1, r3(x1 + from + length), y1];
-const sawn = (size: string, plies = 1) => ({
-  kind: "sawn" as const,
-  species: "DF-L" as const,
-  grade: "No.2" as const,
-  size,
-  plies,
-});
-const lvl = (plies: number, d: number) => ({
-  kind: "scl" as const,
-  product: "LVL 2.0E" as const,
-  plies,
-  plyWidth: 1.75,
-  d,
-});
+const sizeOf = ({ B, h, depth, bars }: Line["footing"]) => ({ B, h, depth, longitudinal: bars5(bars) });
 
 export function twoStoryHouseProject(): Project {
-  let p = newProject("Two-Story House on Bearing Walls and Shear Walls");
+  const p = newProject("Two-Story House on Bearing Walls and Shear Walls");
   p.info = {
     ...p.info,
     address: "456 Example Avenue, Escondido, CA",
@@ -210,42 +157,10 @@ export function twoStoryHouseProject(): Project {
     { name: "A", x1: 12.4, y1: -4, x2: 12.4, y2: 48 },
     { name: "B", x1: -4, y1: 20.3, x2: 52, y2: 20.3 },
   ];
-  const levels = levelRows(p);
-
-  /** draw a kind at places on a level (one mark for all of one size), with values over the template's */
-  const draw = <K extends Kind>(
-    kind: DrawKind,
-    level: number,
-    at: Target[],
-    description: string,
-    patch: Partial<Of<K>> = {},
-    o: { offset?: number; dir?: "X" | "Y" } = {},
-  ): string => {
-    const { z, height, id: levelId } = levels[level];
-    const r = drawOn(p, kind, at, { levelId, z, height, section: "", marks: "typical", ...o });
-    const { id } = r.refs[0];
-    p = set(r.project, id, { description, ...patch });
-    return id;
-  };
-  /** a member that is not on the model: connections, diaphragms, checks of a drawn member */
-  const add = <K extends Kind>(
-    kind: Parameters<typeof newMemberSpec>[1],
-    level: number,
-    description: string,
-    patch: Partial<Of<K>>,
-  ): string => {
-    const m = {
-      ...newMemberSpec(p, kind, "S1", levels[level].id),
-      id: newId("m"),
-      description,
-      ...patch,
-    } as MemberSpec;
-    p = { ...p, members: [...p.members, m] };
-    return m.id;
-  };
+  const house = new Sketch(p);
 
   // ---------------------------------------------------------------- roof
-  const rafter = draw<"rafter">(
+  const rafter = house.draw<"rafter">(
     "rafter",
     2,
     [target([0, 0, 48, 28])],
@@ -253,7 +168,7 @@ export function twoStoryHouseProject(): Project {
     { size: "2x8", spacing: 16, ridge: "board", plateSeat: 5.5, seatCut: 1.5, tieSpacing: 16, windPressure: -20 },
     { dir: "Y" },
   );
-  draw<"ceilingJoist">(
+  house.draw<"ceilingJoist">(
     "ceilingJoist",
     2,
     [target([0.125, 0, 48, 28])],
@@ -268,7 +183,7 @@ export function twoStoryHouseProject(): Project {
     },
     { dir: "Y", offset: 5.5 * IN },
   );
-  const truss = draw<"woodTruss">(
+  const truss = house.draw<"woodTruss">(
     "woodTruss",
     2,
     [target([0, 28, 24, 44])],
@@ -279,7 +194,7 @@ export function twoStoryHouseProject(): Project {
 
   // ---------------------------------------------------------------- second floor
   const floor = (at: Seg[], what: string, patch: Partial<Of<"joist">> = {}) =>
-    draw<"joist">(
+    house.draw<"joist">(
       "joist",
       1,
       at.map(target),
@@ -294,13 +209,13 @@ export function twoStoryHouseProject(): Project {
   floor([[0, 28, 24, 44]], "over the garage");
   floor([[24, -3, 36, 28]], "over the great room, with the 3 ft balcony cantilever", { ...two, leftCantilever: 3 });
   floor([[36, 0, 48, 28]], "over the great room, continuous over the steel beam", two);
-  draw<"beam">("beam", 1, [target([18, 24, 24, 24])], "Stair opening header, flush with the joists", {
+  house.draw<"beam">("beam", 1, [target([18, 24, 24, 24])], "Stair opening header, flush with the joists", {
     material: sawn("2x12", 2),
   });
-  draw<"beam">("beam", 1, [target([18, 14, 18, 28])], "Stair opening trimmer, flush with the joists", {
+  house.draw<"beam">("beam", 1, [target([18, 14, 18, 28])], "Stair opening trimmer, flush with the joists", {
     material: sawn("2x12", 2),
   });
-  draw<"steelBeam">(
+  house.draw<"steelBeam">(
     "steelBeam",
     1,
     [target([24, 14, 48, 14])],
@@ -311,43 +226,20 @@ export function twoStoryHouseProject(): Project {
 
   // ---------------------------------------------------------------- bearing walls and headers, top down
   for (const s of [1, 0])
-    for (const w of RUNS[s]) {
-      const ext = w.type.startsWith("exterior");
-      draw<"wall">("wall", s, [target(w.at)], `${w.name}, ${w.type} wall, ${STORY[s]}`, {
-        size: ext || s === 0 ? "2x6" : "2x4",
-        grade: "No.2",
-        self: { assemblyId: ext ? "WD1" : "WD2" },
-        wind: ext ? { mode: "computed", zone: 4 } : { mode: "none" },
-        openings: w.openings.map((o, i) => ({
-          label: `${o.type === "door" ? "D" : "W"}${i + 1}`,
-          type: o.type,
-          x1: o.x,
-          x2: r3(o.x + o.w),
-          head: o.head,
-          sill: o.sill,
-          kings: minKings(o.w) ?? 5,
-        })),
+    for (const w of RUNS[s])
+      house.wall(w, s, STORY[s], {
+        plate: PLATE[s],
+        size: w.type.startsWith("exterior") || s === 0 ? "2x6" : "2x4",
+        header: (b) => (b > 12 ? lvl(3, 14) : b > 6 ? lvl(3, 11.875) : sawn("4x10")),
+        roof: s > 0,
       });
-      for (const o of w.openings)
-        draw<"beam">(
-          "header",
-          s,
-          [target(part(w.at, o.x, o.w))],
-          `${w.name} wall, ${o.w} ft ${o.type} header, ${STORY[s]}`,
-          {
-            material: o.w > 12 ? lvl(3, 14) : o.w > 6 ? lvl(3, 11.875) : sawn("4x10"),
-            deflection: { preset: s ? "roof-nonplaster" : "floor" },
-          },
-          { offset: r3(PLATE[s] - 3 * IN) },
-        );
-    }
 
   // ---------------------------------------------------------------- great-room posts, foundation
-  draw<"post">("post", 0, [{ a: [24, 14] }, { a: [48, 14] }], "Great-room beam post in the wall", {
+  house.draw<"post">("post", 0, [{ a: [24, 14] }, { a: [48, 14] }], "Great-room beam post in the wall", {
     material: { ...sawn("6x6"), grade: "No.1" },
     bearing: { on: "concrete" },
   });
-  draw<"footing">(
+  house.draw<"footing">(
     "pad",
     0,
     [{ a: [24, 14] }, { a: [48, 14] }],
@@ -363,60 +255,27 @@ export function twoStoryHouseProject(): Project {
     },
   );
   const footing = (at: Seg, what: string, f: Line["footing"]) =>
-    draw<"footing">("footing", 0, [target(at)], what, { ...sizeOf(f), stories: 2 });
+    house.draw<"footing">("footing", 0, [target(at)], what, { ...sizeOf(f), stories: 2 });
   for (const k of KEYS)
     footing(along(k, LINES[k].from, LINES[k].length), `Strip footing on line ${k}`, LINES[k].footing);
   footing([0, 14, 24, 14], "Strip footing under the center wall", strip(2, 18, 2));
-  p = reconnect(p);
+  house.p = reconnect(house.p);
 
   // ---------------------------------------------------------------- shear walls: segments of the walls above, stacked.
   // their wall lines, weights and gravity loads are taken from the model
-  const hardware = (model: string) => p.hardware.find((h) => h.model.startsWith(model))!.id;
-  const ground = new Map<LineKey, string[]>();
+  const ground = new Map<string, string[]>();
   for (const s of [1, 0])
-    for (const w of RUNS[s])
-      for (const g of w.shear) {
-        const id = draw<"shearWall">(
-          "shearWall",
-          s,
-          [target(part(w.at, g.from, g.b))],
-          `${w.name} shear wall on line ${w.line}, ${STORY[s]}`,
-          {
-            sides: [{ key: "SI-15/32-8d", spacing: g.nail }],
-            stud: { species: "DF-L", grade: "No.2", size: "2x6", spacing: 16 },
-            endPost: { size: "2x6", plies: g.holdown === "HDU11" ? 3 : 2, holeDia: 0.75 },
-            sillSize: "2x6",
-            self: { assemblyId: w.type.startsWith("exterior") ? "WD1" : "WD2" },
-            holdownId: hardware(g.holdown),
-            sill: s
-              ? { type: "framing", d: 0.625, spacing: 48, embed: 7, edge: 1.75 }
-              : { type: "cast-in", d: 0.625, spacing: 24, embed: 7, edge: 2.75 },
-          },
-        );
-        if (s) {
-          add<"transfer">("transfer", s, `${w.name} shear wall on line ${w.line}: sole plate to the floor framing`, {
-            interface: "sole-plate",
-            source: { kind: "wall", id },
-            connector: {
-              type: "nails",
-              nail: "16d-common",
-              ts: 1.5,
-              tm: 1.5,
-              species: "DF-L",
-              toenail: false,
-              rows: 1,
-            },
-            spacing: 4,
-          });
-        } else ground.set(w.line!, [...(ground.get(w.line!) ?? []), id]);
-      }
-  p = lateralFromModel(takeLateral(p)).project;
+    for (const w of RUNS[s]) {
+      const ids = house.shear(w, s, STORY[s], s === 0);
+      if (!s) ground.set(w.line!, [...(ground.get(w.line!) ?? []), ...ids]);
+    }
+  house.p = lateralFromModel(takeLateral(house.p)).project;
 
   // the strip footings under them, one rigid length under all shear walls of a line
   for (const k of KEYS) {
     const [first, ...more] = ground.get(k)!;
     const [x1, y1, x2, y2] = along(k, LINES[k].from, LINES[k].length);
-    add<"holdownFooting">(
+    house.add<"holdownFooting">(
       "holdownFooting",
       0,
       `Strip footing on line ${k} under its shear wall${more.length ? "s" : ""}`,
@@ -436,8 +295,8 @@ export function twoStoryHouseProject(): Project {
     [1, "floorDiaphragm"],
   ] as const)
     for (const dir of ["X", "Y"] as const)
-      add<"diaphragm">(kind, level, `${level === 2 ? "Roof" : "Second-floor"} diaphragm, ${dir}-direction load`, {
-        storyId: p.lateral!.stories[level - 1].id,
+      house.add<"diaphragm">(kind, level, `${level === 2 ? "Roof" : "Second-floor"} diaphragm, ${dir}-direction load`, {
+        storyId: house.p.lateral!.stories[level - 1].id,
         dir,
         unblockedCase: dir === "X" ? 1 : 2,
       });
@@ -445,19 +304,11 @@ export function twoStoryHouseProject(): Project {
     [rafter, "Rafter"],
     [truss, "Truss"],
   ])
-    add<"connector">("connector", 2, `${what} to top plate, uplift`, {
-      hardwareId: hardware("H2.5A"),
+    house.add<"connector">("connector", 2, `${what} to top plate, uplift`, {
+      hardwareId: house.hardware("H2.5A"),
       quantity: 1,
       sourceId,
       support: 0,
     });
-  p.frameReport = true;
-  p.footingSprings = true;
-  p.buildingReport = true;
-  return p;
+  return { ...house.p, frameReport: true, footingSprings: true, buildingReport: true };
 }
-
-const set = (p: Project, id: string, patch: Partial<MemberSpec>): Project => ({
-  ...p,
-  members: p.members.map((m) => (m.id === id ? ({ ...m, ...patch } as MemberSpec) : m)),
-});

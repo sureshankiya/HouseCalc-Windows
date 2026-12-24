@@ -463,9 +463,17 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
     beside(b, recv, src) ||
     (recv.m.id !== src.m.id &&
+      // a ledger carries the framing that ends on it, not the wall over it
+      (recv.m.kind !== "ledger" || AREAS.has(src.m.kind)) &&
       under(recv, b) <= b.zMax + (roofBeam(src) && recv.m.kind === "beam" ? MIXED : 1e-9) &&
       under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP) &&
       (b.climb === undefined || Math.abs(topAt(recv, b.b!) - topAt(recv, b.a) - b.climb) < 1));
+
+  /** a header drawn in the wall: along it, under its top, even where the top plates are left out */
+  const within = (src: Inst, r: Inst) =>
+    isBeam(src.m) &&
+    WALLS.has(r.m.kind) &&
+    bearingsOf(src, design).every((e) => r.top > e.z + FLUSH_TOL && !!pointOn(e, r, design));
 
   // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
@@ -478,7 +486,11 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       .filter((r) => r.m.id !== src.m.id && WALLS.has(r.m.kind))
       .map((r) => {
         const via: RawHit["via"] =
-          b.z > r.bottom + 0.5 && r.top > b.zMax ? "jamb" : ridge && b.z > r.top ? "gable" : undefined;
+          b.z > r.bottom + 0.5 && (r.top > b.zMax || within(src, r))
+            ? "jamb"
+            : ridge && b.z > r.top
+              ? "gable"
+              : undefined;
         const link = via ? pointOn(b, r, design) : undefined;
         return { r, via, link: link ? { ...link, label: via === "jamb" ? "jamb studs" : "gable post" } : undefined };
       })
@@ -490,7 +502,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
     all
       .filter((r) => fits(b, r, src))
       .map((r) => ({ r, link: pointOn(b, r, design) }))
-      .filter((h) => h.link)
+      .filter((h) => h.link && !(under(h.r, b) > b.z + FLUSH_TOL && within(src, h.r)))
       .sort((x, y) => flushRank(y.r, b) - flushRank(x.r, b))[0];
   // headers drawn as beams inside a wall, by wall: both ends on its jamb studs
   const headers = new Map<Inst, Inst[]>();
@@ -637,9 +649,42 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           const [v, w] = of(q);
           return v > s[0] - 0.5 && v < s[1] + 0.5 && w > c[0] - 0.5 && w < c[1] + 0.5;
         });
-      for (const [x, y] of free)
-        if (y - x > 1 && !(isPartition(src.m) && onFloor(pt((x + y) / 2))))
+      // purlins on a steel truss: the truss is designed for the roof area it carries, so nothing is linked
+      const trussAt = (q: P2) =>
+        every.find((i) => {
+          if (src.m.kind !== "purlin" || i.m.kind !== "steelTruss") return false;
+          const { s, c, of } = areaBox(i.m.plan, i.a, i.b);
+          const [v, w] = of(q);
+          const step = (c[1] - c[0]) / Math.max(1, Math.round((c[1] - c[0]) / i.m.spacing));
+          const k = (w - c[0]) / step;
+          const rise = b.z - i.bottom;
+          return (
+            v > s[0] - 0.5 &&
+            v < s[1] + 0.5 &&
+            w > c[0] - 0.5 &&
+            w < c[1] + 0.5 &&
+            Math.abs(k - Math.round(k)) * step < 0.5 &&
+            rise > 0 &&
+            rise < i.m.chordDepth + i.m.rise + 1.5
+          );
+        });
+      for (const [x, y] of free) {
+        const truss = trussAt(pt((x + y) / 2));
+        if (truss)
+          raw.push({
+            src,
+            recv: truss,
+            support: b.support,
+            a: b.a,
+            b: b.b,
+            range: [x, y],
+            z: b.z,
+            link: { sourceId: src.m.id, support: b.support, label: "", factor: 1, kind: "line" },
+            covered: true,
+          });
+        else if (y - x > 1 && !(isPartition(src.m) && onFloor(pt((x + y) / 2))))
           fail(`${r3(y - x)} ft of the bearing line has no beam, wall or footing below`, pt(x), pt(y));
+      }
     }
   }
 
@@ -755,7 +800,7 @@ export const unlinked = (p: Project): Project => {
  * location, which is known only once the loads above have come down: the links are found again from
  * the linked design until they stop changing.
  */
-export function autoLink(p: Project): { project: Project; added: number } {
+export function autoLink(p: Project): { project: Project; added: number; hits: RawHit[] } {
   const key = (q: LinkProposal[]) =>
     q
       .map(
@@ -767,15 +812,18 @@ export function autoLink(p: Project): { project: Project; added: number } {
   let last = "";
   let project = p;
   let added = 0;
+  let hits: RawHit[] = [];
   // shortcut: 12 passes (a load moves down about one tier per pass), raise it for frames over 12 stories
   for (let i = 0; i < 12; i++) {
-    const fresh = findLoadPath(p, designProject(project)).proposals.filter((x) => x.status === "new");
+    const found = findLoadPath(p, designProject(project));
+    hits = found.hits;
+    const fresh = found.proposals.filter((x) => x.status === "new");
     if (key(fresh) === last) break;
     last = key(fresh);
     project = applyLinks(p, fresh);
     added = fresh.length;
   }
-  return { project, added };
+  return { project, added, hits };
 }
 
 export interface TakedownRow {

@@ -5,7 +5,8 @@
 
 import { fmt, fmtInFraction } from "@/engine/core/fmt";
 import { TJI_SERIES, tjiDepths } from "@/engine/data/ijoist";
-import { GLULAM_WIDTHS, PSL_WIDTHS, SCL_DEPTHS } from "@/engine/data/sections";
+import { GLULAM_WIDTHS, PSL_WIDTHS, sawnDressed, SCL_DEPTHS } from "@/engine/data/sections";
+
 import { steelShape, W_SHAPES, HSS_NAMES } from "@/engine/data/steel";
 import { dependencies, designProject } from "@/engine/project/design";
 import { bar } from "@/engine/design/concrete";
@@ -189,6 +190,9 @@ function candidates(m: MemberSpec): Cand[] {
       return [4, 6, 8].flatMap((over) => {
         // the rods outside the column, 1-1/2 in. from the plate's edge
         const [N, B] = [Math.ceil(sh.d) + over + 2, Math.ceil(sh.bf) + over + 2];
+        // not over the edge of the wall or footing
+        const [x1, x2, y1, y2] = m.foundation.edges;
+        if (!m.pier && (N / 2 > Math.min(x1, x2) || B / 2 > Math.min(y1, y2))) return [];
         return [0.625, 0.75, 1].flatMap((d) =>
           [0.5, 0.75, 1, 1.25].map((tp) =>
             set(`${N} × ${B} × ${fmtInFraction(tp)} in., (4) ${fmtInFraction(d)} in. rods`, N * B * tp + 40 * d * d, {
@@ -322,28 +326,74 @@ export function passingSizes(p: Project, m: MemberSpec, n = 5, fits?: (m: Member
 export interface Resize {
   id: string;
   mark: string;
+  /** the size now */
+  now?: string;
   /** D/C now (undefined: the member does not design) */
   before?: number;
   option?: SizeOption;
 }
 
+/** m is lighter than the size x offered for it */
+const lighter = (m: MemberSpec, x: MemberSpec) => {
+  const key = (s: MemberSpec) => JSON.stringify(s);
+  const all = candidates(m);
+  const w = (s: MemberSpec) => all.find((c) => key(c.member) === key(s))?.w;
+  return (w(m) ?? Infinity) <= (w(x) ?? 0);
+};
+/**
+ * What a lighter size must keep: the depth of the floor, roof and flush framing, the thickness of the walls, and the
+ * material and width of a wood beam or post, which its wall and its caps fit
+ */
+const keeps = (m: MemberSpec) => (x: MemberSpec) =>
+  !(m.kind === "beam" || m.kind === "post") ? keepsDepth(m)(x) : woodKept(m, x as typeof m);
+const woodKept = (m: WoodStick, x: WoodStick) => {
+  const [a, b] = [woodSize(m), woodSize(x)];
+  const flush = m.kind === "beam" && m.role === "flush";
+  return m.material.kind === x.material.kind && Math.abs(a.b - b.b) < 0.1 && (!flush || Math.abs(a.d - b.d) < 0.1);
+};
+const keepsDepth = (m: MemberSpec) => (x: MemberSpec) =>
+  "size" in m && "size" in x
+    ? m.size === x.size
+    : m.kind === "ijoist"
+      ? (x as typeof m).depth === m.depth
+      : m.kind === "concreteSlab"
+        ? (x as typeof m).h === m.h
+        : true;
+type WoodStick = Extract<MemberSpec, { kind: "beam" | "post" }>;
+const woodSize = ({ material: w }: WoodStick) => {
+  if (w.kind === "glulam") return w;
+  if (w.kind === "scl") return { b: w.plies * w.plyWidth, d: w.d };
+  const s = sawnDressed(w.size);
+  return { b: w.plies * s.b, d: s.d };
+};
+
 /**
  * The lightest passing size for one failing member after another, down the load path, each with the
- * sizes chosen before it in place. Members existing on site are left to the engineer.
+ * sizes chosen before it in place. `all`: a lighter size for the passing members too, where one passes.
+ * Members existing on site are left to the engineer.
  */
-export async function sizeFailing(p: Project, onStep: (done: number, of: number) => void): Promise<Resize[]> {
+export async function sizeFailing(
+  p: Project,
+  onStep: (done: number, of: number) => void,
+  all = false,
+): Promise<Resize[]> {
   const d = designProject(p);
+  const passes = (m: MemberSpec) => !!d.outcomes.get(m.id)?.result?.pass;
   const failing = d.order
     .map((id) => p.members.find((m) => m.id === id)!)
-    .filter((m) => m.status === "new" && !d.outcomes.get(m.id)?.result?.pass && canSize(m));
+    .filter((m) => m.status === "new" && (all || !passes(m)) && canSize(m));
   let q = p;
   const out: Resize[] = [];
   for (const [i, m] of failing.entries()) {
     onStep(i, failing.length);
     await new Promise((r) => setTimeout(r)); // let the page draw between members
-    const option = passingSizes(q, m, 1)[0];
+    const option = passingSizes(q, m, 1, passes(m) ? keeps(m) : undefined)[0];
+    const same = option && JSON.stringify(option.member) === JSON.stringify(m);
+    // the size it has is the lightest, or lighter than any listed
+    if (passes(m) && (!option || same || lighter(m, option.member))) continue;
     if (option) q = { ...q, members: q.members.map((x) => (x.id === m.id ? option.member : x)) };
-    out.push({ id: m.id, mark: m.mark, before: d.outcomes.get(m.id)?.result?.governing.ratio, option });
+    const r = d.outcomes.get(m.id)?.result;
+    out.push({ id: m.id, mark: m.mark, now: r?.callout, before: r?.governing.ratio, option });
   }
   return out;
 }
