@@ -8,7 +8,10 @@ import { TJI_SERIES, tjiDepths } from "@/engine/data/ijoist";
 import { GLULAM_WIDTHS, PSL_WIDTHS, SCL_DEPTHS } from "@/engine/data/sections";
 import { steelShape, W_SHAPES, HSS_NAMES } from "@/engine/data/steel";
 import { dependencies, designProject } from "@/engine/project/design";
+import { bar } from "@/engine/design/concrete";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { analyseFrame } from "./frameModel";
+import { strengthOf, type StripResult, type WidePart } from "./frameSoil";
 
 export interface SizeOption {
   label: string;
@@ -246,4 +249,78 @@ export async function sizeFailing(p: Project, onStep: (done: number, of: number)
     out.push({ id: m.id, mark: m.mark, before: d.outcomes.get(m.id)?.result?.governing.ratio, option });
   }
   return out;
+}
+
+type Strip = Extract<MemberSpec, { kind: "footing" }>;
+type Bars = NonNullable<Strip["longitudinal"]>;
+
+/**
+ * The bars along a strip that carry its bending and shear on soil springs, one set for its whole length: up to four
+ * a face, then the next size. `had`: the bars there now, which the hold-down uplift needs.
+ */
+function stripBars(p: Project, m: Strip, runs: { s: StripResult; wide: WidePart[] }[], had: Bars[]): Bars | undefined {
+  const across = [m.B, ...runs.flatMap((r) => r.wide.map((w) => w.B))].map(
+    (B) => B * 12 - 2 * p.criteria.concrete.cover,
+  );
+  // 3 in. to 18 in. apart
+  const most = Math.floor(Math.min(...across) / 3) + 1;
+  const few = Math.ceil(Math.max(...across) / 18 - 1e-6) + 1;
+  for (const size of ["#4", "#5", "#6"]) {
+    const { A } = bar(size);
+    const from = (face: "top" | "bottom") =>
+      Math.max(few, ...had.map((l) => Math.ceil((l[face] * bar(l.size).A) / A - 1e-6)));
+    const long: Bars = { size, top: from("top"), bottom: from("bottom") };
+    const short = () => {
+      for (const { s, wide } of runs) {
+        const parts = wide.map((w) => (w.mark ? { ...w, long } : w));
+        const caps = new Map(
+          [...new Set(s.mid)].map((x) => [x, strengthOf({ ...m, longitudinal: long }, p, parts, x)]),
+        );
+        for (const [i, x] of s.mid.entries()) {
+          const cap = caps.get(x)!;
+          if (s.Mmax[i] > cap.bottom) return "bottom";
+          if (-s.Mmin[i] > cap.top) return "top";
+          if (Math.max(s.Vmax[i], -s.Vmin[i]) > cap.V) return long.top < long.bottom ? "top" : "bottom";
+        }
+      }
+      return undefined;
+    };
+    const limit = size === "#6" ? most : Math.min(4, most);
+    while (long.top <= limit && long.bottom <= limit) {
+      const face = short();
+      if (!face) return long;
+      long[face]++;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Bars along the new strip footings that fail in bending or shear on soil springs, the same in the footings under
+ * the shear walls of the line. Bars do not change the stiffness of the frame, so it is solved once. A strip that
+ * needs more depth or width is left as it is; Check model names it.
+ */
+export function sizeStripBars(p: Project): Project {
+  const q: Project = { ...p, footingSprings: true };
+  const { soil, model } = analyseFrame(q, designProject(q));
+  const bars = new Map<string, Bars>();
+  for (const id of new Set(soil!.strips.map((s) => s.memberId))) {
+    const m = q.members.find((x) => x.id === id) as Strip;
+    const runs = soil!.strips
+      .filter((s) => s.memberId === id)
+      .map((s) => ({ s, wide: model.soil!.strips.find((x) => x.key === s.key)!.wide }));
+    const marks = new Set(runs.flatMap((r) => r.wide.map((w) => w.mark)));
+    const line = [m, ...q.members.flatMap((x) => (x.kind === "holdownFooting" && marks.has(x.mark) ? [x] : []))];
+    const over = runs.some(({ s }) => [s.bottom, s.top, s.shear].some((c) => c.demand > c.capacity));
+    if (!over || line.some((x) => x.status !== "new")) continue;
+    const l = stripBars(q, m, runs, line.flatMap((x) => x.longitudinal ?? [])); // prettier-ignore
+    if (l) for (const x of line) bars.set(x.id, l);
+  }
+  const at = (x: MemberSpec) => bars.get(x.id);
+  return {
+    ...q,
+    members: q.members.map((x) =>
+      (x.kind === "footing" || x.kind === "holdownFooting") && at(x) ? { ...x, longitudinal: at(x) } : x,
+    ),
+  };
 }

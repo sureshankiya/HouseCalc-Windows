@@ -3,6 +3,7 @@ import { solveFrame, type FrameElement, type FrameNode } from "@/engine/analysis
 import { designProject } from "@/engine/project/design";
 import { DEFAULT_HOUSE, houseWizard } from "@/engine/project";
 import { newProject } from "@/engine/project/example";
+import { sizeStripBars } from "@/lib/autosize";
 import type { Project } from "@/engine/project/schema";
 import { toEtabs } from "@/lib/etabs";
 import { combineCases, vectorOf, type CaseId, type FrameCombo } from "@/lib/frameLateral";
@@ -229,6 +230,28 @@ describe("strip footings on soil springs in the 3D frame", () => {
     const a = (0.4 * 60000) / (0.85 * p.criteria.concrete.fc * under.B * 12);
     expect(under.longitudinal).toMatchObject({ size: "#4", bottom: 2 });
     expect(strip.bottom.capacity).toBeCloseTo((0.75 * 0.9 * 0.4 * 60000 * (d - a / 2)) / 12, -1);
+  });
+
+  it("bars for the wizard house: every strip passes, nothing but the bars changes, the footings of a line share them", () => {
+    const p = houseWizard(newProject(), { ...DEFAULT_HOUSE });
+    const q = sizeStripBars(p);
+    const d = designProject(q);
+    const w = analyseFrame(q, d);
+    expect(w.soil!.strips.filter((s) => !s.pass)).toEqual([]);
+    expect(q.members.filter((m) => !d.outcomes.get(m.id)?.result?.pass)).toEqual([]);
+    const bare = (x: Project) => x.members.map((m) => ({ ...m, longitudinal: undefined }));
+    expect(bare(q)).toEqual(bare(p));
+    const bars = (x: Project, mark: string) => {
+      const m = x.members.find((y) => y.mark === mark)!;
+      return m.kind === "footing" || m.kind === "holdownFooting" ? m.longitudinal : undefined;
+    };
+    for (const s of w.soil!.strips)
+      for (const { mark } of w.model.soil!.strips.find((x) => x.key === s.key)!.wide)
+        if (mark) expect(bars(q, mark)).toEqual(bars(q, s.mark));
+    // a footing that is there already keeps its bars, and so does a line that passes
+    const old = { ...p, members: p.members.map((m) => (m.mark === "F-1" ? { ...m, status: "existing" as const } : m)) };
+    expect(bars(sizeStripBars(old), "F-1")).toEqual(bars(p, "F-1"));
+    expect(sizeStripBars(q).members).toEqual(q.members);
   });
 
   it("a short strip under one post presses evenly, and a wall with uplift on a light footing lifts off", () => {

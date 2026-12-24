@@ -177,6 +177,8 @@ export interface StripResult {
   qMin: number[];
   /** bending and shear envelopes, strength level, lb-ft and lb */
   xs: number[];
+  /** middle of the element each station is on: which side of a change of section it is */
+  mid: number[];
   Mmax: number[];
   Mmin: number[];
   Vmax: number[];
@@ -202,7 +204,7 @@ export interface SoilResult {
 }
 
 /** strength of a strip at x: its longitudinal bars and those of a pad cast there, or plain; shear without stirrups */
-function strengthOf(m: FootingSpec, p: Project, wide: WidePart[], x: number) {
+export function strengthOf(m: FootingSpec, p: Project, wide: WidePart[], x: number) {
   const { fc, fy, cover } = p.criteria.concrete;
   const { B, h, pad, long: l } = widest(m, wide, x);
   const b = B * 12;
@@ -275,12 +277,13 @@ export function soilResult(
       if (-up > RISE) loose ??= c.label;
     }
     const [bottom, top, shear] = [peak(cap.bottom), peak(cap.top), peak(cap.V)];
-    const env = { xs: [] as number[], Mmax: [], Mmin: [], Vmax: [], Vmin: [] } as Pick<
+    const env = { xs: [] as number[], mid: [], Mmax: [], Mmin: [], Vmax: [], Vmin: [] } as Pick<
       StripResult,
-      "xs" | "Mmax" | "Mmin" | "Vmax" | "Vmin"
+      "xs" | "mid" | "Mmax" | "Mmin" | "Vmax" | "Vmin"
     >;
     for (const e of o.els.filter((q) => q >= 0)) {
-      const here = strengthOf(m, p, st.wide, model.info[e].s + sol.axes[e].L / 2);
+      const mid = model.info[e].s + sol.axes[e].L / 2;
+      const here = strengthOf(m, p, st.wide, mid);
       forces[e][0].x.forEach((xx, j) => {
         const x = model.info[e].s + xx;
         const M = vectorOf(ix, (i) => forces[e][i].Mz[j]);
@@ -292,6 +295,7 @@ export function soilResult(
           take(shear, Math.abs(vs[i]), x, c.label, here.V);
         });
         env.xs.push(x);
+        env.mid.push(mid);
         env.Mmax.push(Math.max(...ms));
         env.Mmin.push(Math.min(...ms));
         env.Vmax.push(Math.max(...vs));
