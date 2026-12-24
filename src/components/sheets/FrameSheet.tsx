@@ -8,8 +8,16 @@ import { Fragment, useMemo } from "react";
 import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
-import { lateralNotes, lateralTables, type LateralCase } from "@/lib/frameLateral";
+import {
+  combineCases,
+  lateralNotes,
+  lateralTables,
+  vectorOf,
+  type LateralCase,
+  type LateralTable,
+} from "@/lib/frameLateral";
 import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
+import { soilNotes, soilTables, stripWorst, type StripResult } from "@/lib/frameSoil";
 import {
   AnalyticalFigure,
   AxialFigure,
@@ -18,12 +26,15 @@ import {
   Figure,
   MomentFigure,
   OverturningFigure,
+  PressureFigure,
   RatioFigure,
   RatioLegend,
   ReactionFigure,
   ShearFigure,
 } from "./FrameFigures";
 import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, Status, TextRow, TR } from "../report/primitives";
+import { Plot } from "../report/diagrams";
+import { DC } from "../report/diagramColors";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
 
 const CHUNK = 14;
@@ -44,8 +55,44 @@ function Chunked(props: {
   );
 }
 
+/** the wind, seismic and soil tables of the frame, with OK / FAIL */
+function CheckTables({ tables }: { tables: LateralTable[] }) {
+  return tables.map((t) => (
+    <Fragment key={t.title}>
+      <SectionHead title={t.title} />
+      <Chunked
+        head={t.head}
+        align={t.align}
+        rows={t.rows.map((q) => [
+          ...q.cells.map((c, i) =>
+            i < 2 && c.length < 16 ? (
+              <span key={i} className="whitespace-nowrap">
+                {c}
+              </span>
+            ) : (
+              c
+            ),
+          ),
+          ...(q.pass === undefined
+            ? []
+            : [
+                <Status key="s" pass={q.pass}>
+                  {q.pass ? "OK" : "FAIL"}
+                </Status>,
+              ]),
+        ])}
+      />
+    </Fragment>
+  ));
+}
+
 const loc = (c: { mark: string; k: number }) => `${c.mark}${c.k ? ` (loc. ${c.k + 1})` : ""}`;
 const diff = (c: MemberCompare) => (Math.abs(c.design) < 1 ? 0 : (c.frame - c.design) / Math.abs(c.design));
+
+const ratioOf = (s: StripResult) => {
+  const q = stripWorst(s)[1];
+  return q.demand / q.capacity;
+};
 
 /** which frame quantity the member design's governing check scales with */
 function governs(name: string): "M" | "V" | "P" | undefined {
@@ -56,6 +103,31 @@ function governs(name: string): "M" | "V" | "P" | undefined {
   if (n.includes("shear") || n.includes("bearing at")) return "V";
   if (n.includes("compression") || n.includes("axial") || n.includes("bearing") || n.includes("buckling")) return "P";
   return undefined;
+}
+
+/** the strip nearest its limit: pressure (ASD), shear and moment (strength) along its length */
+function StripDiagrams({ s }: { s: StripResult }) {
+  const g = { total: s.L, supports: [], names: [] };
+  return (
+    <>
+      <SectionHead title={`${loc(s)} — strip footing nearest its limit, along its length`} />
+      <Plot
+        {...{ g, xs: s.x, hi: s.q, lo: s.qMin, color: DC.pressure, up: -1, digits: 0, unit: "psf", dashLo: true }}
+        title={`Soil pressure (psf), ASD — allowable ${f0(s.pressure.capacity)} psf; dashed: least`}
+      />
+      <Plot
+        {...{ g, xs: s.xs, hi: s.Vmax, lo: s.Vmin, color: DC.shear, up: 1, digits: 0, unit: "lb" }}
+        title={`Shear force Vu (lb), strength — φVn = ${f0(s.shear.capacity)} lb`}
+      />
+      <Plot
+        {...{ g, xs: s.xs, hi: s.Mmax, lo: s.Mmin, color: DC.moment, up: -1, digits: 0, unit: "lb-ft" }}
+        title={`Bending moment Mu (lb-ft), strength — φMn where it governs = ${f0(s.bottom.capacity)} lb-ft bottom, ${f0(s.top.capacity)} lb-ft top`}
+      />
+      <TextRow italic>
+        Envelopes of all combinations; soil pressure and sagging moment (tension at the bottom) plotted below the axis.
+      </TextRow>
+    </>
+  );
 }
 
 export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
@@ -108,12 +180,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
     groups.set(k, g);
   }
   for (const g of groups.values()) {
-    const v = Object.fromEntries(
-      r.model.cases.map((c, i) => [c.id, g.nodes.reduce((s, n) => s + r.sol.cases[i].R[n][2], 0)]),
-    );
-    g.asd = Math.max(
-      ...r.combos.map((c) => Object.entries(c.factors).reduce((s, [t, f]) => s + (f ?? 0) * (v[t] ?? 0), 0)),
-    );
+    const v = vectorOf(r.ix, (i) => g.nodes.reduce((s, n) => s + r.sol.cases[i].R[n][2], 0));
+    g.asd = Math.max(...r.combos.map((c) => combineCases(v, c)));
   }
 
   // applied load and reactions by case (equilibrium)
@@ -203,11 +271,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       f2(n.x),
       f2(n.y),
       f2(n.z),
-      DOF.filter((_, q) => n.fix?.[q]).join(" ") || "—",
+      [...DOF.filter((_, q) => n.fix?.[q]), ...(n.kz ? [`UZ spring ${f0(n.kz)} lb/in`] : [])].join(" ") || "—",
       s ? s.why === "gap" ? <Flag key="s">{supName(s)}</Flag> : supName(s) : "",
     ];
   });
-  const TYPE = { beam: "Beam", post: "Post", pier: "Studs", plate: "Top plate" } as const;
+  const TYPE = { beam: "Beam", post: "Post", pier: "Studs", plate: "Top plate", footing: "Footing" } as const;
   const objRole = new Map(md.objs.map((o) => [o.key, o.role]));
   const masonry = new Set(md.objs.filter((o) => o.inst.m.kind === "masonryWall").map((o) => o.key));
   const elRows = md.els.map((e, k) => {
@@ -237,25 +305,21 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ri && rj ? "i, j" : ri ? "i" : rj ? "j" : "—",
     ];
   });
-  const reactRows = md.supports.map((s) => {
-    const byCase = (id: string) => {
-      const i = md.cases.findIndex((c) => c.id === id);
-      return i < 0 ? 0 : r.sol.cases[i].R[s.node][2];
-    };
+  const reactRows = r.reactions.map(({ support: s, v }) => {
     let best = { P: -Infinity, combo: "" };
     let least = Infinity;
     for (const c of r.combos) {
-      const P = Object.entries(c.factors).reduce((a, [t, f]) => a + (f ?? 0) * byCase(t), 0);
+      const P = combineCases(v, c);
       if (P > best.P) best = { P, combo: c.label };
       least = Math.min(least, P);
     }
     return [
       s.node + 1,
       s.why === "gap" ? <Flag key="s">{supName(s)}</Flag> : supName(s),
-      f0(byCase("D")),
-      f0(byCase("L")),
-      f0(byCase("Lr")),
-      f0(byCase("S")),
+      f0(v.D),
+      f0(v.L),
+      f0(v.Lr),
+      f0(v.S),
       f0(best.P),
       best.combo,
       ...(r.lateral ? [f0(least)] : []),
@@ -268,6 +332,9 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
     const [E, W] = [`E${d}`, `W${d}`] as LateralCase[];
     return !has(E) && !has(W) ? [] : [0.7 * total(E) >= 0.6 * total(W) ? E : W];
   });
+  const weak = (r.soil?.strips ?? []).filter((s) => !s.pass);
+  const strip = r.soil?.strips.length ? r.soil.strips.reduce((a, b) => (ratioOf(b) > ratioOf(a) ? b : a)) : undefined;
+  const lateralFigures = r.lateral ? figures.length : 0;
   const tables = r.lateral ? lateralTables(r.lateral, r.footings) : [];
   const over = [
     ...new Set(tables.flatMap((t) => t.rows.filter((q) => q.id && q.pass === false).map((q) => q.cells[0]))),
@@ -296,11 +363,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <TR desc="Nodes / equations" expr={`${md.nodes.length} nodes; ${r.sol.dofs} equations`} />
       <TR
         desc="Frame members"
-        expr={`${count("beam")} beam elements (${objs("beam").length} beam locations), ${count("post")} posts / columns, ${count("pier")} wall piers, ${count("plate")} top-plate / header elements`}
+        expr={`${count("beam")} beam elements (${objs("beam").length} beam locations), ${count("post")} posts / columns, ${count("pier")} wall piers, ${count("plate")} top-plate / header elements${md.soil ? `, ${count("footing")} strip footing elements` : ""}`}
       />
       <TR
         desc="Supports"
-        expr={`${md.supports.filter((s) => s.why === "footing").length} on footings; ${added.length} added by the frame (listed below)`}
+        expr={`${md.supports.filter((s) => s.why === "footing").length} on footings${md.soil ? `, on ${md.soil.springs.length} soil springs` : ""}; ${added.length} added by the frame (listed below)`}
       />
       <TR
         desc="Stability"
@@ -318,7 +385,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={1}
         title="3D analytical model (isometric)"
-        note="Beams and posts heavy, wall top plates / headers and stud piers light, joist / rafter / truss areas dashed with their span direction; ▲ black: footing support, orange: support added by the frame (warning)"
+        note={`Beams and posts heavy, wall top plates / headers and stud piers light, joist / rafter / truss areas dashed with their span direction; ${md.soil ? "strip footings on soil springs gray; " : ""}▲ black: ${md.soil ? "pad on a soil spring" : "footing support"}, orange: support added by the frame (warning)`}
       >
         <AnalyticalFigure r={r} p={p} />
       </Figure>
@@ -328,11 +395,12 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ))}
       <TextRow>
         Beams continuous along their design span with pinned ends; posts and columns pinned; walls as stud piers at ≤ 4
-        ft and at every bearing under a top-plate chain (the header over openings); footings as pinned supports. A
-        header drawn as its own member in a wall bears on the jamb studs at its elevation, with cripples from the top
-        plates down to it; the wall's own load over the header goes to the jambs. A ridge beam above a wall's top plate
-        bears on a post in the gable-end framing. Loads are each member's own loads (the design with all links removed);
-        the links are replaced by the connections found in the plan geometry.
+        ft{md.soil ? " (≤ 2 ft on a footing)" : ""} and at every bearing under a top-plate chain (the header over
+        openings); footings {md.soil ? "on soil springs" : "as pinned supports"}. A header drawn as its own member in a
+        wall bears on the jamb studs at its elevation, with cripples from the top plates down to it; the wall's own load
+        over the header goes to the jambs. A ridge beam above a wall's top plate bears on a post in the gable-end
+        framing. Loads are each member's own loads (the design with all links removed); the links are replaced by the
+        connections found in the plan geometry.
       </TextRow>
       <TextRow>
         Section properties from the member sizes: wood E from the member design where available, else 1,600,000 psi;
@@ -557,33 +625,27 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
               <OverturningFigure r={r} id={id} />
             </Figure>
           ))}
-          {tables.map((t) => (
-            <Fragment key={t.title}>
-              <SectionHead title={t.title} />
-              <Chunked
-                head={t.head}
-                align={t.align}
-                rows={t.rows.map((q) => [
-                  ...q.cells.map((c, i) =>
-                    i < 2 && c.length < 16 ? (
-                      <span key={i} className="whitespace-nowrap">
-                        {c}
-                      </span>
-                    ) : (
-                      c
-                    ),
-                  ),
-                  ...(q.pass === undefined
-                    ? []
-                    : [
-                        <Status key="s" pass={q.pass}>
-                          {q.pass ? "OK" : "FAIL"}
-                        </Status>,
-                      ]),
-                ])}
-              />
-            </Fragment>
+          <CheckTables tables={tables} />
+        </>
+      ) : null}
+
+      {r.soil && md.soil ? (
+        <>
+          <SectionHead title="Footings on soil springs" />
+          {soilNotes(md.soil, r.soil).map((t) => (
+            <TextRow key={t}>{t}</TextRow>
           ))}
+          {strip ? (
+            <Figure
+              n={8 + lateralFigures}
+              title="Soil pressure under the strip footings, ASD envelope (psf)"
+              note="Gross pressure, footing and soil weight included, drawn below each footing; maximum labeled"
+            >
+              <PressureFigure r={r} />
+            </Figure>
+          ) : null}
+          <CheckTables tables={soilTables(r.soil)} />
+          {strip ? <StripDiagrams s={strip} /> : null}
         </>
       ) : null}
 
@@ -605,6 +667,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
           desc="Shear walls, beams, posts and pads over capacity with wind and seismic"
           expr={over.length ? <Status pass={false}>{over.join(", ")}</Status> : <B>None</B>}
           pass={!over.length}
+        />
+      ) : null}
+      {strip ? (
+        <TR
+          desc="Strip footings over capacity on soil springs"
+          expr={weak.length ? <Status pass={false}>{weak.map(loc).join(", ")}</Status> : <B>None</B>}
+          pass={!weak.length}
         />
       ) : null}
       <TR

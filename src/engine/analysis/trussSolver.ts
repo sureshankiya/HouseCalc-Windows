@@ -20,7 +20,7 @@ export interface SolveResult {
 }
 
 /** Gaussian elimination with partial pivoting. */
-function solveLinear(A: number[][], rhs: number[]): number[] {
+export function solveLinear(A: number[][], rhs: number[]): number[] {
   const n = rhs.length;
   const M = A.map((row, i) => [...row, rhs[i]]);
   for (let col = 0; col < n; col++) {

@@ -130,7 +130,7 @@ describe("shear walls on beams and posts", () => {
     expect(r.compare.every((c) => !/[WE][XY]/.test(c.combo))).toBe(true);
     expect(frameChoices(r).cases).toContain("EX");
     // one end of each wall lifts in the case alone
-    const v = frameView(r, d, "EY");
+    const v = frameView(r, d, "EY", p);
     expect(Math.min(...v.reactions.map((q) => q.value))).toBeLessThan(-100);
   });
 

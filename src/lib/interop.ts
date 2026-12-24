@@ -55,8 +55,42 @@ export interface Exchange {
 const loadNoOf = (r: Exchange, i: number) => r.loadNo?.[i] ?? i + 1;
 const comboNoOf = (r: Exchange, k: number) => r.comboNo?.[k] ?? 101 + k;
 export const jointNoOf = (r: Exchange, i: number) => r.jointNo?.[i] ?? i + 1;
-/** node index of a joint number, −1 when not in the model */
-const nodeIx = (r: Exchange, no: number) => (r.jointNo ? r.jointNo.indexOf(no) : no - 1);
+/** the nodes on soil springs */
+const sprung = (r: Exchange) => r.model.nodes.flatMap((n, i) => (n.kz ? [i] : []));
+/** node index of a joint number (the foot of a soil strut: the node over it), −1 when not in the model */
+const nodeIx = (r: Exchange, no: number) => {
+  const i = r.jointNo ? r.jointNo.indexOf(no) : no - 1;
+  return i < r.model.nodes.length ? i : (sprung(r)[i - r.model.nodes.length] ?? -1);
+};
+
+/** soil springs as pinned struts 1 ft long on a fixed joint, E A / L = k, for the files without a spring table */
+export function onStruts(r: Exchange): Exchange {
+  const { nodes, els, info } = r.model;
+  const on = sprung(r);
+  if (!on.length) return r;
+  const [T, F] = [true, false];
+  const pin: Dofs = [F, F, F, F, T, T];
+  const E = 1e6;
+  const strut = (i: number, k: number): FrameElement => ({
+    ...{ i: nodes.length + k, j: i, E, G: E / 2.6, A: (nodes[i].kz! * 12) / E, Iy: 1, Iz: 1, J: 1 },
+    ...{ relI: pin, relJ: pin },
+  });
+  const last = Math.max(0, ...(r.jointNo ?? []));
+  return {
+    ...r,
+    ...(r.jointNo ? { jointNo: [...r.jointNo, ...on.map((_, k) => last + 1 + k)] } : {}),
+    model: {
+      ...r.model,
+      nodes: [
+        ...nodes.map(({ kz: _, ...n }) => n),
+        ...on.map((i): FrameNode => ({ ...nodes[i], kz: undefined, z: nodes[i].z - 1, fix: [T, T, T, T, T, T] })),
+      ],
+      els: [...els, ...on.map(strut)],
+      info: info && [...info, ...on.map(() => ({ mark: "Soil", role: "soil spring" }))],
+    },
+  };
+}
+export const SOIL_NOTE = "footings on linear soil springs: they also pull where the soil would let go";
 
 const num = (v: number) => (Math.abs(v) < 1e-12 ? "0" : Number(v.toPrecision(8)).toString());
 /** by case, wind and seismic with or without a direction (W, WX, WY, E, EX, EY) */
@@ -122,6 +156,7 @@ export function toStaad(r: Exchange, title: string): string {
     `* ${title}`,
     "* HouseCalc 3D frame export. Global Y up: STAAD (X, Y, Z) = HouseCalc (X, Z, -Y)",
     "* Geometry and loads FEET POUND; section properties, E and G INCHES POUND",
+    ...(sprung(r).length ? [`* KFY: ${SOIL_NOTE}`] : []),
     "UNIT FEET POUND",
     "JOINT COORDINATES",
     ...m.nodes.map((n, i) => `${jointNoOf(r, i)} ${num(n.x)} ${num(n.z)} ${num(-n.y)}`),
@@ -154,8 +189,11 @@ export function toStaad(r: Exchange, title: string): string {
   out.push("UNIT FEET POUND", "SUPPORTS");
   restraints(r).forEach((f, i) => {
     const s = STAAD_FROM.map((h) => f[h]);
-    if (!s.some(Boolean)) return;
-    const free = STAAD_DOF.filter((_, k) => !s[k]);
+    const { kz } = m.nodes[i];
+    if (!s.some(Boolean) && !kz) return;
+    const free = STAAD_DOF.filter((d, k) => !s[k] && !(kz && d === "FY"));
+    // lb/ft
+    if (kz) free.push(`KFY ${num(12 * kz)}`);
     out.push(`${jointNoOf(r, i)} FIXED${free.length ? ` BUT ${free.join(" ")}` : ""}`);
   });
   const rel = m.els.flatMap((e, i) =>
@@ -205,13 +243,15 @@ export function toStaad(r: Exchange, title: string): string {
 
 const sapCombo = (k: number) => `ASD${k + 1}`;
 
-export function toSap2000(r: Exchange, title: string): string {
+export function toSap2000(solved: Exchange, title: string): string {
+  const r = onStruts(solved);
   const m = r.model;
   const q = (s: string) => `"${s.replace(/"/g, "'")}"`;
   const yn = (b: boolean | undefined) => (b ? "Yes" : "No");
   const out: string[] = [
     `$ ${title}`,
     "$ HouseCalc 3D frame export, global Z up, units lb, in",
+    ...(r === solved ? [] : [`$ Struts 1 ft long, ${SOIL_NOTE}`]),
     "$ Materials: nu = 0.3; torsion constants scaled so that G J equals the HouseCalc model",
     'TABLE:  "PROGRAM CONTROL"',
     '   ProgramName=SAP2000   CurrUnits="Lb, in, F"   SteelCode=None   ConcCode=None',
@@ -337,6 +377,7 @@ const csvCell = (v: string | number) => {
 
 export function toCsv(r: Exchange, title: string): string {
   const m = r.model;
+  const fix = restraints(r);
   const rows: Array<Array<string | number>> = [
     ["HouseCalc 3D frame", title],
     [
@@ -345,8 +386,12 @@ export function toCsv(r: Exchange, title: string): string {
     ],
     [],
     ["NODES"],
-    ["Node", "X (ft)", "Y (ft)", "Z (ft)", "UX", "UY", "UZ", "RX", "RY", "RZ"],
-    ...m.nodes.map((n, i) => [jointNoOf(r, i), n.x, n.y, n.z, ...restraints(r)[i].map((b) => (b ? "fixed" : ""))]),
+    ["Node", "X (ft)", "Y (ft)", "Z (ft)", "UX", "UY", "UZ", "RX", "RY", "RZ", "Soil spring UZ (lb/in)"],
+    ...m.nodes.map((n, i) => [
+      ...[jointNoOf(r, i), n.x, n.y, n.z],
+      ...fix[i].map((b) => (b ? "fixed" : "")),
+      n.kz ?? "",
+    ]),
     [],
     ["MEMBERS"],
     [
@@ -386,10 +431,11 @@ export function toCsv(r: Exchange, title: string): string {
     ["REACTIONS (support nodes)"],
     ["Node", "Case", "FX (lb)", "FY (lb)", "FZ (lb)", "MX (lb-ft)", "MY (lb-ft)", "MZ (lb-ft)"],
   ];
-  const fix = restraints(r);
-  r.sol.cases.forEach((c) =>
+  const solved = r.sol.cases.slice(0, m.cases.length);
+  solved.forEach((c) =>
     c.R.forEach((R, i) => {
-      if (fix[i].some(Boolean) && R.some((v) => Math.abs(v) > 1e-6)) rows.push([jointNoOf(r, i), c.id, ...R]);
+      if ((fix[i].some(Boolean) || m.nodes[i].kz) && R.some((v) => Math.abs(v) > 1e-6))
+        rows.push([jointNoOf(r, i), c.id, ...R]);
     }),
   );
   rows.push(
@@ -397,7 +443,7 @@ export function toCsv(r: Exchange, title: string): string {
     ["DISPLACEMENTS"],
     ["Node", "Case", "UX (in)", "UY (in)", "UZ (in)", "RX (rad)", "RY (rad)", "RZ (rad)"],
   );
-  r.sol.cases.forEach((c) => c.d.forEach((d, i) => rows.push([jointNoOf(r, i), c.id, ...d])));
+  solved.forEach((c) => c.d.forEach((d, i) => rows.push([jointNoOf(r, i), c.id, ...d])));
   return rows.map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }
 
@@ -801,6 +847,7 @@ export function parseStaad(text: string): StaadFile {
   const mats = new Map<string, { E?: number; G?: number; nu?: number }>();
   let mat = "";
   const sup = new Map<number, boolean[]>();
+  const spring = new Map<number, number>();
   const rel = new Map<number, { I?: boolean[]; J?: boolean[] }>();
   const cases: Array<{
     no: number;
@@ -1062,12 +1109,16 @@ export function parseStaad(text: string): StaadFile {
     } else if (mode === "S") {
       const [ids, i] = takeList(t, 0, jointIds);
       const rest = t.slice(i);
-      if (rest.some((x) => /^K[FM][XYZ]$/.test(x))) warnings.add("Spring supports are not read (the DOF is left free)");
+      const up = zUp ? "KFZ" : "KFY";
+      if (rest.some((x) => /^K[FM][XYZ]$/.test(x) && x !== up))
+        warnings.add("Spring supports other than vertical ones are not read (the DOF is left free)");
+      const k = (Number(rest[rest.indexOf(up) + 1]) * F) / (12 * L);
+      if (rest.includes(up) && k > 0) for (const id of ids) spring.set(id, k);
       const f =
         rest[0] === "PINNED"
           ? [true, true, true, false, false, false]
           : rest[0] === "FIXED"
-            ? STAAD_DOF.map((d) => !(rest.includes("BUT") && rest.includes(d)))
+            ? STAAD_DOF.map((d) => !(rest.includes("BUT") && (rest.includes(d) || rest.includes(`K${d}`))))
             : undefined;
       if (!f) warnings.add(`Support not read: ${rest.join(" ")}`);
       else for (const id of ids) sup.set(id, dofMap(f));
@@ -1103,7 +1154,7 @@ export function parseStaad(text: string): StaadFile {
   const nodes = jointNo.map((n) => {
     const [x, y, z] = toOurs(joints.get(n)!);
     const f = sup.get(n);
-    return { x, y, z, ...(f ? { fix: f as Dofs } : {}) };
+    return { x, y, z, ...(f ? { fix: f as Dofs } : {}), ...(spring.has(n) ? { kz: spring.get(n) } : {}) };
   });
   const memberNo = memberIds();
   const missing: number[] = [];

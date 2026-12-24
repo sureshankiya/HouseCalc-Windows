@@ -6,8 +6,8 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
-import type { FrameLateral } from "./frameLateral";
-import { analyseFrame } from "./frameModel";
+import { analyseFrame, type FrameResult } from "./frameModel";
+import { stripWorst } from "./frameSoil";
 import { lateralGaps } from "./lateralModel";
 import { findLoadPath, hostOf, instances, type Inst, type LoadPathResult } from "./loadPath";
 import { areaBox, areaCorners } from "./model3d";
@@ -15,7 +15,16 @@ import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, typ
 import { looseRoofs } from "./roof";
 
 export interface Finding {
-  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span" | "Load path" | "Lateral";
+  kind:
+    | "Drawn twice"
+    | "Overlap"
+    | "Joints apart"
+    | "No design"
+    | "Not supported"
+    | "Span"
+    | "Load path"
+    | "Lateral"
+    | "Footing";
   refs: LocRef[];
   text: string;
 }
@@ -163,8 +172,8 @@ function throughBeams(all: Inst[]): Finding[] {
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
 
 /** the 3D frame with wind and seismic, where a shear wall stands on beams or posts (else its own checks cover it) */
-function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): FrameLateral | undefined {
-  if (!design.lateral) return undefined;
+function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): boolean {
+  if (!design.lateral) return false;
   const every = instances(p, design);
   const on = (w: Inst) => {
     const host = hostOf(w, every)?.wall ?? w;
@@ -176,11 +185,15 @@ function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): Fra
         [w.a, w.b].some((v) => toSeg(v, recv.a, recv.b) < NEAR),
     );
   };
-  if (!every.some((w) => w.m.kind === "shearWall" && on(w))) return undefined;
+  return every.some((w) => w.m.kind === "shearWall" && on(w));
+}
+/** the 3D frame, where a check needs it: shear walls on beams or posts, strip footings on soil springs */
+function frameOf(p: Project, design: ProjectDesign, path: LoadPathResult): Partial<FrameResult> {
+  if (!p.footingSprings && !overBeams(p, design, path)) return {};
   try {
-    return analyseFrame(p, design).lateral;
+    return analyseFrame(p, design);
   } catch {
-    return undefined; // the frame panel shows why it cannot run
+    return {}; // the frame panel shows why it cannot run
   }
 }
 
@@ -227,7 +240,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     refs: [{ id, k: 0 }],
     text: `${p.members.find((x) => x.id === id)!.mark}: its hips and valleys are not in the load path. Use Connect the load path in Grids & stories, then check the members under this roof`,
   }));
-  const frame = overBeams(p, design, path);
+  const { lateral: frame, soil } = frameOf(p, design, path);
   const weak = (frame?.members ?? []).filter((m) => !m.pass);
   // one line per mark: its worst location, selecting all that fail
   const worst = weak.filter((m) => {
@@ -264,6 +277,18 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
         refs: [{ id: w.wall.memberId, k: w.wall.k }],
         text: `${w.wall.mark} on ${w.on}: hold-down force or drift over its limit with the movement of what it stands on. See Wind and seismic under 3D frame analysis`,
       })),
+    ...(soil?.strips ?? [])
+      .filter((s) => !s.pass)
+      .map((s) => {
+        const [name, q] = stripWorst(s);
+        return {
+          kind: "Footing" as const,
+          refs: [{ id: s.memberId, k: s.k }],
+          text: s.loose
+            ? `${s.mark} on soil springs lifts off the soil in ${s.loose}: not enough weight on it. See Supports under 3D frame analysis`
+            : `${s.mark} on soil springs fails: ${name}, D/C ${fmt(q.demand / q.capacity, 2)}, ${q.combo}, ${fmt(q.x, 1)} ft from its start. See Supports under 3D frame analysis`,
+        };
+      }),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
     ...all
       .filter((l) => l.k === 0 && design.outcomes.get(l.id)?.error)

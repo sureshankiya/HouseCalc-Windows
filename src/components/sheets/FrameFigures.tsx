@@ -7,14 +7,7 @@
 
 import type React from "react";
 import type { Project } from "@/engine/project";
-import {
-  CASE_IDS,
-  combineCases,
-  type CaseId,
-  type CaseVector,
-  type FrameCombo,
-  type LateralCase,
-} from "@/lib/frameLateral";
+import { combineCases, vectorOf, type FrameCombo, type LateralCase } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
 import { areaBox, areaCorners, type Model3D, type ModelMember, type Stick } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
@@ -458,8 +451,10 @@ function frameLines(r: FrameResult, opts: { piers?: boolean; light?: boolean } =
             ? COL.post
             : role === "plate"
               ? COL.plate
-              : COL.pier,
-      w: opts.light ? 0.4 : main ? 1.3 : role === "plate" ? 0.6 : 0.3,
+              : role === "footing"
+                ? DC.concrete
+                : COL.pier,
+      w: opts.light ? 0.4 : role === "footing" ? 3 : main ? 1.3 : role === "plate" ? 0.6 : 0.3,
     });
   });
   return out;
@@ -512,6 +507,8 @@ export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
   const md = r.model;
   const prims: Prim[] = [...areaOutlines(p), ...frameLines(r, { piers: true })];
   for (const s of md.supports) {
+    // a strip on soil springs is drawn itself
+    if (s.src && md.soil?.strips.some((q) => q.nodes.includes(s.node))) continue;
     const n = md.nodes[s.node];
     const t = 0.35;
     prims.push({
@@ -527,21 +524,20 @@ export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
     });
   }
   for (const o of md.objs)
-    if ((o.role === "beam" || o.role === "post") && o.inst.k === 0)
+    if ((o.role === "beam" || o.role === "post" || o.role === "footing") && o.inst.k === 0)
       prims.push({ pts: [objMid(o)], text: o.inst.m.mark });
   return <Iso prims={prims} height={520} />;
 }
 
-const combined = (byType: (t: CaseId) => number, c: FrameCombo) =>
-  combineCases(Object.fromEntries(CASE_IDS.map((t) => [t, byType(t)])) as CaseVector, c);
+/** one value of every solved case, combined */
+const combined = (r: FrameResult, f: (i: number) => number, c: FrameCombo) => combineCases(vectorOf(r.ix, f), c);
 
 /** the gravity combination with the largest vertical node displacement */
 export function deflCombo(r: FrameResult): { combo: FrameCombo; max: number; node: number } | undefined {
-  const ix = new Map(r.model.cases.map((c, i) => [c.id as CaseId, i]));
   let best: { combo: FrameCombo; max: number; node: number } | undefined;
   for (const c of r.gravity)
     r.model.nodes.forEach((_, n) => {
-      const v = combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[n][2] : 0), c);
+      const v = combined(r, (i) => r.sol.cases[i].d[n][2], c);
       if (!best || Math.abs(v) > Math.abs(best.max)) best = { combo: c, max: v, node: n };
     });
   return best;
@@ -550,7 +546,6 @@ export function deflCombo(r: FrameResult): { combo: FrameCombo; max: number; nod
 /** Figure: deflected shape under the combination with the largest deflection, exaggerated */
 export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: FrameCombo; scale: number }) {
   const md = r.model;
-  const ix = new Map(md.cases.map((c, i) => [c.id as CaseId, i]));
   const prims: Prim[] = frameLines(r, { light: true });
   md.els.forEach((e, k) => {
     const role = md.info[k].role;
@@ -559,12 +554,8 @@ export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Fr
     const ax = r.sol.axes[k];
     const f0 = r.forces[k][0];
     const a: P3 = [md.nodes[e.i].x, md.nodes[e.i].y, md.nodes[e.i].z];
-    const di: P3 = [0, 1, 2].map((q) =>
-      combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[e.i][q] : 0), combo),
-    ) as P3;
-    const dj: P3 = [0, 1, 2].map((q) =>
-      combined((t) => (ix.has(t) ? r.sol.cases[ix.get(t)!].d[e.j][q] : 0), combo),
-    ) as P3;
+    const di: P3 = [0, 1, 2].map((q) => combined(r, (i) => r.sol.cases[i].d[e.i][q], combo)) as P3;
+    const dj: P3 = [0, 1, 2].map((q) => combined(r, (i) => r.sol.cases[i].d[e.j][q], combo)) as P3;
     const ux = (x: number) => {
       const s = x / ax.L;
       return (
@@ -574,8 +565,8 @@ export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Fr
       );
     };
     const pts = f0.x.map((x, j) => {
-      const dy = combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].dy[j] : 0), combo);
-      const dz = combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].dz[j] : 0), combo);
+      const dy = combined(r, (i) => r.forces[k][i].dy[j], combo);
+      const dz = combined(r, (i) => r.forces[k][i].dz[j], combo);
       const disp = add(add(mul(ax.ex as P3, ux(x)), mul(ax.ey as P3, dy)), mul(ax.ez as P3, dz));
       return add(add(a, mul(ax.ex as P3, x)), mul(disp, scale / 12));
     });
@@ -584,16 +575,42 @@ export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Fr
   return <Iso prims={prims} height={500} />;
 }
 
+/** the beams with their results; the strip footings have figures of their own */
+const beamsOf = (r: FrameResult) =>
+  r.model.objs.flatMap((o) => {
+    const e = o.role === "beam" ? r.elements.get(o.key) : undefined;
+    return e ? [{ o, e }] : [];
+  });
+
+/** Figure: largest gross soil pressure under each strip footing (ASD), drawn below it */
+export function PressureFigure({ r }: { r: FrameResult }) {
+  const prims: Prim[] = frameLines(r, { light: true });
+  const strips = r.soil?.strips ?? [];
+  const qRef = Math.max(1, ...strips.flatMap((s) => s.q));
+  const k = (0.14 * Math.max(1, ...strips.map((s) => s.L))) / qRef;
+  for (const s of strips) {
+    const o = r.model.objs.find((x) => x.key === s.key)!;
+    const at = (i: number, q: number): P3 => add(add(o.a, mul(o.u, s.x[i])), [0, 0, -q * k]);
+    const last = s.x.length - 1;
+    prims.push({
+      pts: [at(0, 0), ...s.q.map((q, i) => at(i, q)), at(last, 0)],
+      ...{ close: true, fill: DC.pressure, fillOpacity: 0.25, stroke: DC.pressure, w: 0.6 },
+    });
+    prims.push({ pts: [at(0, 0), at(last, 0)], stroke: DC.concrete, w: 2 });
+    const j = s.q.reduce((b, q, i) => (q > s.q[b] ? i : b), 0);
+    prims.push({ pts: [at(j, s.q[j])], text: `${s.mark} ${Math.round(s.q[j])}`, dy: 8 });
+  }
+  return <Iso prims={prims} height={500} />;
+}
+
 /** Figure: bending moment (ASD envelope) on the beams, drawn in their vertical plane, sagging below */
 export function MomentFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true });
-  const all = [...r.elements.values()].flatMap((e) => [...e.Mmax, ...e.Mmin].map(Math.abs));
+  const all = beamsOf(r).flatMap(({ e }) => [...e.Mmax, ...e.Mmin].map(Math.abs));
   const Mref = Math.max(1, ...all);
   const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
   const k = (0.18 * span) / Mref; // ft per lb-ft: the largest moment drawn at 18% of the longest beam
-  for (const o of r.model.objs) {
-    const e = r.elements.get(o.key);
-    if (!e) continue;
+  for (const { o, e } of beamsOf(r)) {
     const at = (x: number, M: number): P3 => add(add(o.a, mul(o.u, x)), [0, 0, -M * k]);
     // sagging and hogging parts of the envelope in their own colours
     for (const [M, sign, col] of [
@@ -620,13 +637,11 @@ export function MomentFigure({ r }: { r: FrameResult }) {
 /** Figure: shear force (ASD envelope) on the beams, drawn in their vertical plane; maximum |V| labelled */
 export function ShearFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true });
-  const all = [...r.elements.values()].flatMap((e) => [...e.Vmax, ...e.Vmin].map(Math.abs));
+  const all = beamsOf(r).flatMap(({ e }) => [...e.Vmax, ...e.Vmin].map(Math.abs));
   const Vref = Math.max(1, ...all);
   const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
   const k = (0.15 * span) / Vref; // ft per lb: the largest shear drawn at 15% of the longest beam
-  for (const o of r.model.objs) {
-    const e = r.elements.get(o.key);
-    if (!e) continue;
+  for (const { o, e } of beamsOf(r)) {
     const x = e.shearX;
     const at = (xx: number, V: number): P3 => add(add(o.a, mul(o.u, xx)), [0, 0, V * k]);
     for (const V of [e.Vmax, e.Vmin]) {
@@ -652,14 +667,13 @@ export function ShearFigure({ r }: { r: FrameResult }) {
 
 /** maximum compression of each vertical element over the combinations, lb */
 function axialCompression(r: FrameResult): Map<number, { P: number; combo: string }> {
-  const ix = new Map(r.model.cases.map((c, i) => [c.id as CaseId, i]));
   const out = new Map<number, { P: number; combo: string }>();
   r.model.els.forEach((_, k) => {
     const role = r.model.info[k].role;
     if (role !== "post" && role !== "pier") return;
     for (const c of r.combos) {
       // N at the bottom end (largest compression on a member loaded along its height)
-      const P = -combined((t) => (ix.has(t) ? r.forces[k][ix.get(t)!].N.at(-1)! : 0), c);
+      const P = -combined(r, (i) => r.forces[k][i].N.at(-1)!, c);
       if (!out.has(k) || P > out.get(k)!.P) out.set(k, { P, combo: c.label });
     }
   });

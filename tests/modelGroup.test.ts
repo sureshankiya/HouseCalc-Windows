@@ -43,13 +43,13 @@ describe("frame generator", () => {
     expect(by.size).toBeGreaterThan(20);
     for (const [k, v] of by) expect(Math.abs(v.f - v.d), k).toBeLessThan(0.001 * v.d + 1);
     // case by case and combination by combination, the supports carry what is applied
-    const sum = (choice: string) => frameView(r, design, choice).reactions.reduce((s, x) => s + x.value, 0);
+    const sum = (choice: string) => frameView(r, design, choice, frame).reactions.reduce((s, x) => s + x.value, 0);
     const { cases, combos } = frameChoices(r);
     expect(cases).toEqual(["D", "L"]);
     const DL = combos.find((c) => /^D ?\+ ?L$/.test(c))!;
     expect(sum(DL)).toBeCloseTo(sum("D") + sum("L"), 3);
     expect(sum("L")).toBeCloseTo(40 * 26 * 20 * 2, 0);
-    const v = frameView(r, design, DL);
+    const v = frameView(r, design, DL, frame);
     // interior column of the lower story: tributary 13 × 10 ft, two floors
     expect(Math.max(...v.axial.map((a) => a.N[0]))).toBeGreaterThan(2 * 40 * 13 * 10);
   });

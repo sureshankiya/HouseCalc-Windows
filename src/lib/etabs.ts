@@ -14,7 +14,9 @@ import type { FrameElement } from "@/engine/analysis/frame3d";
 import type { FileSection, FrameFile } from "./importModel";
 import {
   loadTypeOf,
+  onStruts,
   restraints,
+  SOIL_NOTE,
   steelName,
   toCsv,
   toSap2000,
@@ -48,7 +50,8 @@ export function exchangeFile(k: ExchangeFormat, x: Exchange, title: string, leve
   return { name: `${base || "frame"}.${k}`, text };
 }
 
-export function toEtabs(r: Exchange, title: string, levels: FrameLevel[]): string {
+export function toEtabs(solved: Exchange, title: string, levels: FrameLevel[]): string {
+  const r = onStruts(solved);
   const m = r.model;
   const zs = m.nodes.map((n) => n.z);
   const [lo, hi] = [Math.min(...zs), Math.max(...zs)];
@@ -160,6 +163,7 @@ export function toEtabs(r: Exchange, title: string, levels: FrameLevel[]): strin
   const out = [
     `$ ${title}`,
     "$ HouseCalc 3D frame export, units lb, in",
+    ...(r === solved ? [] : [`$ Struts 1 ft long, ${SOIL_NOTE}`]),
     "$ PROGRAM INFORMATION",
     '  PROGRAM  "ETABS"  VERSION "18.1.1"',
     "$ CONTROLS",

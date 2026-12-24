@@ -650,6 +650,14 @@ export function CriteriaPanel({ p, set }: { p: Project; set: SetProject }) {
             onChange={(v) => crit({ soil: { ...c.soil, density: v ?? 110 } })}
           />
         </Field>
+        <Field label="Subgrade modulus k_s (lb/in³)">
+          <NumberInput
+            value={c.soil.ks}
+            allowEmpty
+            min={1}
+            onChange={(v) => crit({ soil: { ...c.soil, ks: v || undefined } })}
+          />
+        </Field>
         <Field label="Frost depth (in)">
           <NumberInput
             value={c.soil.frostDepth}

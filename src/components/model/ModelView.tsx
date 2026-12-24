@@ -78,7 +78,7 @@ import {
 } from "@/lib/model3d";
 
 type Mode = "physical" | "analytical" | "results";
-type ResultKind = "util" | "M" | "V" | "N" | "defl" | "react";
+type ResultKind = "util" | "M" | "V" | "N" | "defl" | "react" | "soil";
 type Layer = "walls" | "framing" | "foundation";
 
 const STANDS = new Set(["wall", "shearWall", "masonryWall", "post", "steelColumn"]);
@@ -237,8 +237,8 @@ export function ModelView({
   // a case or combination that an edit took away falls back to the envelope
   const from = choices && [...choices.cases, ...choices.combos].includes(frameFrom) ? frameFrom : "env";
   const frame = useMemo(
-    () => (frameRun.frame ? frameView(frameRun.frame, design, from) : undefined),
-    [frameRun, design, from],
+    () => (frameRun.frame ? frameView(frameRun.frame, design, from, project) : undefined),
+    [frameRun, design, from, project],
   );
   const { editing, ed, setEdState, drawer, setDrawer, place, remove: removeRef, roofs: roofsRef } = tools;
   // drawing starts on the grid alone, without the house shell of the lateral template
@@ -1644,6 +1644,47 @@ export function ModelView({
                 );
             }
           }
+          if (result === "soil" && frame) {
+            // drawn below each strip, the largest pressure labelled
+            const shown = frame.soil.flatMap((s) => {
+              const e = els.find(({ m }) => m.id === s.memberId && m.k === s.k)?.e;
+              return e ? [{ s, e }] : [];
+            });
+            const qMax = Math.max(1, ...shown.flatMap(({ s }) => s.q));
+            for (const { s, e } of shown) {
+              const base = s.x.map((x) => V(alongElement(e, x)));
+              const curve = base.map((b, i) => b.clone().add(new THREE.Vector3(0, (-s.q[i] * H) / qMax, 0)));
+              const pos: number[] = [];
+              const rgb: number[] = [];
+              const at = (q: number) => new THREE.Color(rampColor(DC.pressure, q / qMax)).toArray();
+              for (let i = 0; i + 1 < base.length; i++) {
+                for (const p of [base[i], curve[i], curve[i + 1], base[i], curve[i + 1], base[i + 1]])
+                  pos.push(p.x, p.y, p.z);
+                const [c0, c1] = [at(s.q[i]), at(s.q[i + 1])];
+                rgb.push(...c0, ...c0, ...c1, ...c0, ...c1, ...c1);
+              }
+              const g = new THREE.BufferGeometry();
+              g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+              g.setAttribute("color", new THREE.Float32BufferAttribute(rgb, 3));
+              scene.add(
+                new THREE.Mesh(
+                  g,
+                  new THREE.MeshBasicMaterial({
+                    ...{ vertexColors: true, transparent: true, opacity: 0.6 },
+                    ...{ side: THREE.DoubleSide, depthWrite: false },
+                  }),
+                ),
+              );
+              scene.add(fatLine(curve, 2, new Array<number>(curve.length).fill(new THREE.Color(DC.pressure).getHex())));
+              const i = s.q.reduce((b, q, k) => (q > s.q[b] ? k : b), 0);
+              label(
+                `${s.mark} q = ${fmt(s.q[i], 0)} psf`,
+                curve[i].clone().add(new THREE.Vector3(0, -sym, 0)),
+                "",
+                true,
+              );
+            }
+          }
           if (result === "react" && frame) {
             const pMax = Math.max(1, ...frame.reactions.map((r) => Math.abs(r.value)));
             const col = new THREE.Color(DC.axial).getHex();
@@ -2436,7 +2477,9 @@ export function ModelView({
   const peak = Math.max(
     0,
     ...(result === "N" ? (frame?.axial ?? []).flatMap((q) => q.N.map(Math.abs)) : []),
+    ...(result === "soil" ? (frame?.soil ?? []).flatMap((q) => q.q) : []),
     ...elements.flatMap((m) => {
+      if (result === "N" || result === "soil") return [];
       const e = m.analytical.element!;
       return (result === "M" ? [...e.Mmax, ...e.Mmin] : result === "V" ? [...e.Vmax, ...e.Vmin] : e.defl).map(Math.abs);
     }),
@@ -2502,8 +2545,8 @@ export function ModelView({
               value={result}
               onChange={(e) => {
                 setResult(e.target.value as ResultKind);
-                // axial forces come from the frame only
-                if (e.target.value === "N") setFrameOn(true);
+                // axial forces and soil pressures come from the frame only
+                if (e.target.value === "N" || e.target.value === "soil") setFrameOn(true);
               }}
               aria-label="Result shown"
             >
@@ -2513,6 +2556,7 @@ export function ModelView({
               <option value="N">Axial force (3D frame)</option>
               <option value="defl">Deflected shape</option>
               <option value="react">Support reactions</option>
+              {project.footingSprings ? <option value="soil">Soil pressure under strip footings</option> : null}
             </select>
             {result !== "util" ? (
               <select
@@ -2523,7 +2567,7 @@ export function ModelView({
                   const v = e.target.value;
                   setFrameOn(v !== "design");
                   if (v !== "design") setFrameFrom(v);
-                  else if (result === "N") setResult("M");
+                  else if (result === "N" || result === "soil") setResult("M");
                 }}
               >
                 <option value="design">From: member designs</option>
@@ -2785,18 +2829,24 @@ export function ModelView({
             ticks={["0", "0.5", "0.9", "≥1.0"]}
           />
         ) : mode === "results" &&
-          (result === "M" || result === "V" || result === "N" || result === "defl") &&
+          (result === "M" || result === "V" || result === "N" || result === "defl" || result === "soil") &&
           peak > 0 ? (
           <Legend
             title={
-              { M: "Bending moment (kip-ft)", V: "Shear (kip)", N: "Axial force (kip)", defl: "Deflection (in)" }[
-                result
-              ]
+              {
+                ...{ M: "Bending moment (kip-ft)", V: "Shear (kip)", N: "Axial force (kip)" },
+                ...{ defl: "Deflection (in)", soil: "Soil pressure (psf)" },
+              }[result]
             }
             colors={[0, 0.2, 0.4, 0.6, 0.8, 1].map((t) =>
-              hex(rampColor({ M: DC.moment, V: DC.shear, N: DC.axial, defl: DC.defl }[result], t)),
+              hex(rampColor({ M: DC.moment, V: DC.shear, N: DC.axial, defl: DC.defl, soil: DC.pressure }[result], t)),
             )}
-            ticks={[0, 0.5, 1].map((t) => fmt((t * peak) / (result === "defl" ? 1 : 1000), result === "defl" ? 3 : 2))}
+            ticks={[0, 0.5, 1].map((t) =>
+              fmt(
+                result === "defl" || result === "soil" ? t * peak : (t * peak) / 1000,
+                { defl: 3, soil: 0 }[result as "defl"] ?? 2,
+              ),
+            )}
           />
         ) : null}
       </div>
@@ -2906,14 +2956,13 @@ export function ModelView({
             underlayPanel
           ) : drawer === "frame" ? (
             <FramePanel
-              title={project.info.name}
+              project={project}
+              onProject={onProject}
               levels={lvRows}
               frame={frameRun.frame}
               error={frameRun.error}
               on={frameOn}
               onToggle={setFrameOn}
-              inReport={!!project.frameReport}
-              onReport={onProject && ((v) => onProject((p) => ({ ...p, frameReport: v })))}
               activeId={activeId}
               onSelect={onSelect}
             />

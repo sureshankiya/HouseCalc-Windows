@@ -1760,6 +1760,8 @@ export const projectSchema = z.object({
       class: z.enum(["1", "2", "3", "4", "5"]).optional(),
       density: pos.default(120),
       frostDepth: nonneg.optional(),
+      /** modulus of subgrade reaction k_s, lb/in³, for footings on soil springs (absent: from the bearing value) */
+      ks: pos.optional(),
       /** fill compaction for the foundation notes (blank = "90 % relative compaction (ASTM D1557)") */
       compaction: z.string().optional(),
     }),
@@ -1804,6 +1806,8 @@ export const projectSchema = z.object({
   lateral: lateralSchema.optional(),
   /** print the 3D frame analysis sheet in the calculation package (absent / false: the package without it) */
   frameReport: z.boolean().optional(),
+  /** 3D frame: footings on soil springs (absent: rigid supports) */
+  footingSprings: z.boolean().optional(),
   /** print the 3D structural model sheet (absent / true: when the project has members placed on plan) */
   modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */

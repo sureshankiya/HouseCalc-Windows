@@ -13,7 +13,13 @@
  */
 
 import type { ElementForces } from "@/engine/analysis/frame3d";
-import { asdCombinations, relevantCombinations, type Combination } from "@/engine/core/combos";
+import {
+  asdCombinations,
+  relevantCombinations,
+  strengthCombinations,
+  type ComboKind,
+  type Combination,
+} from "@/engine/core/combos";
 import { fmt } from "@/engine/core/fmt";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { asce7Of, type ExtraLoad } from "@/engine/members/common";
@@ -25,7 +31,9 @@ import type { FrameModel, FrameResult } from "./frameModel";
 import { hostOf, type Inst } from "./loadPath";
 
 export type LateralCase = "WX" | "WY" | "EX" | "EY";
-export type CaseId = LoadType | LateralCase;
+/** what the soil takes back in one combination where a footing on springs lifts (frameSoil.ts) */
+export type LiftCase = `~${number}`;
+export type CaseId = LoadType | LateralCase | LiftCase;
 export type CaseVector = Record<CaseId, number>;
 export const LATERAL_CASES: LateralCase[] = ["WX", "WY", "EX", "EY"];
 export const CASE_IDS: CaseId[] = [...LOAD_TYPES, ...LATERAL_CASES];
@@ -46,11 +54,14 @@ export interface FrameCombo extends Omit<Combination, "factors"> {
   factors: Partial<Record<CaseId, number>>;
 }
 export const combineCases = (v: CaseVector, c: FrameCombo): number =>
-  Object.entries(c.factors).reduce((s, [t, f]) => s + (f ?? 0) * v[t as CaseId], 0);
+  Object.entries(c.factors).reduce((s, [t, f]) => s + (f ?? 0) * (v[t as CaseId] ?? 0), 0);
+/** values by case, from the index of each solved case */
+export const vectorOf = (ix: Map<CaseId, number>, f: (i: number, t: CaseId) => number): CaseVector =>
+  Object.fromEntries([...CASE_IDS.map((t) => [t, 0]), ...[...ix].map(([t, i]) => [t, f(i, t)])]) as CaseVector;
 export const isLateral = (c: FrameCombo): boolean =>
   Object.keys(c.factors).some((t) => t === "W" || t === "E" || LATERAL_CASES.includes(t as LateralCase));
 
-type Way = Partial<Record<CaseId, number>>;
+type Way = Partial<Record<LoadType | LateralCase, number>>;
 /** the ways wind or seismic acts: ± along each direction, and together where walls stand at an angle */
 function waysOf(t: "W" | "E", has: (c: CaseId) => boolean, both: boolean): Way[] {
   const [x, y] = [`${t}X`, `${t}Y`] as LateralCase[];
@@ -66,12 +77,22 @@ const term = (f: number, t: string) => `${Math.abs(f) === 1 ? "" : num(Math.abs(
 const sum = (w: [string, number][]) =>
   w.map(([t, f], i) => `${i ? (f < 0 ? " - " : " + ") : f < 0 ? "-" : ""}${term(f, t)}`).join("");
 
-/** ASD combinations of the cases in the frame; wind and seismic each way */
-export function frameCombos(ctx: ProjectDesign["ctx"], cases: string[], both: boolean): FrameCombo[] {
+/** ASD (or strength) combinations of the cases in the frame; wind and seismic each way */
+export function frameCombos(
+  ctx: ProjectDesign["ctx"],
+  cases: string[],
+  both: boolean,
+  kind: ComboKind = "ASD",
+): FrameCombo[] {
   const has = (t: string) => cases.includes(t);
   const any = (t: "W" | "E") => [t, `${t}X`, `${t}Y`].some(has);
   const base = relevantCombinations(
-    asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: any("W"), includeSeismic: any("E") }),
+    (kind === "ASD" ? asdCombinations : strengthCombinations)({
+      asce7: asce7Of(ctx),
+      SDS: ctx.SDS,
+      includeWind: any("W"),
+      includeSeismic: any("E"),
+    }),
     { ...Object.fromEntries(cases.map((c) => [c, true])), W: any("W"), E: any("E") },
   );
   return base.flatMap((c): FrameCombo[] => {
@@ -271,9 +292,8 @@ export function frameLateral(p: Project, design: ProjectDesign, r: FrameResult):
   const { model, sol, forces } = r;
   const lat = design.lateral;
   if (!lat || !model.shear.length) return undefined;
-  const ix = new Map(model.cases.map((c, i) => [c.id as CaseId, i]));
-  const vec = (f: (i: number, t: CaseId) => number): CaseVector =>
-    Object.fromEntries(CASE_IDS.map((t) => [t, ix.has(t) ? f(ix.get(t)!, t) : 0])) as CaseVector;
+  const ix = r.ix;
+  const vec = (f: (i: number, t: CaseId) => number) => vectorOf(ix, f);
   const least = (v: CaseVector) =>
     r.combos.reduce(
       (b, c) => {
@@ -420,7 +440,7 @@ export function frameLateral(p: Project, design: ProjectDesign, r: FrameResult):
     return [row];
   };
   const members = model.objs.flatMap((o) => {
-    if (o.role === "wall" || !o.els.some((e) => e >= 0)) return [];
+    if (o.role === "wall" || o.role === "footing" || !o.els.some((e) => e >= 0)) return [];
     const { loads, supports } = takenBy(o);
     return check(o.inst.m, o.inst.k, loads, supports, omega);
   });

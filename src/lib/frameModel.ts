@@ -9,7 +9,8 @@
  *    every bearing point) under a top-plate chain (the header over an opening), standing on what is
  *    below (connected node to node); a header drawn as its own beam in a wall sits on the jamb piers at its
  *    elevation with cripples from the top plates down to it; a ridge beam above the wall top on a gable post;
- *  - footings: supports (pads: one node, strips: every node landing on them);
+ *  - footings: supports (pads: one node, strips: every node landing on them), or beams and pads on soil springs
+ *    (project.footingSprings, frameSoil.ts);
  *  - joist, rafter and truss areas: not modelled as members (as ETABS area objects with one-way load
  *    distribution): their bearing reactions load the beams and walls under them;
  *  - connectivity from the plan geometry (the same matching as the load path, every placed location);
@@ -38,6 +39,7 @@ import {
 import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
 import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
 import { steelShape } from "@/engine/data/steel";
+import type { FootingResult } from "@/engine/members/footing";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import {
@@ -48,12 +50,26 @@ import {
   frameShearWalls,
   isLateral,
   LATERAL_CASES,
+  vectorOf,
   type CaseId,
   type CaseVector,
   type FrameCombo,
   type FrameLateral,
+  type LateralCase,
   type PlacedShear,
 } from "./frameLateral";
+import {
+  concreteE,
+  liftOff,
+  soilResult,
+  subgrade,
+  widest,
+  type WidePart,
+  type FrameSoil,
+  type SoilResult,
+  type SoilSpring,
+  type StripResult,
+} from "./frameSoil";
 import {
   designSeg,
   entered,
@@ -70,6 +86,10 @@ import { analysisOf, dressed, woodSection, type ElementResult, type Vec } from "
 
 const DOWN: Vec3 = [0, 0, -1];
 const PIER_MAX = 4;
+/** walls on a footing on springs: closer piers, as the wall presses on the footing along its length */
+const PIER_SOIL = 2;
+/** longest element of a strip footing on springs, ft */
+const STRIP_EL = 1;
 const SNAP = 0.05;
 const E_WOOD = 1.6e6;
 const E_STUD = 1.4e6;
@@ -89,7 +109,7 @@ const BEAM = new Set<MemberSpec["kind"]>(["beam", "steelBeam"]);
 const COLUMN = new Set<MemberSpec["kind"]>(["post", "steelColumn"]);
 const WALL = new Set<MemberSpec["kind"]>(["wall", "shearWall", "masonryWall", "cfsWall"]);
 
-type Role = "beam" | "post" | "wall";
+type Role = "beam" | "post" | "wall" | "footing";
 
 interface Obj {
   key: string;
@@ -122,13 +142,15 @@ export interface FrameSupport {
   text: string;
   /** the member it bears on (covered: the receiver that has the load entered) */
   on?: string;
+  /** footings on springs: the member location (id#k) that stands on the footing here */
+  src?: string;
 }
 
 export interface FrameElementInfo {
   key: string;
   memberId: string;
   mark: string;
-  role: "beam" | "post" | "pier" | "plate";
+  role: "beam" | "post" | "pier" | "plate" | "footing";
   /** where the element starts along its member, ft */
   s: number;
   /** the piece, for the exports: an AISC shape, or a rectangle (in) */
@@ -148,6 +170,8 @@ export interface FrameModel {
   direct: Map<string, CaseVector>;
   /** the shear walls whose overturning is in the wind and seismic cases */
   shear: PlacedShear[];
+  /** footings on soil springs */
+  soil?: FrameSoil;
   notes: string[];
 }
 
@@ -189,6 +213,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   const insts = every.filter((i) => !hosted(i, every));
   const notes: string[] = [];
   const objs = new Map<string, Obj>();
+  const springs = !!p.footingSprings;
+  const isStrip = (i: Inst) => i.m.kind === "footing" && i.m.type !== "pad";
+  const onSoil = new Set(springs ? lp.hits.filter((h) => isStrip(h.recv)).map((h) => keyOf(h.src)) : []);
 
   for (const i of insts) {
     const m = i.m;
@@ -225,7 +252,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         piers: new Map(),
       });
     } else if (WALL.has(m.kind) && len > SNAP) {
-      const n = Math.max(1, Math.ceil(len / PIER_MAX));
+      const n = Math.max(1, Math.ceil(len / (onSoil.has(keyOf(i)) ? PIER_SOIL : PIER_MAX)));
       const divs = Array.from({ length: n - 1 }, (_, k) => (len * (k + 1)) / n);
       const st = [0, len, ...divs];
       if (m.kind === "wall") for (const o of m.openings) st.push(o.x1, o.x2);
@@ -244,6 +271,25 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       });
     }
   }
+
+  // strip footings on springs, last: their nodes and elements come after those of the structure
+  if (springs)
+    for (const i of insts) {
+      const len = Math.hypot(i.b[0] - i.a[0], i.b[1] - i.a[1]);
+      if (!isStrip(i) || len <= SNAP) continue;
+      objs.set(keyOf(i), {
+        key: keyOf(i),
+        inst: i,
+        role: "footing",
+        a: [i.a[0], i.a[1], i.top],
+        u: [(i.b[0] - i.a[0]) / len, (i.b[1] - i.a[1]) / len, 0],
+        L: len,
+        zBase: i.bottom,
+        stations: [0, len],
+        els: [],
+        piers: new Map(),
+      });
+    }
 
   const bySrc = new Map<string, RawHit[]>();
   for (const h of lp.hits) bySrc.set(keyOf(h.src), [...(bySrc.get(keyOf(h.src)) ?? []), h]);
@@ -274,6 +320,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
           : recvX(r, pointAt(o, s));
     if (hit && r?.role === "wall")
       x = hit.link.kind === "point" && o.role !== "wall" ? (hit.link.x ?? 0) : recvX(r, pointAt(o, s));
+    if (r?.role === "footing") x = recvX(r, pointAt(o, s));
     if (r && x !== undefined) r.stations.push(x);
     seats.push({ obj: o, s, bottom, hit, recvX: x, what });
   };
@@ -368,8 +415,65 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     headers.set(w.key, [...(headers.get(w.key) ?? []), h]);
     for (const x of w.stations) if (x > h.lo + SNAP && x < h.hi - SNAP) o.stations.push(recvX(o, pointAt(w, x)));
   }
+  // footings that meet: strip on strip where their centrelines cross or end at each other, and pads cast with them
+  const strips = [...objs.values()].filter((o) => o.role === "footing");
+  const pads = springs ? insts.filter((i) => i.m.kind === "footing" && i.m.type === "pad") : [];
+  const spec = (i: Inst) => i.m as Extract<MemberSpec, { kind: "footing" }>;
+  const level = (a: Inst, b: Inst) => Math.abs(a.top - b.top) <= Math.max(spec(a).h, spec(b).h) / 12;
+  const meet: { a: Obj; s: number; b: Obj; t: number }[] = [];
+  /** a pad cast with a strip: the strip is as wide and as thick as the pad from `from` to `to` */
+  const padOn: { pad: Inst; o: Obj; s: number; wide: WidePart }[] = [];
+  const sizeOf = (i: Inst) => {
+    const f = spec(i);
+    const size = f.types?.find((t) => t.mark === f.locations?.[i.k]?.type) ?? f;
+    return { B: size.B, L: size.L ?? size.B, h: size.h, rebar: size.rebar, rebarTop: size.rebarTop };
+  };
+  strips.forEach((a, n) => {
+    for (const b of strips.slice(n + 1)) {
+      if (!level(a.inst, b.inst)) continue;
+      const [dx, dy] = [b.a[0] - a.a[0], b.a[1] - a.a[1]];
+      const sin = a.u[0] * b.u[1] - a.u[1] * b.u[0];
+      const pairs =
+        Math.abs(sin) > 0.05
+          ? [[(dx * b.u[1] - dy * b.u[0]) / sin, (dx * a.u[1] - dy * a.u[0]) / sin]]
+          : [0, a.L].flatMap((s) => [0, b.L].map((t) => [s, t]));
+      for (const [s0, t0] of pairs) {
+        const [s, t] = [Math.min(a.L, Math.max(0, s0)), Math.min(b.L, Math.max(0, t0))];
+        const [p1, p2] = [pointAt(a, s), pointAt(b, t)];
+        // an end drawn to the face of the other footing, or its centreline, is on it
+        if (Math.hypot(p1[0] - p2[0], p1[1] - p2[1]) > Math.max(spec(a.inst).B, spec(b.inst).B) / 2 + 0.25) continue;
+        a.stations.push(s);
+        b.stations.push(t);
+        meet.push({ a, s, b, t });
+        break;
+      }
+    }
+    for (const pad of pads) {
+      const s = recvX(a, pad.a);
+      const q = pointAt(a, s);
+      if (!level(a.inst, pad) || Math.hypot(q[0] - pad.a[0], q[1] - pad.a[1]) > Math.max(PLAN_TOL, spec(a.inst).B / 2))
+        continue;
+      const { B, L, ...cast } = sizeOf(pad);
+      const [from, to] = [B, L].reduce(
+        ([lo, hi], side, c) => {
+          if (Math.abs(a.u[c]) < 1e-6) return [lo, hi];
+          const e = [-side / 2, side / 2].map((v) => (pad.a[c] + v - a.a[c]) / a.u[c]).sort((x, y) => x - y);
+          return [Math.max(lo, e[0]), Math.min(hi, e[1])];
+        },
+        [0, a.L],
+      );
+      a.stations.push(s, from, to);
+      padOn.push({ pad, o: a, s, wide: { from, to, B: Math.abs(a.u[0]) > Math.abs(a.u[1]) ? L : B, ...cast } });
+    }
+  });
   const headerAt = (w: Obj, x: number) => headers.get(w.key)?.find((h) => x > h.lo + SNAP && x < h.hi - SNAP);
   for (const o of objs.values()) if (o.role !== "wall") o.stations = tidy(o.stations, o.L);
+  for (const o of strips)
+    o.stations = o.stations.flatMap((x, i) => {
+      const gap = (o.stations[i + 1] ?? x) - x;
+      const n = Math.max(1, Math.ceil(gap / STRIP_EL - 1e-6));
+      return Array.from({ length: n }, (_, k) => x + (gap * k) / n);
+    });
 
   // ---------------- nodes (union-find: a bearing node is the receiver's node) ----------------
   const parent = new Map<string, string>();
@@ -397,6 +501,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     k?: number;
     text: string;
     on?: string;
+    src?: string;
   }[] = [];
   const direct = new Map<string, CaseVector>();
   /** wall pier (key|station) → nodes of header ends on it; ridge ends on gable posts down to the wall top */
@@ -405,6 +510,17 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** sliding supports of the sloped beams */
   const uprights: { beam: Obj; top: string; bottom: string }[] = [];
   const slides = new Set<string>();
+  const padNode = (i: Inst): string => {
+    const k = `${keyOf(i)}|pad`;
+    if (!parent.has(k)) {
+      parent.set(k, k);
+      coord.set(k, [i.a[0], i.a[1], i.top]);
+    }
+    return k;
+  };
+  const join = (a: string, b: string) => {
+    if (find(a) !== find(b)) parent.set(find(a), find(b));
+  };
   const srcNode = (st: Seat) =>
     st.obj.role === "post" ? node(st.obj, 0) : node(st.obj, nearest(st.obj.stations, st.s), st.bottom);
   for (const st of seats) {
@@ -441,7 +557,11 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         why: "footing",
         k: h.recv.k,
         text: `${st.what} on ${h.recv.m.mark}`,
+        ...(springs ? { src: st.obj.key } : {}),
       });
+      const r = objs.get(keyOf(h.recv));
+      if (r) join(k, node(r, nearest(r.stations, st.recvX ?? 0)));
+      else if (springs) join(k, padNode(h.recv));
       continue;
     }
     const r = objs.get(keyOf(h.recv));
@@ -462,6 +582,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     }
     parent.set(find(k), find(rk));
   }
+  for (const { a, s, b, t } of meet) join(node(a, nearest(a.stations, s)), node(b, nearest(b.stations, t)));
+  for (const { pad, o, s } of padOn) join(padNode(pad), node(o, nearest(o.stations, s)));
   for (const { top, bottom } of uprights) coord.set(find(top), add3(coord.get(find(bottom))!, [0, 0, UPRIGHT]));
   // beam interior nodes on the line between its resolved ends (bottom-up, so a girder is placed first)
   for (const o of [...objs.values()].filter((x) => x.role === "beam").sort((x, y) => x.inst.top - y.inst.top)) {
@@ -557,6 +679,21 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       release(o);
       const first = els[o.els.find((e) => e >= 0) ?? -1];
       if (o.slope && first) first.relI = IN_PLANE;
+    } else if (o.role === "footing") {
+      const f = spec(o.inst);
+      for (let k = 0; k + 1 < o.stations.length; k++) {
+        const [s, t] = [o.stations[k], o.stations[k + 1]];
+        const at = widest(
+          f,
+          padOn.filter((q) => q.o === o).map((q) => q.wide),
+          (s + t) / 2,
+        );
+        const [b, d] = [at.B * 12, at.h];
+        const gross = rect(concreteE(p.criteria.concrete.fc), b, d);
+        // no torsional stiffness (1 % left, so that a strip on its own does not spin)
+        const sec = { ...gross, J: 0.01 * gross.J };
+        o.els.push(push(o, idx(node(o, s)), idx(node(o, t)), sec, "footing", s, { b, d }));
+      }
     } else if (o.role === "post") {
       const sec =
         m.kind === "steelColumn"
@@ -641,8 +778,62 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const r = find(s.key);
     if (!index.has(r)) continue;
     const n = index.get(r)!;
-    nodes[n].fix = (slides.has(s.key) ? [F, F, T, F, F, F] : [...PINNED]) as Dofs;
-    out.push({ node: n, memberId: s.memberId, mark: s.mark, why: s.why, k: s.k, text: s.text, on: s.on });
+    if (!s.src) nodes[n].fix = (slides.has(s.key) ? [F, F, T, F, F, F] : [...PINNED]) as Dofs;
+    // two stations of a wall on one node of a footing: one bearing
+    else if (out.some((q) => q.node === n && q.src === s.src && q.memberId === s.memberId && q.k === s.k)) continue;
+    const { key: _, ...rest } = s;
+    out.push({ node: n, ...rest });
+  }
+  const soil: FrameSoil | undefined = springs
+    ? { ...subgrade(p), springs: [], strips: [], direct: new Map() }
+    : undefined;
+  if (soil) {
+    const at = new Map<number, SoilSpring>();
+    const put = (node: number, A: number, W: number) => {
+      const q = at.get(node) ?? { node, A: 0, W: 0 };
+      at.set(node, { node, A: q.A + A, W: q.W + W });
+    };
+    const { density } = p.criteria.soil;
+    const weight = (f: ReturnType<typeof spec>) =>
+      (150 * f.h) / 12 + (density * (f.soilOver ?? Math.max(0, f.depth - f.h))) / 12;
+    const weightOf = (f: ReturnType<typeof spec>, A: number) =>
+      (design.outcomes.get(f.id)?.result as FootingResult | undefined)?.weights.total ?? weight(f) * A;
+    /** soil of area A over a stretch of a strip, on its nodes by the length each has */
+    const spread = (o: Obj, from: number, to: number, A: number, W: number) => {
+      const st = o.stations;
+      st.forEach((s, i) => {
+        const lo = Math.max(from, (s + (st[i - 1] ?? s)) / 2);
+        const hi = Math.min(to, (s + (st[i + 1] ?? s)) / 2);
+        if (hi > lo) put(idx(node(o, s)), (A * (hi - lo)) / (to - from), (W * (hi - lo)) / (to - from));
+      });
+    };
+    for (const o of strips) {
+      const f = spec(o.inst);
+      // shortcut: where two strips cross, the soil under both is counted for each; split it when a corner governs
+      spread(o, 0, o.L, f.B * o.L, weightOf(f, f.B) * o.L);
+      soil.strips.push({
+        ...{ key: o.key, mark: f.mark, k: o.inst.k, memberId: f.id, L: o.L, x: o.stations },
+        nodes: o.stations.map((s) => idx(node(o, s))),
+        wide: padOn.filter((q) => q.o === o).map((q) => q.wide),
+      });
+    }
+    for (const i of pads) {
+      const f = spec(i);
+      const { B, L, h } = sizeOf(i);
+      const on = padOn.filter((q) => q.pad === i);
+      const len = on.reduce((a, q) => a + q.wide.to - q.wide.from, 0);
+      // the soil under the strips it is cast with is theirs
+      const A = B * L - on.reduce((a, q) => a + (q.wide.to - q.wide.from) * spec(q.o.inst).B, 0);
+      if (A < 0.01) continue;
+      const W = ((f.types?.length ? weight({ ...f, h }) * B * L : weightOf(f, B * L)) * A) / (B * L);
+      if (!len) put(idx(padNode(i)), A, W);
+      for (const { o, wide } of on) {
+        const part = (wide.to - wide.from) / len;
+        spread(o, wide.from, wide.to, A * part, W * part);
+      }
+    }
+    soil.springs = [...at.values()];
+    for (const s of soil.springs) nodes[s.node].kz = soil.ks * 144 * s.A;
   }
 
   // ---------------- loads by type ----------------
@@ -699,7 +890,12 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   for (const o of objs.values()) {
     const m = o.inst.m;
     const res = own.outcomes.get(m.id)?.result;
-    if (o.role === "beam") {
+    if (o.role === "footing") {
+      for (const e of spec(o.inst).extra) {
+        if (e.kind === "point") onChain(o, e.type, { x: e.x ?? 0, P: e.P ?? 0 });
+        else onChain(o, e.type, { x1: e.x1 ?? 0, x2: e.x2 ?? o.L, w1: e.w ?? 0, w2: e.w2 ?? e.w ?? 0 });
+      }
+    } else if (o.role === "beam") {
       const an: BeamAnalysis | undefined = analysisOf(res)?.analysis;
       for (const t of LOAD_TYPES)
         for (const l of (an?.byType[t]?.loads ?? []) as BeamLoad[]) {
@@ -747,10 +943,16 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const mean = (f1 + f2) / 2;
     if (isFooting(h.recv)) {
       const fk = `${h.recv.m.id}#${h.recv.k}`;
-      const v = direct.get(fk) ?? zero();
-      for (const t of LOAD_TYPES) v[t] += mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
-      direct.set(fk, v);
-      continue;
+      const on = soil?.direct ?? direct;
+      const v = on.get(fk) ?? zero();
+      for (const t of LOAD_TYPES) {
+        const P = mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
+        v[t] += P;
+        if (soil && !recv && P)
+          loads.get(t)!.push({ kind: "node", node: idx(padNode(h.recv)), F: [0, 0, -P, 0, 0, 0] });
+      }
+      on.set(fk, v);
+      if (!recv) continue;
     }
     if (!recv) {
       lost++;
@@ -799,10 +1001,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       ? "Wind and seismic: the force of each shear wall from its design (lateral analysis, strength level, seismic ρ Q_E) acts as its overturning, V h / b up at one end and down at the other, along + X and + Y; the combinations take both ways."
       : "Wind and seismic on shear walls are not in the frame: no placed shear wall has a force from the lateral analysis.",
     "Joist, rafter and truss areas are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
+    ...(soil && pads.some((i) => spec(i).extra.length)
+      ? ["Loads entered on a pad are in its own design, not in the frame."]
+      : []),
     "No live-load patterning in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3).",
   );
   const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length).map((t) => ({ id: t, loads: loads.get(t)! }));
-  return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, notes };
+  return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, soil, notes };
 }
 
 // ===================================== results =====================================
@@ -822,7 +1027,13 @@ export interface MemberCompare {
 
 export interface FrameResult {
   model: FrameModel;
+  /** the load cases of the model, then what the soil takes back in the combinations that lift a footing */
   sol: FrameSolution;
+  /** where each case is in sol.cases and in forces */
+  ix: Map<CaseId, number>;
+  /** what each support takes by case, lb, up +; on springs, what stands on the footing there */
+  reactions: { support: FrameSupport; v: CaseVector }[];
+  soil?: SoilResult;
   /** ASD combinations of all cases, wind and seismic each way */
   combos: FrameCombo[];
   /** the gravity ones of them (D, L, Lr, S): compared with the member designs */
@@ -850,8 +1061,6 @@ export interface FrameResult {
   ms: number;
 }
 
-const vecOf = (f: (t: CaseId) => number): CaseVector =>
-  Object.fromEntries(CASE_IDS.map((t) => [t, f(t)])) as CaseVector;
 function envelope(byType: CaseVector[], combos: FrameCombo[]) {
   let max = -Infinity;
   let min = Infinity;
@@ -873,6 +1082,8 @@ export interface FrameView {
   axial: { memberId: string; mark: string; role: "post" | "pier"; a: Vec; b: Vec; N: [number, number] }[];
   /** at the supports (footings and the supports the frame added), lb, up + */
   reactions: { mark: string; at: Vec; value: number; combo: string }[];
+  /** pressure along the strip footings on soil springs */
+  soil: StripResult[];
 }
 
 /** choices for frameView: "env", the load cases present, then the combinations by label */
@@ -881,17 +1092,16 @@ export const frameChoices = (r: FrameResult): { cases: string[]; combos: string[
   combos: [...new Set(r.combos.map((c) => c.label))],
 });
 
-export function frameView(r: FrameResult, design: ProjectDesign, choice: string): FrameView {
-  const { model, sol, forces } = r;
-  const ix = new Map(model.cases.map((c, i) => [c.id as CaseId, i]));
+export function frameView(r: FrameResult, design: ProjectDesign, choice: string, p: Project): FrameView {
+  const { model, forces, ix } = r;
   const combos: FrameCombo[] =
     choice === "env"
       ? r.combos
-      : ix.has(choice as CaseId)
+      : model.cases.some((c) => c.id === choice)
         ? [{ ...r.combos[0], label: choice, factors: { [choice]: 1 } }]
         : r.combos.filter((c) => c.label === choice);
   const at = (k: number, j: number, f: (e: ElementForces, j: number) => number) =>
-    vecOf((t) => (ix.has(t) ? f(forces[k][ix.get(t)!], j) : 0));
+    vectorOf(ix, (i) => f(forces[k][i], j));
   const worst = (e: { max: number; min: number; cMax: string; cMin: string }): [number, string] =>
     Math.abs(e.max) >= Math.abs(e.min) ? [e.max, e.cMax] : [e.min, e.cMin];
 
@@ -899,7 +1109,7 @@ export function frameView(r: FrameResult, design: ProjectDesign, choice: string)
   const axial: FrameView["axial"] = [];
   for (const o of model.objs) {
     const els = o.els.filter((e) => e >= 0);
-    if (o.role === "beam" && els.length)
+    if ((o.role === "beam" || o.role === "footing") && els.length)
       elements.set(
         o.key,
         beamResult(
@@ -909,9 +1119,7 @@ export function frameView(r: FrameResult, design: ProjectDesign, choice: string)
           at,
           combos,
           design,
-          choice === "env"
-            ? "3D frame: ASD envelope (absolute deflection, support movement included)"
-            : `3D frame: ${choice} (absolute deflection)`,
+          choice === "env" ? ENVELOPE : `3D frame: ${choice} (absolute deflection)`,
         ),
       );
     for (const k of o.role === "post" ? els : o.role === "wall" ? o.piers.values() : []) {
@@ -930,18 +1138,15 @@ export function frameView(r: FrameResult, design: ProjectDesign, choice: string)
       });
     }
   }
-  const seen = new Set<number>();
-  const reactions = model.supports.flatMap((s) => {
-    if (seen.has(s.node)) return [];
-    seen.add(s.node);
-    const n = model.nodes[s.node];
-    const [value, combo] = worst(
-      envelope([vecOf((t) => (ix.has(t) ? sol.cases[ix.get(t)!].R[s.node][2] : 0))], combos),
-    );
-    return [{ mark: s.mark, at: [n.x, n.y, n.z] as Vec, value, combo }];
+  const reactions = r.reactions.map(({ support, v }) => {
+    const n = model.nodes[support.node];
+    const [value, combo] = worst(envelope([v], combos));
+    return { mark: support.mark, at: [n.x, n.y, n.z] as Vec, value, combo };
   });
-  return { elements, axial, reactions };
+  const soil = r.soil && model.soil ? soilResult(p, model, r.sol, ix, forces, combos, []).strips : [];
+  return { elements, axial, reactions, soil };
 }
+const ENVELOPE = "3D frame: ASD envelope (absolute deflection, support movement included)";
 
 type AtType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) => CaseVector;
 
@@ -997,23 +1202,48 @@ function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atTy
   return { x, M, V, D };
 }
 
+/** what one member puts on a footing on springs at a node, in one solved case, lb, + down */
+function standsOn(model: FrameModel, sol: FrameSolution, s: FrameSupport, i: number): number {
+  let P = 0;
+  model.info.forEach((q, k) => {
+    const e = model.els[k];
+    if (q.key !== s.src || (e.i !== s.node && e.j !== s.node)) return;
+    const { ex, ey, ez } = sol.axes[k];
+    const f = sol.cases[i].end[k][e.i === s.node ? 0 : 1];
+    P += f[0] * ex[2] + f[1] * ey[2] + f[2] * ez[2];
+  });
+  // half of the chord force of a shear wall is applied at its base
+  for (const w of model.shear)
+    if (w.key === s.src)
+      w.base.forEach((n, end) => {
+        if (n === s.node) P += ((w.P[sol.cases[i].id as LateralCase] ?? 0) / 2) * (end ? 1 : -1);
+      });
+  return P;
+}
+
 export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const t0 = performance.now();
   const model = buildFrame(p, design);
   // the joints are held sideways, so a level beam whose ends rest at different heights would strut between them and
   // lift or load what it frames into: it carries by bending alone
-  const level = new Set(model.objs.flatMap((o) => (o.role === "beam" && !o.slope ? o.els : [])));
+  const level = new Set(
+    model.objs.flatMap((o) => (o.role === "footing" || (o.role === "beam" && !o.slope) ? o.els : [])),
+  );
   const els = model.els.map((e, k) => (level.has(k) ? { ...e, A: e.A * 1e-6 } : e));
   const sol = solveFrame(model.nodes, els, model.cases);
   // walls at an angle make a nonparallel system: both directions act together, as in the wall design
   const both = p.members.some((m) => m.kind === "shearWall" && m.skew && m.plan);
-  const combos = frameCombos(
-    design.ctx,
-    model.cases.map((c) => c.id),
-    both,
-  );
+  const ids = model.cases.map((c) => c.id);
+  const ix = new Map(ids.map((c, i) => [c as CaseId, i]));
+  let combos = frameCombos(design.ctx, ids, both);
+  let strength: FrameCombo[] = [];
+  if (model.soil) {
+    const n = combos.length;
+    const lift = liftOff(sol, model.soil, ix, [...combos, ...frameCombos(design.ctx, ids, both, "LRFD")]);
+    [combos, strength] = [lift.combos.slice(0, n), lift.combos.slice(n)];
+    for (const c of lift.cases) ix.set(c.id as CaseId, sol.cases.push(c) - 1);
+  }
   const gravity = combos.filter((c) => !isLateral(c));
-  const caseIx = new Map(model.cases.map((c, i) => [c.id as CaseId, i]));
   // one set of stations per element for every case (load edges of all cases), so the cases combine
   const cutsOf = (k: number) =>
     model.cases.flatMap((c) =>
@@ -1023,37 +1253,33 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     );
   const forces = els.map((e, k) => {
     const cuts = cutsOf(k);
-    return model.cases.map((c, i) => elementForces(e, k, sol, sol.cases[i], c.loads, 12, cuts));
+    // an element of a footing is short: its ends and middle
+    const n = model.info[k].role === "footing" ? 2 : 12;
+    return sol.cases.map((c, i) => elementForces(e, k, sol, c, model.cases[i]?.loads ?? [], n, cuts));
   });
   // station value by type → vector
   const atType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) =>
-    vecOf((t) => (caseIx.has(t) ? f(forces[k][caseIx.get(t)!], j) : 0));
+    vectorOf(ix, (i) => f(forces[k][i], j));
 
   const elements = new Map<string, ElementResult>();
   const compare: MemberCompare[] = [];
   for (const o of model.objs) {
     const m = o.inst.m;
     if (!o.els.some((e) => e >= 0)) continue;
+    if (o.role === "beam" || o.role === "footing")
+      elements.set(o.key, beamResult(o, model, forces, atType, combos, design, ENVELOPE));
     if (o.role === "beam") {
       const { M, V } = beamStations(o, model, forces, atType);
-      elements.set(
-        o.key,
-        beamResult(
-          o,
-          model,
-          forces,
-          atType,
-          combos,
-          design,
-          "3D frame: ASD envelope (absolute deflection, support movement included)",
-        ),
-      );
       // member design, same gravity combinations, no patterning
       const an = analysisOf(design.outcomes.get(m.id)?.result)?.analysis;
       if (an) {
         const n = an.x.length;
         const dv = (f: (c: { M: number[]; VL: number[]; VR: number[] }, i: number) => number) =>
-          Array.from({ length: n }, (_, i) => vecOf((t) => (t in an.byType ? f(an.byType[t as LoadType], i) : 0)));
+          Array.from({ length: n }, (_, i) => {
+            const v = zero();
+            for (const t of LOAD_TYPES) if (t in an.byType) v[t] = f(an.byType[t], i);
+            return v;
+          });
         const dM = envelope(
           dv((c, i) => c.M[i]),
           gravity,
@@ -1113,14 +1339,19 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     byFooting.set(key, f);
     return f;
   };
-  const counted = new Set<number>();
-  for (const s of model.supports.filter((x) => x.why === "footing" && x.memberId)) {
-    if (counted.has(s.node)) continue; // one node, one reaction
-    counted.add(s.node);
-    const f = at(s.memberId!, s.k ?? 0, s.mark);
-    for (const [t, i] of caseIx) f.v[t] += sol.cases[i].R[s.node][2];
+  const seen = new Set<number>();
+  const reactions = model.supports.flatMap((s) => {
+    if (s.src) return [{ support: s, v: vectorOf(ix, (i) => standsOn(model, sol, s, i)) }];
+    if (seen.has(s.node)) return []; // one node, one reaction
+    seen.add(s.node);
+    return [{ support: s, v: vectorOf(ix, (i) => sol.cases[i].R[s.node][2]) }];
+  });
+  for (const { support: s, v } of reactions) {
+    if (s.why !== "footing" || !s.memberId) continue;
+    const f = at(s.memberId, s.k ?? 0, s.mark);
+    for (const t of ix.keys()) f.v[t] = (f.v[t] ?? 0) + v[t];
   }
-  for (const [key, v] of model.direct) {
+  for (const [key, v] of model.soil?.direct ?? model.direct) {
     const [id, k] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
     const f = at(id, k, p.members.find((m) => m.id === id)?.mark ?? id);
     for (const t of LOAD_TYPES) f.v[t] += v[t];
@@ -1155,7 +1386,8 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       frame: f.asd,
       combo: f.combo,
     });
-  const r: FrameResult = { model, sol, combos, gravity, forces, elements, footings, compare, ms: 0 };
+  const r: FrameResult = { model, sol, ix, reactions, combos, gravity, forces, elements, footings, compare, ms: 0 };
+  if (model.soil) r.soil = soilResult(p, model, sol, ix, forces, combos, strength);
   r.lateral = frameLateral(p, design, r);
   r.ms = performance.now() - t0;
   return r;

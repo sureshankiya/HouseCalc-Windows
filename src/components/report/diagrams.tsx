@@ -208,7 +208,7 @@ function ordinate(xs: number[], ys: number[], x: number) {
 const PLOT_H = 58;
 
 /** one analysis diagram: ordinates hatched and tinted in the quantity colour, extremes marked with value and position */
-function Plot({
+export function Plot({
   g,
   title,
   xs,

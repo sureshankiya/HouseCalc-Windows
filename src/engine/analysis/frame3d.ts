@@ -13,7 +13,7 @@
  * cut, Mz sagging + (bottom fibre in tension for a horizontal member).
  *
  * The global system is solved by a skyline LDLᵀ factorization after reverse Cuthill-McKee node
- * ordering. A DOF with no stiffness (a node where every member end is released, or a mechanism) is
+ * ordering. A node may stand on a vertical soil spring (kz). A DOF with no stiffness (a node where every member end is released, or a mechanism) is
  * restrained automatically and reported, as the commercial programs do.
  */
 
@@ -27,6 +27,8 @@ export interface FrameNode {
   y: number;
   z: number;
   fix?: Dofs;
+  /** vertical spring to the ground, lb/in */
+  kz?: number;
 }
 
 export interface FrameElement {
@@ -58,7 +60,7 @@ export interface CaseSolution {
   id: string;
   /** node displacements: in (UX UY UZ), rad (RX RY RZ) */
   d: Six[];
-  /** support reactions (restrained DOFs, auto restraints included): lb, lb-ft */
+  /** support reactions (restrained DOFs, auto restraints and springs included): lb, lb-ft */
   R: Six[];
   /** member end forces on the member, local axes: [i end (Fx Fy Fz Mx My Mz), j end], lb and lb-ft */
   end: [Six, Six][];
@@ -70,6 +72,8 @@ export interface FrameSolution {
   auto: { node: number; dof: number }[];
   dofs: number;
   axes: { ex: Vec3; ey: Vec3; ez: Vec3; L: number }[];
+  /** more load cases on the same factorized stiffness */
+  respond: (cases: FrameCase[]) => CaseSolution[];
 }
 
 const FT = 12;
@@ -332,6 +336,10 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
         A[at(i, j)] += Kg[k][r][c];
       }
   });
+  nodes.forEach((v, i) => {
+    const q = eq[i][2];
+    if (v.kz && q >= 0) A[at(q, q)] += v.kz;
+  });
   const diag0 = Float64Array.from({ length: n }, (_, j) => A[at(j, j)]);
   const scale = Math.max(1e-30, ...diag0.map(Math.abs));
 
@@ -377,14 +385,16 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
   };
   const autoSet = new Set(auto.map((a) => `${a.node}|${a.dof}`));
 
-  const out: CaseSolution[] = cases.map((cs) => {
+  const solveCase = (cs: FrameCase): CaseSolution => {
     const F = new Float64Array(n);
     const nodal: Six[] = nodes.map(() => [0, 0, 0, 0, 0, 0]);
     for (const l of cs.loads)
       if (l.kind === "node") for (let d = 0; d < 6; d++) nodal[l.node][d] += d < 3 ? l.F[d] : l.F[d] * FT;
     // member loads: condensed fixed-end forces, sent to the nodes reversed
     const fef = els.map((_, k) => {
-      const f = fefOf(localLoads(cs.loads, k, lamOf(k)), axes[k].L * FT);
+      const loads = localLoads(cs.loads, k, lamOf(k));
+      const f = fefOf(loads, axes[k].L * FT);
+      if (!loads.length) return f;
       condense(
         Kloc[k].map((r) => [...r]),
         f,
@@ -428,7 +438,7 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
     const Rout: Six[] = R.map(
       (r, i) =>
         r.map((v, q) => {
-          const restrained = !!nodes[i].fix?.[q] || autoSet.has(`${i}|${q}`);
+          const restrained = !!nodes[i].fix?.[q] || autoSet.has(`${i}|${q}`) || (q === 2 && !!nodes[i].kz);
           if (!restrained) return 0;
           // member loads already went to the nodes as −fef; the solver's nodal loads include them
           const applied = cs.loads.reduce(
@@ -440,8 +450,9 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
         }) as Six,
     );
     return { id: cs.id, d, R: Rout, end };
-  });
-  return { cases: out, auto, dofs: n, axes };
+  };
+  const respond = (more: FrameCase[]) => more.map(solveCase);
+  return { cases: respond(cases), auto, dofs: n, axes, respond };
 }
 
 /** internal forces and deflection along one element for one case, at stations x (ft from end i) */

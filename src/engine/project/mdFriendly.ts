@@ -466,6 +466,7 @@ export const PROJECT_FIELDS: Field[] = [
   textField("criteria.soil.source", ["soil source", "soil report", "geotechnical report", "soils report", "geotech"]),
   numField("criteria.soil.density", "pcf", ["soil density", "soil unit weight"]),
   numField("criteria.soil.frostDepth", "in", ["frost depth"]),
+  numField("criteria.soil.ks", "none", ["modulus of subgrade reaction", "subgrade modulus", "ks", "k_s"]),
   textField("criteria.soil.compaction", ["compaction", "fill compaction"]),
   numField("criteria.concrete.fc", "psi", ["f'c", "fc", "concrete strength", "concrete", "concrete f'c"]),
   {
