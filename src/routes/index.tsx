@@ -436,7 +436,7 @@ function Index() {
     }
   }
 
-  /** the framing plans drawn from the 3D model, numbered as in the permit set */
+  /** the framing plans and building sections drawn from the 3D model, numbered as in the permit set */
   async function exportPlans() {
     if (printBlocked() || exporting) return;
     const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
@@ -861,8 +861,8 @@ function Index() {
               <RibbonGroup name="Single sheets (DXF)">
                 <Command
                   icon={LayoutGrid}
-                  label="Framing plans"
-                  title="Framing plans drawn from the 3D model"
+                  label="Plans & sections"
+                  title="Framing plans and building sections drawn from the 3D model"
                   onClick={() => void exportPlans()}
                 />
                 <Command

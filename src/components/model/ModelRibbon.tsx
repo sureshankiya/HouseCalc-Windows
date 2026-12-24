@@ -38,6 +38,14 @@ const MEMBER_ICON: LucideIcon[] = [
   icon("joists", "M7 5h14l-4 14H3z", "M10.5 5l-4 14", "M14 5l-4 14", "M17.5 5l-4 14"),
   icon("footing", "M9 3h6v9H9z", "M4 12h16v7H4z"),
 ];
+const SECTION_ICON = icon(
+  "section",
+  "M7 12h10",
+  "M2 12a2.5 2.5 0 0 0 5 0a2.5 2.5 0 0 0 -5 0",
+  "M17 12a2.5 2.5 0 0 0 5 0a2.5 2.5 0 0 0 -5 0",
+  "M4.5 9.5V5l-2 2.5M4.5 5l2 2.5",
+  "M19.5 9.5V5l-2 2.5M19.5 5l2 2.5",
+);
 const CUT_ICON = icon("cut", "M3 3h18v18H3z", "M8 8h8v8H8z", "M8 8l8 8", "M16 8l-8 8");
 const DORMER_ICON = icon("dormer", "M2 20L12 6l10 14z", "M8 20v-6l4-3 4 3v6");
 const HIP_ICON = icon("hip", "M2 5h20v14H2z", "M2 5l6 7-6 7", "M22 5l-6 7 6 7", "M8 12h8");
@@ -185,6 +193,14 @@ export function ModelRibbon({
             title="Measure the plan distance between two points"
             on={on("measure")}
             onClick={() => tools.use("measure")}
+          />
+          <SmallCommand
+            icon={SECTION_ICON}
+            label={TOOL_NAME.section}
+            title={TOOL_TIP.section}
+            on={on("section")}
+            disabled={!hasMembers}
+            onClick={() => tools.use("section")}
           />
         </Stack>
       </RibbonGroup>

@@ -3,7 +3,7 @@
  * on it goes along (or stays, carry false). Pure project edits.
  */
 
-import type { Project } from "@/engine/project/schema";
+import type { Project, SectionLine } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
 import { levelRows, locations, setLocation, shapeOfMember, type Located, type P2 } from "./modelEdit";
 import { moveGroup } from "./modelGroup";
@@ -172,4 +172,35 @@ export function insertStory(p: Project, belowId: string, name: string, h: number
           },
     ),
   };
+}
+
+/** a line of a building section, by the next letter; I, O and Q are skipped as on grids */
+export function addSection(p: Project, a: P2, b: P2): { project: Project; name: string } {
+  const old = p.sections ?? [];
+  const all = [..."ABCDEFGHJKLMNPRSTUVWXYZ"];
+  const name = [...all, ...all.map((l) => l + l)].find((l) => !old.some((s) => s.name === l)) ?? `S${old.length + 1}`;
+  const line = { name, x1: r3(a[0]), y1: r3(a[1]), x2: r3(b[0]), y2: r3(b[1]) };
+  return { project: withSections(p, [...old, line]), name };
+}
+
+/** the section lines replaced: each has a name of its own and a length */
+export function withSections(p: Project, sections: SectionLine[]): Project {
+  for (const s of sections)
+    if (Math.hypot(s.x2 - s.x1, s.y2 - s.y1) < 1) throw new Error(`Section ${s.name}: the line is under 1 ft long`);
+  const names = sections.map((s) => s.name.trim().toUpperCase());
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) throw new Error(`There is a section ${twice} already`);
+  return { ...p, sections: sections.length ? sections.map((s, i) => ({ ...s, name: names[i] })) : undefined };
+}
+
+/**
+ * finish grade from the depth below grade the strip footings are designed for, ft: only where that leaves the
+ * lowest floor above grade (the model may show a footing higher than it is designed)
+ */
+export function gradeOf(p: Project, floor: number): number | undefined {
+  const at = p.members.flatMap((m) =>
+    m.kind === "footing" && m.type === "strip" && m.plan ? [m.plan.z + (m.depth - m.h) / 12] : [],
+  );
+  const z = Math.min(...at);
+  return at.length && z < floor - 0.3 ? z : undefined;
 }

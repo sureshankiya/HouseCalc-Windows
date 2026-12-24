@@ -204,6 +204,8 @@ export const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", "
 
 const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
+/** depth of a sloped piece straight up over its depth square to the slope: sheathing sits on the rafters */
+const steepness = (run: number, rise: number) => (run > 0 ? Math.hypot(run, rise) / run : 1);
 const lerp = (a: Vec, b: Vec, t: number): Vec => add(a, mul([b[0] - a[0], b[1] - a[1], b[2] - a[2]], t));
 
 const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"]);
@@ -840,14 +842,15 @@ export function buildMember(
     // roof sheathing on the two slopes
     const cm = (c0 + c1) / 2;
     const th = 0.625 * IN;
+    const over = (ch / 2) * (1 + steepness(span / 2, rise)) + th;
     if (rise > 0)
       for (const [sa, sb] of [
         [s0, mid],
         [mid, s1],
       ])
         physical.push({
-          a: P3(sa, cm, top(sa) + ch + th),
-          b: P3(sb, cm, top(sb) + ch + th),
+          a: P3(sa, cm, top(sa) + over),
+          b: P3(sb, cm, top(sb) + over),
           w: c1 - c0,
           d: th,
           mat: "sheathing",
@@ -881,7 +884,7 @@ export function buildMember(
     const boards = m.kind === "rafter" && m.ridge === "board";
     const drawn = new Set<string>();
     for (const [a, e] of rafterLines(m.slopes.cells, spacingIn / 12)) piece(a, e);
-    for (const { lo, hi, lower, upper } of m.slopes.cells) {
+    for (const { lo, hi, lower, upper, len } of m.slopes.cells) {
       if (boards)
         for (const [edge, q] of [
           [lower, lo],
@@ -895,7 +898,9 @@ export function buildMember(
           drawn.add(id);
           piece(...q, d + 2 * IN);
         }
-      panel([lo[0], lo[1], hi[1], hi[0]].map((q) => down(q, -th)));
+      const i = len[0] > len[1] ? 0 : 1;
+      const over = th + (d / 2) * (steepness(len[i], hi[i][2] - lo[i][2]) - 1);
+      panel([lo[0], lo[1], hi[1], hi[0]].map((q) => down(q, -over)));
       if (lower === "eave") an.supports.push({ at: down(lerp(lo[0], lo[1], 0.5), d), kind: "pin" });
     }
     m.slopes.walls.forEach(panel);
@@ -956,10 +961,11 @@ export function buildMember(
         d: d + 2 * IN,
         mat: "wood",
       });
+    const over = (d / 2) * steepness(slopes[0][1] - slopes[0][0], rise) + th;
     for (const [sa, sb] of slopes)
       physical.push({
-        a: P3(sa, cm, slopeZ(sa) + d / 2 + th),
-        b: P3(sb, cm, slopeZ(sb) + d / 2 + th),
+        a: P3(sa, cm, slopeZ(sa) + over),
+        b: P3(sb, cm, slopeZ(sb) + over),
         w: c1 - c0,
         d: th,
         mat: "sheathing",

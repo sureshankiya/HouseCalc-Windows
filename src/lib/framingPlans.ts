@@ -9,12 +9,13 @@
  * then per level a WALL LAYOUT PLAN (walls, shear walls, posts standing on it) and the FRAMING PLAN of
  * the level above (beams, joists, rafters, trusses on it; walls and posts below dashed).
  */
-import { fmtFtIn } from "@/engine/core/fmt";
 import { steelShape } from "@/engine/data/steel";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
 import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
 import { locations, type P2 } from "./modelEdit";
+import { placeTags, Recorder, type Rect, type TagAsk } from "./noteLayout";
+import { arialWidth, clearMid, ftIn, sectionMarker } from "./penTools";
 import { rafterLines, roofShapes, type RoofCell } from "./roof";
 
 type Loc = { m: MemberSpec; k: number; a: P2; b: P2; z: number; cells?: RoofCell[] };
@@ -38,6 +39,14 @@ export interface PlanSheet {
   failing: string[];
 }
 
+/** a section line on plan, and the sheet its section is on */
+export interface PlanCut {
+  name: string;
+  a: P2;
+  b: P2;
+  sheet: string;
+}
+
 const FOUNDATION = new Set<string>(["footing", "retainingWall", "holdownFooting"]);
 const STANDING = new Set<string>(["wall", "shearWall", "post", "steelColumn", "masonryWall", "cfsWall"]);
 const POSTS = new Set<string>(["post", "steelColumn"]);
@@ -46,14 +55,14 @@ const ROOF = new Set<string>(["rafter", "truss", "woodTruss", "steelTruss"]);
 /** lateral model walls carry no stud size */
 const LATERAL_T = 5.5 / 12;
 
-const levelName = (s: string) =>
+export const levelName = (s: string) =>
   s
     .replace(/\(.*?\)/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .toUpperCase();
 
-function describe(m: MemberSpec): string {
+export function describe(m: MemberSpec): string {
   switch (m.kind) {
     case "footing":
       return m.type === "pad" ? "PAD FOOTING" : "CONT. FOOTING";
@@ -96,13 +105,13 @@ function describe(m: MemberSpec): string {
   }
 }
 
-const upper = (s: string) => s.replace(/ o\.c\./g, " O.C.").toUpperCase();
+export const upper = (s: string) => s.replace(/ o\.c\./g, " O.C.").toUpperCase();
 
 /** size as scheduled: footings as width x length x depth, the others as tagged */
-function sizeText(m: MemberSpec): string {
-  if (m.kind === "holdownFooting") return `${fmtFtIn(m.B)} W X ${m.h}" D`;
+export function sizeText(m: MemberSpec): string {
+  if (m.kind === "holdownFooting") return `${ftIn(m.B)} W X ${m.h}" D`;
   if (m.kind !== "footing") return upper(sizeTag(m));
-  return m.type === "pad" ? `${fmtFtIn(m.B)} X ${fmtFtIn(m.L ?? m.B)} X ${m.h}" D` : `${fmtFtIn(m.B)} W X ${m.h}" D`;
+  return m.type === "pad" ? `${ftIn(m.B)} X ${ftIn(m.L ?? m.B)} X ${m.h}" D` : `${ftIn(m.B)} W X ${m.h}" D`;
 }
 
 /** rows alike but for the mark (description, size, remarks) as one row: the marks listed, quantities added */
@@ -355,7 +364,7 @@ const SIDE_TAGGED = (l: Loc) =>
   (l.m.kind === "footing" && l.m.type === "strip") ||
   ["holdownFooting", "masonryWall", "retainingWall", "wall", "cfsWall", "shearWall"].includes(l.m.kind);
 /** half width and half height of a tag, in */
-const tagSize = (text: string, shape: "box" | "hex"): P2 => [
+export const tagSize = (text: string, shape: "box" | "hex"): P2 => [
   tw(text, TAG_H) / 2 + 0.06 + (shape === "hex" ? 0.08 : 0),
   0.1,
 ];
@@ -395,7 +404,13 @@ function extents(s: PlanSheet): [number, number, number, number] {
  * Draws the plan of a sheet into the paper area (inches), at the largest standard scale that fits with
  * its grid bubbles and dimension strings. Returns the scale used.
  */
-export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x1: number; y1: number }): string {
+export function drawPlan(
+  pen: Pen,
+  s: PlanSheet,
+  area: { x0: number; y0: number; x1: number; y1: number },
+  cuts: PlanCut[] = [],
+): string {
+  const w = new Recorder(pen);
   const [ex0, ey0, ex1, ey1] = extents(s);
   const vert = s.grids.filter((g) => Math.abs(g.a[0] - g.b[0]) < 1e-6);
   const horiz = s.grids.filter((g) => Math.abs(g.a[1] - g.b[1]) < 1e-6);
@@ -410,16 +425,26 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
   const rowsY = gy.length > 2 ? 2 : 1;
   const DIM = 0.4;
   const BUB = 0.22;
+  // footings drawn in one place (the footing, and the check of it under a shear wall) share one tag
+  const place = (l: Loc) =>
+    FOUNDATION.has(l.m.kind) ? [...l.a, ...l.b].map((v) => Math.round(v * 20)).join() : `${l.m.id}#${l.k}`;
+  const shared = new Map<string, Loc[]>();
+  for (const l of s.items) shared.set(place(l), [...(shared.get(place(l)) ?? []), l]);
+  const markOf = (l: Loc) => {
+    const at = shared.get(place(l))!;
+    return at[0] === l ? [...new Set(at.map((x) => x.m.mark))].join(" / ") : "";
+  };
   // the first dimension string clears the tags beside the walls
   const tags = [
-    ...s.items.filter(SIDE_TAGGED).map((l) => tagSize(l.m.mark, l.m.kind === "shearWall" ? "hex" : "box")[0]),
+    ...s.items.filter(SIDE_TAGGED).map((l) => tagSize(markOf(l), l.m.kind === "shearWall" ? "hex" : "box")[0]),
     ...s.shear.map((l) => tagSize(l.label, "hex")[0]),
   ];
-  const D0 = tags.length ? Math.max(...tags) + 0.6 : 0.35;
+  // and leaves room for the section markers
+  const D0 = (tags.length ? Math.max(...tags) + 0.6 : 0.35) + (cuts.length ? 0.6 : 0);
   const mTop = D0 + rowsX * DIM + (vert.length ? 0.35 + 2 * BUB : 0);
   const mLeft = D0 + rowsY * DIM + (horiz.length ? 0.35 + 2 * BUB : 0);
   const mBottom = D0 + 0.7;
-  const mRight = 0.6;
+  const mRight = cuts.length ? 1.2 : 0.6;
   const aw = area.x1 - area.x0 - mLeft - mRight - 1.2; // north arrow
   const ah = area.y1 - area.y0 - mTop - mBottom;
   const W = Math.max(x1 - x0, 1);
@@ -469,8 +494,11 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
       tick(x, yd);
       if (ext !== undefined) w.line(D, x, ext + 0.06, x, yd + 0.06);
     });
-    for (let i = 1; i < xs.length; i++)
-      w.text(D, (ps[i - 1] + ps[i]) / 2, yd + 0.05, DIM_H, fmtFtIn(xs[i] - xs[i - 1]), { ha: 1 });
+    for (let i = 1; i < xs.length; i++) {
+      const text = ftIn(xs[i] - xs[i - 1]);
+      const across = gx.map((x) => P(x, 0)[0]);
+      w.text(D, clearMid(ps[i - 1], ps[i], across, arialWidth(text, DIM_H) / 2), yd + 0.05, DIM_H, text, { ha: 1 });
+    }
   };
   const vdim = (ys: number[], xd: number, ext?: number) => {
     const ps = ys.map((y) => P(0, y)[1]);
@@ -479,8 +507,12 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
       tick(xd, y);
       if (ext !== undefined) w.line(D, ext - 0.06, y, xd - 0.06, y);
     });
-    for (let i = 1; i < ys.length; i++)
-      w.text(D, xd - 0.05, (ps[i - 1] + ps[i]) / 2, DIM_H, fmtFtIn(ys[i] - ys[i - 1]), { ha: 1, rot: 90 });
+    for (let i = 1; i < ys.length; i++) {
+      const text = ftIn(ys[i] - ys[i - 1]);
+      const across = gy.map((y) => P(0, y)[1]);
+      const at = clearMid(ps[i - 1], ps[i], across, arialWidth(text, DIM_H) / 2);
+      w.text(D, xd - 0.05, at, DIM_H, text, { ha: 1, rot: 90 });
+    }
   };
   if (gx.length > 1) {
     hdim(gx, py1 + D0);
@@ -499,7 +531,10 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
   for (const l of s.shear) drawLateral(v, l, P, mid, false);
   // areas first so beams, posts and tags draw over the repetitive members
   const order = [...s.items].sort((a, b) => Number(AREAS.has(b.m.kind)) - Number(AREAS.has(a.m.kind)));
-  for (const l of order) drawMember(v, l, P, k, mid, false);
+  for (const l of order) drawMember(v, l, P, k, mid, false, markOf(l));
+  // the section markers first: the tags keep clear of them
+  drawCuts(v, w, cuts, P, [ex0, ey0, ex1, ey1], k);
+  placeTags(w, [area.x0, area.y0, area.x1, area.y1], v.tags, "S-ANNO-SYMB");
   v.place();
 
   // north arrow (plan north = +Y) at the top left of the area
@@ -526,6 +561,40 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
 }
 
 type Map2 = (x: number, y: number) => P2;
+
+/** a section line at each of its ends: a stub of the cut and the marker, moved out along the line until it is clear */
+function drawCuts(w: Pen, on: Recorder, cuts: PlanCut[], P: Map2, [x0, y0, x1, y1]: Rect, k: number) {
+  for (const { name, a, b, sheet } of cuts) {
+    const L = len(sub(b, a));
+    const u: P2 = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    // drawn far outside the building the ends come in to 0.35 in. from it
+    const m = 0.35 / k;
+    let [s0, s1] = [0, L];
+    for (const [q, d, lo, hi] of [
+      [a[0], u[0], x0 - m, x1 + m],
+      [a[1], u[1], y0 - m, y1 + m],
+    ]) {
+      if (Math.abs(d) < 1e-6) continue;
+      const t = [(lo - q) / d, (hi - q) / d].sort((x, y) => x - y);
+      s0 = Math.max(s0, t[0]);
+      s1 = Math.min(s1, t[1]);
+    }
+    if (s1 <= s0) continue;
+    const look: P2 = [-u[1], u[0]];
+    for (const [s, side] of [
+      [s0, -1],
+      [s1, 1],
+    ]) {
+      const end = P(a[0] + u[0] * s, a[1] + u[1] * s);
+      const at = (d: number): P2 => [end[0] + u[0] * side * d, end[1] + u[1] * side * d];
+      let d = 0.2;
+      while (d < 3 && !on.clear(at(d), 0.34)) d += 0.05;
+      if (d >= 3) d = 0.2;
+      sectionMarker(w, at(d), look, name, sheet);
+      w.pline("S-SECT-LINE", [at(d - 0.2), at(-0.6)], 0.02);
+    }
+  }
+}
 
 /** two lines t apart along a → b (ft), closed at the ends and at each gap [s0, s1] along it; filled: solid */
 function band(w: Pen, layer: string, P: Map2, a: P2, b: P2, t: number, gaps: [number, number][] = [], fill = false) {
@@ -554,7 +623,7 @@ function band(w: Pen, layer: string, P: Map2, a: P2, b: P2, t: number, gaps: [nu
 }
 
 /** a tag: text in a box (walls, footings) or a hexagon (shear walls) centred at `at` */
-function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
+export function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
   const S = "S-ANNO-SYMB";
   const [hw, hh] = tagSize(text, shape);
   if (shape === "box") w.rect(S, at[0] - hw, at[1] - hh, at[0] + hw, at[1] + hh);
@@ -573,7 +642,7 @@ function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
 }
 
 /** layers whose lines a callout keeps clear of (not the repetitive members, hidden lines and grids) */
-const CLEAR_OF = new Set(["S-BEAM", "S-ANNO-SYMB", "S-WALL", "S-FNDN", "S-COLS"]);
+const CLEAR_OF = new Set(["S-SECT-LINE", "S-BEAM", "S-ANNO-SYMB", "S-WALL", "S-FNDN", "S-COLS"]);
 /** true when the segment p → q runs through the box |x| ≤ hw, 0 ≤ y ≤ h set at o along the direction u */
 function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): boolean {
   const own = (v: P2): P2 => [(v[0] - o[0]) * u[0] + (v[1] - o[1]) * u[1], (v[1] - o[1]) * u[0] - (v[0] - o[0]) * u[1]];
@@ -599,6 +668,8 @@ function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): boolean {
 class Marked implements Pen {
   private lines: [P2, P2][] = [];
   private calls: { a: P2; b: P2; m: MemberSpec; off: number }[] = [];
+  /** the tags beside walls and footings, placed once everything is drawn */
+  tags: TagAsk[] = [];
   constructor(private w: Pen) {}
   private keep(layer: string, p: P2, q: P2) {
     if (CLEAR_OF.has(layer)) this.lines.push([p, q]);
@@ -669,11 +740,11 @@ class Marked implements Pen {
 }
 
 /**
- * a tag beside the middle of a → b (ft) on the side away from the plan centre `mid`, `gap` paper inches
- * clear of the member's centre line; leader: a line from the member to the tag
+ * a tag beside a → b (ft), `gap` paper inches clear of the member's centre line: at the middle on the side away from
+ * the plan centre `mid`, else as near to that as it is clear; leader: a line from the member to the tag
  */
 function tagBeside(
-  w: Pen,
+  w: Marked,
   P: Map2,
   a: P2,
   b: P2,
@@ -683,6 +754,7 @@ function tagBeside(
   shape: "box" | "hex",
   leader = false,
 ) {
+  if (!text) return;
   const c: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const L = len(sub(b, a));
   let n: P2 = L > 1e-6 ? [-(b[1] - a[1]) / L, (b[0] - a[0]) / L] : [Math.SQRT1_2, -Math.SQRT1_2];
@@ -690,13 +762,24 @@ function tagBeside(
   n = [n[0] * side, n[1] * side];
   const [hw, hh] = tagSize(text, shape);
   const reach = Math.abs(n[0]) * hw + Math.abs(n[1]) * hh;
-  const from = P(...c);
-  const at: P2 = [from[0] + n[0] * (gap + reach), from[1] + n[1] * (gap + reach)];
-  if (leader) w.line("S-ANNO-SYMB", ...from, at[0] - n[0] * reach, at[1] - n[1] * reach);
-  tag(w, at, text, shape);
+  const spots = [gap, gap + 0.25, gap + 0.5].flatMap((g) =>
+    [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9].flatMap((f) =>
+      [1, -1].map((s) => {
+        const from = P(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
+        const at: P2 = [from[0] + s * n[0] * (g + reach), from[1] + s * n[1] * (g + reach)];
+        // the leader leaves the member's face, not its centre line
+        const face = Math.min(0.12, g / 2);
+        return {
+          at,
+          to: leader || g > gap ? ([from[0] + s * n[0] * face, from[1] + s * n[1] * face] as P2) : undefined,
+        };
+      }),
+    ),
+  );
+  w.tags.push({ half: [hw, hh], spots, draw: (at) => tag(w, at, text, shape) });
 }
 
-function drawLateral(w: Pen, l: ModelWall, P: Map2, mid: P2, hidden: boolean) {
+function drawLateral(w: Marked, l: ModelWall, P: Map2, mid: P2, hidden: boolean) {
   const a: P2 = [l.x0, l.y0];
   const b: P2 = l.dir === "X" ? [l.x0 + l.length, l.y0] : [l.x0, l.y0 + l.length];
   const shear = !!l.memberId;
@@ -705,10 +788,9 @@ function drawLateral(w: Pen, l: ModelWall, P: Map2, mid: P2, hidden: boolean) {
   if (shear && !hidden) tagBeside(w, P, a, b, mid, 0.3, l.label, "hex", true);
 }
 
-function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean) {
+function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean, mark = l.m.mark) {
   const m = l.m;
   const L = hidden ? "S-HIDN" : undefined;
-  const mark = m.mark;
   if (m.kind === "footing" || m.kind === "holdownFooting") {
     if (m.kind === "footing" && m.type === "pad") {
       const B = m.B / 2;
@@ -716,7 +798,23 @@ function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: bool
       const p0 = P(l.a[0] - B, l.a[1] - D);
       const p1 = P(l.a[0] + B, l.a[1] + D);
       w.rect(L ?? "S-FNDN", p0[0], p0[1], p1[0], p1[1]);
-      if (!hidden) tag(w, [p1[0] + 0.05 + tagSize(mark, "box")[0], p0[1] - 0.16], mark, "box");
+      const [hw, hh] = tagSize(mark, "box");
+      if (!hidden && mark)
+        w.tags.push({
+          half: [hw, hh],
+          // at a corner, else beside a face
+          spots: [
+            [p1[0] + 0.1 + hw, p0[1] - 0.1 - hh],
+            [p0[0] - 0.1 - hw, p0[1] - 0.1 - hh],
+            [p1[0] + 0.1 + hw, p1[1] + 0.1 + hh],
+            [p0[0] - 0.1 - hw, p1[1] + 0.1 + hh],
+            [p1[0] + 0.1 + hw, (p0[1] + p1[1]) / 2],
+            [p0[0] - 0.1 - hw, (p0[1] + p1[1]) / 2],
+            [(p0[0] + p1[0]) / 2, p0[1] - 0.1 - hh],
+            [(p0[0] + p1[0]) / 2, p1[1] + 0.1 + hh],
+          ].map((at) => ({ at: at as P2 })),
+          draw: (at) => tag(w, at, mark, "box"),
+        });
     } else {
       band(w, L ?? "S-FNDN", P, l.a, l.b, m.B);
       if (!hidden) tagBeside(w, P, l.a, l.b, mid, (m.B * k) / 2 + 0.1, mark, "box");

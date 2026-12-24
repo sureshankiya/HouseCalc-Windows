@@ -1,11 +1,12 @@
 /** Grid lines and stories as tables, one row each: renamed, moved, added and removed on their own. */
 
 import { useState } from "react";
-import type { Project } from "@/engine/project/schema";
+import type { Project, SectionLine } from "@/engine/project/schema";
 import { levelRows, parseLength, setLevelElevation } from "@/lib/modelEdit";
 import {
   addGrid,
   gridAt,
+  gradeOf,
   gridAxis,
   insertStory,
   moveGrid,
@@ -13,6 +14,7 @@ import {
   removeGrid,
   renameGrid,
   setStoryHeight,
+  withSections,
 } from "@/lib/modelSetup";
 import { Len } from "./ModelEditor";
 
@@ -153,6 +155,114 @@ export function GridTable({ project, onEdit }: { project: Project; onEdit: Edit 
         <Carry on={carry} set={setCarry} what="What is drawn on a line moves with it" />
       </form>
     </div>
+  );
+}
+
+/** the building sections: where each is cut, which way it looks, and the finish grade drawn on it */
+export function SectionTable({
+  project,
+  datums,
+  onEdit,
+}: {
+  project: Project;
+  datums: { id: string; z: number }[];
+  onEdit: Edit;
+}) {
+  const all = project.sections ?? [];
+  const floor = Math.min(...levelRows(project, datums).map((r) => r.z));
+  const known = gradeOf(project, floor);
+  const set = (i: number, to: Partial<SectionLine>) =>
+    onEdit((p) =>
+      withSections(
+        p,
+        (p.sections ?? []).map((s, k) => (k === i ? { ...s, ...to } : s)),
+      ),
+    );
+  if (!all.length)
+    return <p className="mt-2 text-muted-foreground">Building sections: none yet. Draw one with Section line.</p>;
+  return (
+    <table className="mt-2 border-collapse">
+      <thead>
+        <tr className="text-left">
+          <th className={cell}>Building section</th>
+          {["X1 (ft)", "Y1 (ft)", "X2 (ft)", "Y2 (ft)"].map((h) => (
+            <th key={h} className={cell}>
+              {h}
+            </th>
+          ))}
+          <th className={cell}>Finish grade EL (ft)</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {all.map((s, i) => (
+          <tr key={i}>
+            <td className={cell}>
+              <Name label={`Section ${s.name} name`} value={s.name} onChange={(name) => set(i, { name })} />
+            </td>
+            {(["x1", "y1", "x2", "y2"] as const).map((k) => (
+              <td key={k} className={cell}>
+                <Len
+                  bare
+                  label={`Section ${s.name} ${k.toUpperCase()}`}
+                  value={s[k]}
+                  onChange={(v) => set(i, { [k]: v })}
+                />
+              </td>
+            ))}
+            <td className={cell}>
+              {s.grade === undefined ? (
+                <span className="text-muted-foreground">
+                  {known === undefined ? "not drawn" : `${Math.round(known * 1000) / 1000} (from the footing depth)`}{" "}
+                  <button type="button" className="underline" onClick={() => set(i, { grade: known ?? floor })}>
+                    set
+                  </button>
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <Len
+                    bare
+                    label={`Section ${s.name} finish grade`}
+                    value={s.grade}
+                    onChange={(grade) => set(i, { grade })}
+                  />
+                  <button
+                    type="button"
+                    className="text-muted-foreground underline"
+                    onClick={() => set(i, { grade: undefined })}
+                  >
+                    take from the model
+                  </button>
+                </span>
+              )}
+            </td>
+            <td className={cell}>
+              <span className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={btn}
+                  title="Look the other way"
+                  onClick={() => set(i, { x1: s.x2, y1: s.y2, x2: s.x1, y2: s.y1 })}
+                >
+                  Turn
+                </button>
+                <Remove
+                  title={`Remove section ${s.name}`}
+                  onClick={() =>
+                    onEdit((p) =>
+                      withSections(
+                        p,
+                        (p.sections ?? []).filter((_, k) => k !== i),
+                      ),
+                    )
+                  }
+                />
+              </span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

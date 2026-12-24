@@ -36,7 +36,7 @@ import {
 import type { DormerOptions } from "@/lib/modelRoof";
 import { generateFrame, replicateStory, sameLoc, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
-import { GridTable, StoryTable } from "./SetupTables";
+import { GridTable, SectionTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
 
 export type Tool =
@@ -53,6 +53,7 @@ export type Tool =
   | "cut"
   | "dormer"
   | "measure"
+  | "section"
   | "sheetMove"
   | "sheetScale";
 export interface EditState {
@@ -162,6 +163,7 @@ const RULES: [SelectRule, string, boolean][] = [
 
 export const TOOL_NAME: Record<Tool, string> = {
   measure: "Measure",
+  section: "Section line",
   select: "Select",
   draw: "Draw",
   quick: "Draw",
@@ -184,6 +186,7 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   joint: "Move a joint with every member end, post, footing and area corner that meets there",
   divide: "Cut a beam, bearing wall or strip footing in two, or into equal parts",
   rotate: "Turn the selection about a point, or copy it around the point at equal angles",
+  section: "Draw the line of a building section on plan: the section is drawn from the model on a sheet of its own",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
   cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
   dormer:
@@ -797,6 +800,7 @@ export function ModelEditor({
           </div>
           {project.grids?.length ? <GridTable project={project} onEdit={onEdit} /> : null}
           <StoryTable project={project} datums={datums} levelId={ed.levelId} onEdit={onEdit} />
+          <SectionTable project={project} datums={datums} onEdit={onEdit} />
         </details>
 
         <details className="text-xs" open={gridsOpen && !project.members.length}>

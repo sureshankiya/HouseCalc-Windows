@@ -1,6 +1,6 @@
 /**
- * Framing plans drawn from the 3D model: a preview of each sheet as it exports (the DXF drawn as SVG),
- * the switch that puts them in the permit set, and the DXF export.
+ * Framing plans and building sections drawn from the 3D model: a preview of each sheet as it exports (the DXF
+ * drawn as SVG), the switch that puts them in the permit set, and the DXF export.
  */
 import { useEffect, useMemo, useState } from "react";
 import type { Project, ProjectDesign } from "@/engine/project";
@@ -26,21 +26,17 @@ export function PlanSheets({
   const [error, setError] = useState<string>();
   useEffect(() => {
     let live = true;
-    Promise.all([import("@/lib/dxf"), import("@/lib/framingPlans")])
-      .then(([dxf, fp]) => {
-        const plans = fp.planSheets(project, design);
-        const titles = plans.map((s) => s.title);
-        const numbers = dxf
-          .sheetSet(project, [], 0, titles)
-          .filter((s) => s.kind === "framing")
-          .map((s) => s.number);
+    import("@/lib/dxf")
+      .then((dxf) => {
+        // the sheets as they are numbered and referenced in the permit set
+        const set = dxf.planPermitSet({ ...project, framingPlans: true }, design);
         if (live) {
           setSheets(
-            plans.map((s, i) => ({
+            set.plans.map((s, i) => ({
               key: s.key,
-              number: numbers[i] ?? "",
+              number: set.planNumbers[i],
               title: s.title,
-              svg: dxf.planSheetSvg(s, info, numbers[i] ?? ""),
+              svg: dxf.planSheetSvg(s, info, set.planNumbers[i], { refs: set.refs, cuts: set.cuts }),
               failing: s.failing,
             })),
           );
@@ -75,10 +71,10 @@ export function PlanSheets({
             disabled={!sheets.length}
             onChange={(e) => onProject((p) => ({ ...p, framingPlans: e.target.checked }))}
           />
-          Framing plans in permit set
+          Framing plans and sections in permit set
         </label>
         <button type="button" className={btn} disabled={!sheets.length} onClick={onExport}>
-          Export framing plans (DXF)
+          Export plans and sections (DXF)
         </button>
       </div>
       {error ? <div className="text-sm text-red-700">Could not draw the plans: {error}</div> : null}
@@ -97,7 +93,7 @@ export function PlanSheets({
       ) : !error ? (
         <div className="text-sm text-muted-foreground">
           No members are placed on plan. Draw the structure in the 3D model (✎ Edit model): the foundation, wall layout
-          and framing plans are drawn from it.
+          and framing plans are drawn from it, and building sections where you draw a section line.
         </div>
       ) : null}
     </div>

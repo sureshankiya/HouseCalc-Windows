@@ -62,7 +62,7 @@ import {
 import { follow } from "@/lib/modelFollow";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
 import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
-import { levelOf } from "@/lib/modelSetup";
+import { addSection, levelOf } from "@/lib/modelSetup";
 import {
   alongElement,
   areaBox,
@@ -412,6 +412,12 @@ export function ModelView({
                 "Click its other end (Esc: cancel).",
               ),
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
+          section: elev
+            ? "Section lines are drawn on the plan or in 3D, not in an elevation."
+            : step(
+                "Click outside the building where the section starts: this end is on the left of the drawing.",
+                "Click where it ends, on the far side of the building (Esc: cancel).",
+              ),
           sheetMove: !sheet
             ? "Reading the plan …"
             : step(
@@ -631,6 +637,27 @@ export function ModelView({
         setNPend(0);
         setEditMsg(e instanceof Error ? e.message : String(e));
       }
+      return;
+    }
+    if (ed.tool === "section") {
+      if (elev) return;
+      if (pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      pending.current = [];
+      setNPend(0);
+      let name = "";
+      const ok = edit((p) => {
+        const r = addSection(p, pts[0], pts[1]);
+        name = r.name;
+        return r.project;
+      });
+      if (ok)
+        setEditMsg(
+          `Section ${name} looks the way its arrows point. It is drawn under Drawings; turn, move or rename it in Grids & stories.`,
+        );
       return;
     }
     // move, copy, joint, measure: base point, then the new position; rotate: the base point alone
@@ -1172,6 +1199,29 @@ export function ModelView({
               g.name,
               V(p),
               "flex h-5 w-5 items-center justify-center rounded-full border border-black bg-white text-[10px] font-semibold text-black",
+            );
+        }
+        // building sections: the line, and at both ends the arrow that shows which way it looks
+        for (const s of elev ? [] : (project.sections ?? [])) {
+          const L = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+          const [ux, uy] = [(s.x2 - s.x1) / L, (s.y2 - s.y1) / L];
+          const at = (along: number, look: number) =>
+            v3(s.x1 + ux * along - uy * look, s.y1 + uy * along + ux * look, gz);
+          const [h, w] = [R * 0.05, R * 0.02];
+          const lines = [at(0, 0), at(L, 0)];
+          for (const e of [0, L])
+            lines.push(at(e, 0), at(e, h), at(e, h), at(e - w, h - 1.5 * w), at(e, h), at(e + w, h - 1.5 * w));
+          scene.add(
+            new THREE.LineSegments(
+              new THREE.BufferGeometry().setFromPoints(lines),
+              new THREE.LineBasicMaterial({ color: 0x000000 }),
+            ),
+          );
+          for (const e of [-w, L + w])
+            tagAt(
+              s.name,
+              at(e, 0),
+              "flex h-5 min-w-5 items-center justify-center rounded-full bg-black px-1 text-[10px] font-semibold text-white",
             );
         }
         const dmat = new THREE.LineDashedMaterial({ color: 0x9ca3af, dashSize: R * 0.03, gapSize: R * 0.015 });

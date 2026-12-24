@@ -205,6 +205,11 @@ export function twoStoryHouseProject(): Project {
     base: "4 in. crushed rock",
     joints: "Sawcut contraction joints at 15 ft max. each way",
   };
+  // through the main block and the wing, looking west; along the main block, looking north
+  p.sections = [
+    { name: "A", x1: 12.4, y1: -4, x2: 12.4, y2: 48 },
+    { name: "B", x1: -4, y1: 20.3, x2: 52, y2: 20.3 },
+  ];
   const levels = levelRows(p);
 
   /** draw a kind at places on a level (one mark for all of one size), with values over the template's */

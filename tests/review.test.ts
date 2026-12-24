@@ -493,7 +493,8 @@ describe("details sheets", () => {
     );
     // one group of sheets per kind of detail, titled as on the issued sets, numbered on from SD-1
     expect(dxf).toContain("SD-2");
-    expect(dxf).toContain("FLOOR FRAMING TYP.");
+    expect(dxf).toContain("\nFLOOR FRAMING\n"); // wrapped to stay inside the title block
+    expect(dxf).toContain("\nTYP. DETAILS\n");
     expect(ds.every((x) => x.cat)).toBe(true);
     expect(dxf).toContain("\nCIRCLE\n");
     expect(dxf).toContain("HC-NOTE"); // slanted ROMANS callout style defined in the STYLE table

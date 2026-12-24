@@ -1653,6 +1653,18 @@ export const underlaySchema = z.object({
   snap: z.boolean().default(true),
 });
 
+/** a building section: a line on plan, seen with its first point on the left (src/lib/sectionCut.ts) */
+export const sectionLineSchema = z.object({
+  /** the letter in the section marker */
+  name: z.string().min(1),
+  x1: num,
+  y1: num,
+  x2: num,
+  y2: num,
+  /** finish grade, ft; absent: from the depth the footings are designed for, where the model agrees with it */
+  grade: num.optional(),
+});
+
 export const reviewItemSchema = z.object({
   id: z.string(),
   drawingId: z.string(),
@@ -1796,8 +1808,10 @@ export const projectSchema = z.object({
   modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */
   buildingReport: z.boolean().optional(),
-  /** add the framing plans drawn from the 3D model (foundation, wall layout, floor / roof framing) to the permit set */
+  /** add the framing plans and building sections drawn from the 3D model to the permit set */
   framingPlans: z.boolean().optional(),
+  /** building sections cut through the 3D model */
+  sections: z.array(sectionLineSchema).optional(),
   /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
   grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
   drawings: z.array(drawingSchema).default([]),
@@ -1820,6 +1834,7 @@ export const projectSchema = z.object({
 
 export type Project = z.infer<typeof projectSchema>;
 export type MemberSpec = z.infer<typeof memberSpecSchema>;
+export type SectionLine = z.infer<typeof sectionLineSchema>;
 export type JoistSpec = z.infer<typeof joistSpecSchema>;
 export type RafterSpec = z.infer<typeof rafterSpecSchema>;
 export type CeilingJoistSpec = z.infer<typeof ceilingJoistSpecSchema>;
