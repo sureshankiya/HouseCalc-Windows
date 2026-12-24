@@ -70,12 +70,14 @@ import {
   type SoilSpring,
   type StripResult,
 } from "./frameSoil";
+import { BEAMS, POSTS, WALLS } from "./kinds";
 import {
   designSeg,
   entered,
   findLoadPath,
   hosted,
   instances,
+  isPartition,
   MAX_GAP,
   PLAN_TOL,
   topAt,
@@ -105,9 +107,8 @@ const IN_PLANE: Dofs = [F, F, F, F, F, T];
 /** height of the pinned upright that carries the sliding end of a sloped beam, ft */
 const UPRIGHT = 0.5;
 
-const BEAM = new Set<MemberSpec["kind"]>(["beam", "steelBeam"]);
-const COLUMN = new Set<MemberSpec["kind"]>(["post", "steelColumn"]);
-const WALL = new Set<MemberSpec["kind"]>(["wall", "shearWall", "masonryWall", "cfsWall"]);
+/** ACI 318-19 6.6.3.1.1: cracked moment of inertia over the gross one */
+const CRACKED = { beam: 0.35, column: 0.7 };
 
 type Role = "beam" | "post" | "wall" | "footing";
 
@@ -210,7 +211,8 @@ const nearest = (xs: number[], x: number) => xs.reduce((b, v) => (Math.abs(v - x
 export function buildFrame(p: Project, design: ProjectDesign, own = designProject(strip(p))): FrameModel {
   const lp = findLoadPath(p, design);
   const every = instances(p, design);
-  const insts = every.filter((i) => !hosted(i, every));
+  // a partition loads what it stands on, and stiffens nothing
+  const insts = every.filter((i) => !hosted(i, every) && !isPartition(i.m));
   const notes: string[] = [];
   const objs = new Map<string, Obj>();
   const springs = !!p.footingSprings;
@@ -221,7 +223,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const m = i.m;
     const len = Math.hypot(i.b[0] - i.a[0], i.b[1] - i.a[1]);
     const ux: Vec3 = len > 0 ? [(i.b[0] - i.a[0]) / len, (i.b[1] - i.a[1]) / len, 0] : [1, 0, 0];
-    if (BEAM.has(m.kind)) {
+    if (BEAMS.has(m.kind)) {
       const g = designSeg(i, design);
       const z = (topAt(i, i.a) + i.bottom) / 2;
       const slope = m.kind === "beam" ? (m.pitch ?? 0) / 12 : 0;
@@ -238,7 +240,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         els: [],
         piers: new Map(),
       });
-    } else if (COLUMN.has(m.kind)) {
+    } else if (POSTS.has(m.kind)) {
       objs.set(keyOf(i), {
         key: keyOf(i),
         inst: i,
@@ -251,7 +253,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         els: [],
         piers: new Map(),
       });
-    } else if (WALL.has(m.kind) && len > SNAP) {
+    } else if (WALLS.has(m.kind) && len > SNAP) {
       const n = Math.max(1, Math.ceil(len / (onSoil.has(keyOf(i)) ? PIER_SOIL : PIER_MAX)));
       const divs = Array.from({ length: n - 1 }, (_, k) => (len * (k + 1)) / n);
       const st = [0, len, ...divs];
@@ -292,12 +294,14 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     }
 
   const bySrc = new Map<string, RawHit[]>();
-  for (const h of lp.hits) bySrc.set(keyOf(h.src), [...(bySrc.get(keyOf(h.src)) ?? []), h]);
+  // a lintel takes a copy of what the wall over it has: the wall is what is in the frame
+  const hits = lp.hits.filter((h) => h.recv.m.kind !== "lintel");
+  for (const h of hits) bySrc.set(keyOf(h.src), [...(bySrc.get(keyOf(h.src)) ?? []), h]);
 
   // where a receiver is hit, in its own coordinate (design span for a beam, plan line for a wall)
   const recvX = (o: Obj, pt: [number, number]) =>
     Math.min(o.L, Math.max(0, (pt[0] - o.a[0]) * o.u[0] + (pt[1] - o.a[1]) * o.u[1]));
-  const isFooting = (i: Inst) => i.m.kind === "footing";
+  const isFooting = (i: Inst) => i.m.kind === "footing" || i.m.kind === "retainingWall";
 
   // bearings of the frame members: the source station → receiver (and the receiver station it needs)
   interface Seat {
@@ -654,6 +658,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** the standard piece of a beam or post, for the exports */
   const pieceOf = (m: MemberSpec) => {
     if (m.kind === "steelBeam" || m.kind === "steelColumn") return { steel: m.shape };
+    if (m.kind === "concreteBeam" || m.kind === "concreteColumn") return { b: m.b, d: m.h };
     if (m.kind !== "beam" && m.kind !== "post") return {};
     const s = woodSection(m.material);
     return { b: s.b, d: s.d };
@@ -661,6 +666,11 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   const steel = (name: string) => {
     const sh = steelShape(name);
     return { E: 29e6, G: 11.2e6, A: sh.A, Iz: sh.Ix, Iy: sh.Iy, J: sh.J };
+  };
+  /** cracked concrete section, b x h in */
+  const cracked = (b: number, h: number, k: number) => {
+    const g = rect(concreteE(p.criteria.concrete.fc), b, h, concreteE(p.criteria.concrete.fc) / 2.4);
+    return { ...g, Iz: k * g.Iz, Iy: k * g.Iy, J: k * g.J };
   };
   // o.els is aligned with the stations (-1: two stations on one node, no element); pinned chain ends
   const release = (o: Obj) => {
@@ -674,6 +684,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (o.role === "beam") {
       let sec;
       if (m.kind === "steelBeam") sec = steel(m.shape);
+      else if (m.kind === "concreteBeam") sec = cracked(m.b, m.h, CRACKED.beam);
       else if (m.kind === "beam") {
         const s = woodSection(m.material);
         const EI = analysisOf(design.outcomes.get(m.id)?.result)?.analysis.EI;
@@ -711,7 +722,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
                 const s = woodSection(m.material);
                 return rect(E_WOOD, s.b, s.d);
               })()
-            : undefined;
+            : m.kind === "concreteColumn"
+              ? cracked(m.b, m.h, CRACKED.column)
+              : undefined;
       if (!sec) continue;
       o.els.push(
         push(o, idx(node(o, 0)), idx(node(o, o.L)), { ...sec, relI: BENDING, relJ: BENDING }, "post", 0, pieceOf(m)),
@@ -946,8 +959,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   }
   // joist / rafter / truss areas and anything else not in the frame: their reactions load what they bear on
   let lost = 0;
-  for (const h of lp.hits) {
-    if (objs.has(keyOf(h.src)) || h.covered) continue;
+  for (const h of hits) {
+    // what hangs on a ledger comes with the ledger's own reaction
+    if (objs.has(keyOf(h.src)) || h.covered || h.recv.m.kind === "ledger") continue;
     const r = reactionsOf(design, h.src.m.id)[h.support];
     if (!r) continue;
     const recv = objs.get(keyOf(h.recv));
@@ -1013,7 +1027,12 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     shear.length
       ? "Wind and seismic: the force of each shear wall from its design (lateral analysis, strength level, seismic ρ Q_E) acts as its overturning, V h / b up at one end and down at the other, along + X and + Y; the combinations take both ways."
       : "Wind and seismic on shear walls are not in the frame: no placed shear wall has a force from the lateral analysis.",
-    "Joist, rafter and truss areas are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
+    "Joist, rafter, truss and slab areas are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
+    ...([...objs.values()].some((o) => o.inst.m.kind === "concreteBeam" || o.inst.m.kind === "concreteColumn")
+      ? [
+          `Concrete members have cracked sections: ${CRACKED.beam} Ig for beams, ${CRACKED.column.toFixed(2)} Ig for columns (ACI 318-19 Table 6.6.3.1.1(a)).`,
+        ]
+      : []),
     ...(soil && pads.some((i) => spec(i).extra.length)
       ? ["Loads entered on a pad are in its own design, not in the frame."]
       : []),
@@ -1392,7 +1411,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       memberId: f.memberId,
       mark: f.mark,
       k: f.k,
-      kind: "footing",
+      kind: p.members.find((m) => m.id === f.memberId)?.kind ?? "footing",
       quantity: "Total down (ASD)",
       unit: "lb",
       design: f.design,

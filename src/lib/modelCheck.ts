@@ -8,6 +8,7 @@ import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { analyseFrame, type FrameResult } from "./frameModel";
 import { stripWorst } from "./frameSoil";
+import { BEAMS, FLOORS, POSTS } from "./kinds";
 import { lateralGaps } from "./lateralModel";
 import { findLoadPath, hostOf, instances, type Inst, type LoadPathResult } from "./loadPath";
 import { areaBox, areaCorners } from "./model3d";
@@ -32,7 +33,8 @@ export interface Finding {
 const NEAR = 0.5; // ft: closer than this two joints are taken for one drawn inexactly
 const SAME = 0.02;
 const dist = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const family = (l: Located) => (l.m.kind === "steelBeam" ? "beam" : l.m.kind === "steelColumn" ? "post" : l.m.kind);
+const family = (l: Located) =>
+  BEAMS.has(l.m.kind) ? "beam" : POSTS.has(l.m.kind) ? "post" : l.m.kind === "cfsWall" ? "wall" : l.m.kind;
 const at = (v: P2) => `${fmt(v[0], 2)}, ${fmt(v[1], 2)}`;
 
 /** length two lines share: on one line, or 0 */
@@ -137,9 +139,9 @@ export function drawingSlips(p: Project): Finding[] {
 
 /** joists drawn straight through a beam at their own height: they are not cut there, so it gets none of their load */
 function throughBeams(all: Inst[]): Finding[] {
-  const beams = all.filter((i) => i.m.kind === "beam" || i.m.kind === "steelBeam");
+  const beams = all.filter((i) => BEAMS.has(i.m.kind));
   return all
-    .filter((j) => ["joist", "ijoist", "ceilingJoist"].includes(j.m.kind))
+    .filter((j) => FLOORS.has(j.m.kind) || j.m.kind === "ceilingJoist")
     .flatMap((j) => {
       const c = centreline(j);
       const L = dist(c.a, c.b);
@@ -181,7 +183,7 @@ function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): boo
       ({ src, recv }) =>
         src.m.id === host.m.id &&
         src.k === host.k &&
-        ["beam", "steelBeam", "post", "steelColumn"].includes(recv.m.kind) &&
+        (BEAMS.has(recv.m.kind) || POSTS.has(recv.m.kind)) &&
         [w.a, w.b].some((v) => toSeg(v, recv.a, recv.b) < NEAR),
     );
   };

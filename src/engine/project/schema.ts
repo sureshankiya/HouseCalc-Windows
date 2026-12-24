@@ -362,6 +362,8 @@ export const wallSpecSchema = z.object({
   topPlates: z.number().int().min(1).max(3),
   bottomPlates: z.number().int().min(1).max(2),
   length: pos,
+  /** a partition: its own weight and the 5 psf interior lateral load, nothing from above */
+  nonBearing: z.boolean().optional(),
   sheathing: z.enum(["both", "one", "none"]),
   blocking: nonneg.optional(),
   self: deadRefSchema,
@@ -1069,6 +1071,8 @@ export const lintelSpecSchema = z.object({
   kind: z.literal("lintel"),
   ...common,
   opening: pos,
+  /** height of the opening under the lintel, ft (none: down to the base of the wall); for the 3D model */
+  openingHeight: pos.optional(),
   bearing: pos,
   h: pos,
   b: pos,

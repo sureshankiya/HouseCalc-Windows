@@ -6,6 +6,7 @@
 
 import { fmt } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { BEAMS, POSTS } from "./kinds";
 import { JACKS } from "./loadPath";
 
 const TOL = 0.05; // ft
@@ -83,9 +84,7 @@ export function inputChecks(p: Project, m: MemberSpec): string[] {
   }
 
   const none = !x.area?.length && !x.walls?.length && !x.extra?.length && !m.links.length;
-  const loaded = ["beam", "steelBeam", "wall", "post", "steelColumn", "concreteBeam", "concreteColumn"].includes(
-    m.kind,
-  );
+  const loaded = BEAMS.has(m.kind) || POSTS.has(m.kind) || (m.kind === "wall" && !m.nonBearing);
   if (none && (loaded || (m.kind === "footing" && !m.locations?.length)))
     out.push("No load entered or carried from another member: checked for its own weight only");
   else if (

@@ -7,6 +7,7 @@
  */
 
 import { inputChecks } from "@/lib/inputChecks";
+import { BEAMS, POSTS, STANDING } from "@/lib/kinds";
 import { findLoadPath, type RawHit } from "@/lib/loadPath";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
@@ -118,8 +119,7 @@ export function levelGroups(p: Project): Array<{ key: string; title: string; mem
 
 /** the 3D structural model sheet: from two walls, beams or posts placed on plan */
 export const modelAvailable = (p: Project) =>
-  p.members.filter((m) => m.plan && ["wall", "shearWall", "beam", "steelBeam", "post", "steelColumn"].includes(m.kind))
-    .length >= 2;
+  p.members.filter((m) => m.plan && (STANDING.has(m.kind) || BEAMS.has(m.kind))).length >= 2;
 const modelSheet = (p: Project) =>
   p.modelReport !== false && modelAvailable(p)
     ? [
@@ -447,4 +447,4 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
 
 /** the 3D frame analysis needs at least two beams / posts placed on plan */
 export const frameAvailable = (p: Project) =>
-  p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2;
+  p.members.filter((m) => m.plan && (BEAMS.has(m.kind) || POSTS.has(m.kind))).length >= 2;

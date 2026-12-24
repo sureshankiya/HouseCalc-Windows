@@ -1,6 +1,10 @@
 /**
  * W-# — wood stud bearing walls (StudCalc port, corrected).
  *
+ * A non-bearing wall (partition) carries its own weight and the 5 psf interior lateral
+ * load of IBC §1607.16, a live load (C_D = 1.0), checked for bending and for the
+ * deflection limit in place of the wind.
+ *
  * Loads along the wall come from tributary areas, walls above, entered line /
  * point loads and load-path links (repetitive members as line loads, beams and
  * headers as point loads). The wall is split into segments of constant line
@@ -123,6 +127,8 @@ export interface WallInput {
   deflN: number;
   packs: StudPack[];
   openings: WallOpening[];
+  /** partition: own weight and the interior lateral load only */
+  nonBearing?: boolean;
   wetService?: boolean;
   incised?: boolean;
 }
@@ -165,6 +171,8 @@ export interface WallResult extends MemberResultBase {
     zone: 4 | 5;
     GCp?: { pos: number; neg: number };
   };
+  /** interior lateral load of a non-bearing wall, psf */
+  interior?: number;
   segments: WallSegment[];
   typical: StudCheck;
   packs: StudCheck[];
@@ -186,6 +194,8 @@ export interface WallResult extends MemberResultBase {
 }
 
 const WIND_FACTOR_FOR_DEFLECTION = 0.42;
+/** IBC §1607.16: interior walls and partitions, psf minimum horizontal */
+const INTERIOR_LATERAL = 5;
 
 function present(v: LoadVector, wind: boolean): Partial<Record<LoadType, boolean>> {
   const out: Partial<Record<LoadType, boolean>> = { D: true };
@@ -253,6 +263,9 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   const le1 = lIn;
   const le2 = wl.sheathing === "none" ? (wl.blocking && wl.blocking > 0 ? wl.blocking * 12 : lIn) : 0;
 
+  if (wl.nonBearing && (wl.area.length || wl.walls.length || wl.extra.length))
+    throw new Error("A non-bearing wall takes no load from above: remove its loads, or make it a bearing wall");
+
   // loads along the wall
   const dist = areaWallLoads(ctx, wl.area, wl.walls, wl.length);
   const ex = extraToBeamLoads(wl.extra, wl.length, ctx);
@@ -276,7 +289,17 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   let pWind = 0;
   const zone = wl.wind.zone ?? 4;
   const A = studLength * Math.max(s, studLength / 3);
-  if (wl.wind.mode === "entered") {
+  const interior = wl.nonBearing ? INTERIOR_LATERAL : undefined;
+  if (interior) {
+    lines.push({
+      type: "L",
+      label: "Interior lateral load, out of plane",
+      expr: `${fmt(interior, 0)} psf minimum horizontal`,
+      value: interior,
+      unit: "psf",
+      ref: "IBC §1607.16",
+    });
+  } else if (wl.wind.mode === "entered") {
     pWind = wl.wind.psf ?? 0;
     wind = { p: pWind, source: "Entered C&C pressure (strength level)", A, zone };
   } else if (wl.wind.mode === "computed") {
@@ -292,6 +315,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
     };
   }
   const hasWind = pWind > 0;
+  const lateral = interior ?? pWind;
 
   const selfVec = loadVector({ D: selfPlf });
   const envelope = segments.reduce((a, sg) => worse(a, sg.peak), zeroLoads());
@@ -299,7 +323,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
 
   const allPresent = present(
     addLoads(
-      basePerFoot,
+      interior ? addLoads(basePerFoot, loadVector({ L: interior })) : basePerFoot,
       points.reduce((a, p) => addLoads(a, loadVector({ [p.type]: p.P ?? 0 })), zeroLoads()),
     ),
     hasWind,
@@ -310,7 +334,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   );
 
   const cond = { wetService: !!wl.wetService, incised: !!wl.incised, repetitive: spacing <= 24 };
-  const windVec = (trib: number) => loadVector({ W: pWind * trib });
+  const windVec = (trib: number) => loadVector(interior ? { L: interior * trib } : { W: pWind * trib });
 
   const studCheck = (
     label: string,
@@ -330,7 +354,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
       le2,
       builtUp: n > 1 ? "nailed" : undefined,
       P,
-      w: hasWind ? windVec(windTrib) : undefined,
+      w: lateral > 0 ? windVec(windTrib) : undefined,
       lu: 0,
       combos,
       present: allPresent,
@@ -360,7 +384,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
       n,
       x,
       P,
-      windPlf: pWind * windTrib,
+      windPlf: lateral * windTrib,
       col,
       bearing: { P: Pb, combo: comboB, lb, Cb, fcperp, Fprime, ratio: fcperp / Fprime },
       uplift: { T, combo: comboT },
@@ -479,7 +503,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   // out-of-plane deflection of the typical stud (service wind with P-Δ)
   const E = typical.col.Eprime;
   const I = mat.I;
-  const wServ = WIND_FACTOR_FOR_DEFLECTION * pWind * s; // plf
+  const wServ = (interior ? 1 : WIND_FACTOR_FOR_DEFLECTION) * lateral * s; // plf
   const delta0 = (5 * (wServ / 12) * lIn ** 4) / (384 * E * I);
   const Pt = typical.P;
   const Pserv = Pt.D + 0.75 * Pt.L + 0.75 * Math.max(Pt.Lr, Pt.S);
@@ -503,6 +527,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
     kings,
     headers,
     wind,
+    interior,
     combos,
     basePerFoot,
     deflection: { w: wServ, delta0, P: Pserv, Pcr, amp, delta, limit, ratio: delta / limit },
@@ -564,15 +589,15 @@ function checksOf(ev: Evaluated): Check[] {
   ev.packs.forEach((p) => add(p.check, p.check.label));
   ev.kings.forEach((k) => add(k, k.label));
   ev.headers.forEach((h) => add(h.jacks, h.jacks.label));
-  if (ev.hasWind)
+  if (ev.hasWind || ev.interior)
     checks.push({
-      name: "Out-of-plane wind deflection (IBC Table 1604.3)",
+      name: `Out-of-plane ${ev.interior ? "" : "wind "}deflection (IBC Table 1604.3)`,
       category: "serviceability",
       demand: ev.deflection.delta,
       capacity: ev.deflection.limit,
       ratio: ev.deflection.ratio,
       pass: ev.deflection.ratio <= 1,
-      combo: "0.42 × C&C",
+      combo: ev.interior ? `${ev.interior} psf` : "0.42 × C&C",
       CD: 1,
       unit: "in",
     });
@@ -707,7 +732,7 @@ export function designWall(ctx: DesignContext, wl: WallInput): WallResult {
     id: wl.id,
     mark: wl.mark,
     kind: "wall",
-    title: "Stud bearing wall",
+    title: wl.nonBearing ? "Non-bearing stud wall" : "Stud bearing wall",
     callout: `${typ}, ${fmtFtIn(ev.studLength)} studs`,
     pass,
     governing: governingCheck(checks),
@@ -724,6 +749,7 @@ export function designWall(ctx: DesignContext, wl: WallInput): WallResult {
     selfPsf: ev.self.psf,
     selfLabel: ev.self.label,
     wind: ev.wind,
+    interior: ev.interior,
     segments: ev.segments,
     typical: ev.typical,
     packs: ev.packs.map((p) => p.check),

@@ -9,6 +9,7 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { minJacks, minKings } from "@/engine/members/wall";
 import { sectionOptions } from "./autosize";
+import { BEAMS, FLOORS, POSTS } from "./kinds";
 import { areaBox } from "./model3d";
 import { matchMembers, sameLoc, sectionOf } from "./modelGroup";
 import {
@@ -557,9 +558,9 @@ export type LoadInput =
   | { kind: "area"; dead: number; live: number; trib?: number; label?: string };
 
 export const LOAD_KINDS: Record<LoadInput["kind"], ReadonlySet<MemberSpec["kind"]>> = {
-  line: new Set(["beam", "steelBeam", "wall", "joist", "ijoist", "ceilingJoist"]),
-  point: new Set(["beam", "steelBeam", "wall", "joist", "ijoist", "ceilingJoist", "post", "steelColumn", "footing"]),
-  area: new Set(["beam", "steelBeam", "wall", "joist", "ijoist"]),
+  line: new Set([...BEAMS, ...FLOORS, "wall", "ceilingJoist"]),
+  point: new Set([...BEAMS, ...FLOORS, ...POSTS, "wall", "ceilingJoist", "footing"]),
+  area: new Set([...BEAMS, ...FLOORS, "wall"]),
 };
 
 /** add a load to every member of the ids that can take it; the number changed */
@@ -568,7 +569,7 @@ export function assignLoad(p: Project, ids: string[], load: LoadInput): { projec
   return swap(p, ids, (m) => {
     if (!LOAD_KINDS[load.kind].has(m.kind) || !("extra" in m)) return undefined;
     if (load.kind === "area") {
-      if (m.kind === "joist" || m.kind === "ijoist")
+      if (FLOORS.has(m.kind) && "live" in m)
         return { ...m, dead: { psf: load.dead }, live: { ...m.live, psf: load.live } } as MemberSpec;
       if (!("area" in m) || !(load.trib && load.trib > 0)) return undefined;
       const item = {

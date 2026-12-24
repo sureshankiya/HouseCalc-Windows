@@ -1154,9 +1154,10 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
       ) : null}
       {walls.length ? (
         <DataTable
-          caption="Wall schedule (bearing walls)"
+          caption="Wall schedule (stud walls)"
           head={[
             "Wall type",
+            "Type",
             "Stud size",
             "Spacing",
             "Species / grade",
@@ -1169,6 +1170,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           small
           rows={walls.map((r) => [
             r.mark,
+            r.input.nonBearing ? "Non-bearing" : "Bearing",
             r.input.size,
             `${f0(r.input.spacing)} in. o.c.`,
             `${r.input.species} ${r.input.grade}`,

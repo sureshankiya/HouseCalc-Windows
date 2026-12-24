@@ -197,15 +197,37 @@ export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
 
 /** the kinds of member behind each Draw command, the usual one first */
 export const DRAW_GROUPS: [name: string, kinds: DrawKind[], tip: string][] = [
-  ["Beam", ["beam", "header", "ridge", "steelBeam"], "Wood beam, header, ridge beam or steel beam"],
-  ["Column", ["post", "steelColumn"], "Wood post or steel column, from the work level up to what is above"],
-  ["Wall", ["wall", "shearWall", "cmuWall", "concreteWall"], "Stud bearing wall, shear wall, CMU or concrete wall"],
+  [
+    "Beam",
+    ["beam", "header", "ridge", "steelBeam", "concreteBeam", "ledger"],
+    "Wood beam, header, ridge beam, steel beam, concrete beam or ledger",
+  ],
+  [
+    "Column",
+    ["post", "steelColumn", "concreteColumn"],
+    "Wood post, steel or concrete column, from the work level up to what is above",
+  ],
+  [
+    "Wall",
+    ["wall", "partition", "shearWall", "cmuWall", "concreteWall", "cfsWall"],
+    "Bearing or non-bearing stud wall, shear wall, CMU or concrete wall, steel stud wall",
+  ],
   [
     "Joists / roof",
-    ["joist", "ijoist", "ceilingJoist", "rafter", "woodTruss", "truss"],
-    "Floor joists, I-joists, ceiling joists, rafters or trusses over an area",
+    ["joist", "ijoist", "ceilingJoist", "rafter", "woodTruss", "truss", "steelTruss", "purlin"],
+    "Floor joists, I-joists, ceiling joists, rafters, trusses or purlins over an area",
   ],
-  ["Footing", ["pad", "footing"], "Pad or strip footing"],
+  ["Slab", ["concreteSlab", "slabOnGrade"], "Concrete floor slab over an area, or slab on grade"],
+  [
+    "Foundation",
+    ["pad", "footing", "retainingWall", "crawlSpace"],
+    "Pad or strip footing, retaining wall, crawl space",
+  ],
+  [
+    "More",
+    ["lintel", "cfsOpening", "guardPost", "angleBrace"],
+    "Opening with a lintel in a concrete wall, opening in a steel stud wall, guard post, angle bracing",
+  ],
 ];
 
 export function ModelEditor({

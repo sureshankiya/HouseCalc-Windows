@@ -63,6 +63,7 @@ import { follow } from "@/lib/modelFollow";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
 import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
 import { addSection, levelOf } from "@/lib/modelSetup";
+import { BEAMS, FLOORS, POSTS, ROOF, STANDING, TRUSSES, WALLS } from "@/lib/kinds";
 import {
   alongElement,
   areaBox,
@@ -80,8 +81,6 @@ import {
 type Mode = "physical" | "analytical" | "results";
 type ResultKind = "util" | "M" | "V" | "N" | "defl" | "react" | "soil";
 type Layer = "walls" | "framing" | "foundation";
-
-const STANDS = new Set(["wall", "shearWall", "masonryWall", "post", "steelColumn"]);
 
 /** distance along a placed member to the point of it nearest q */
 const cutAt = (l: { a: P2; b: P2 }, q: P2) => {
@@ -140,25 +139,24 @@ const GROUP_NAME: Record<Group, string> = {
   foundation: "Foundation",
 };
 const groupOf = (m: ModelMember): Group =>
-  m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
+  WALLS.has(m.kind) || m.kind === "lintel" || m.kind === "cfsOpening"
     ? "walls"
-    : m.kind === "joist" || m.kind === "ijoist" || m.kind === "ceilingJoist"
+    : FLOORS.has(m.kind) || m.kind === "ceilingJoist"
       ? "floor"
-      : m.kind === "rafter" || m.kind === "truss" || m.kind === "woodTruss"
+      : ROOF.has(m.kind)
         ? "roof"
-        : m.kind === "beam"
-          ? "beam"
-          : m.kind === "post"
-            ? "post"
-            : m.kind === "steelBeam" || m.kind === "steelColumn"
-              ? "steel"
+        : m.kind === "steelBeam" || m.kind === "steelColumn" || m.kind === "angleBrace"
+          ? "steel"
+          : BEAMS.has(m.kind) || m.kind === "ledger"
+            ? "beam"
+            : POSTS.has(m.kind) || m.kind === "guardPost"
+              ? "post"
               : "foundation";
 const ACTIVE = 0x2563eb;
 const ANALYTICAL = 0x1d4ed8;
 const SUPPORT = 0x374151;
 const SHEAR_T = 0.5; // ft, drawn thickness of a shear-wall segment on its wall line
 
-const ROOF_FRAMING = new Set<string>(["rafter", "truss", "woodTruss"]);
 const layerOf = (m: ModelMember): Layer =>
   groupOf(m) === "walls" ? "walls" : groupOf(m) === "foundation" ? "foundation" : "framing";
 
@@ -367,7 +365,12 @@ export function ModelView({
     if (z === undefined || (ed.tool !== "draw" && ed.tool !== "quick")) return workRow;
     const own = lvRows.filter((r) => r.structureId === workRow?.structureId);
     const kind = ed.draw.startsWith("loc:") ? project.members.find((m) => m.id === ed.draw.slice(4))?.kind : ed.draw;
-    if (STANDS.has(kind as MemberSpec["kind"]) || kind === "cmuWall" || kind === "concreteWall")
+    if (
+      STANDING.has(kind as MemberSpec["kind"]) ||
+      kind === "cmuWall" ||
+      kind === "concreteWall" ||
+      kind === "partition"
+    )
       return own.filter((r) => r.z <= z + 1).at(-1) ?? own[0];
     return own.reduce((a, b) => (Math.abs(b.z - z) < Math.abs(a.z - z) ? b : a), own[0]);
   };
@@ -949,7 +952,7 @@ export function ModelView({
         !hidden.has(m.id) &&
         (lvMode === "all" ||
           (lvMode === "grid" && onGrid.has(`${m.id}#${m.k}`)) ||
-          (lvMode === "work" && (m.levelId === lvId || (m.levelId === belowId && STANDS.has(m.kind)))) ||
+          (lvMode === "work" && (m.levelId === lvId || (m.levelId === belowId && STANDING.has(m.kind)))) ||
           (lvMode === "work" || lvMode === "only"
             ? m.levelId === lvId
             : lvMode === "upto" && (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
@@ -1070,7 +1073,7 @@ export function ModelView({
                 (lvMode !== "grid" || f.physical.every((st) => near([st.a[0], st.a[1]]) && near([st.b[0], st.b[1]]))),
             )
           : [];
-      const roofFramed = framed.some((f) => ROOF_FRAMING.has(f.kind));
+      const roofFramed = framed.some((f) => ROOF.has(f.kind));
       if (floors && shell)
         for (const lv of model.levels) {
           const g = new THREE.PlaneGeometry(model.Lx, model.Ly);
@@ -1159,11 +1162,11 @@ export function ModelView({
       // ----- placed members -----
       const members = [
         ...model.members.filter(visible),
-        ...framed.filter((f) => roof || !(ROOF_FRAMING.has(f.kind) || f.kind === "ceilingJoist")),
+        ...framed.filter((f) => roof || !(ROOF.has(f.kind) || f.kind === "ceilingJoist")),
       ];
       const labelOf = (m: ModelMember, extra = "") =>
         `${m.label}${tags === "size" && m.tag ? ` ${m.tag}` : ""}${
-          m.analytical.element?.typical || m.kind === "truss" || m.kind === "woodTruss" ? " (typ.)" : ""
+          m.analytical.element?.typical || TRUSSES.has(m.kind) ? " (typ.)" : ""
         }${extra}`;
 
       // structural grids and level datums (drawing aids)

@@ -21,6 +21,7 @@ import { LOAD_TYPES, type LoadVector } from "@/engine/core/loads";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { LinkedLoad, MemberSpec, Project } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
+import { AREAS, BEAMS, isBeam, isPost, isTruss, ON_GRADE, POSTS, STANDING, WALLS } from "./kinds";
 import { analysisOf, areaBox, beamRise, buildMember, dressed, placedMembers, type Placed, type Vec } from "./model3d";
 import { roofBearings, type RoofEdge } from "./roof";
 
@@ -145,16 +146,15 @@ export interface LoadPathResult {
   notes: string[];
 }
 
-const RECV_LINE = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "shearWall", "masonryWall", "cfsWall"]);
-const RECV_POINT = new Set<MemberSpec["kind"]>(["post", "steelColumn"]);
-const STANDING = new Set<MemberSpec["kind"]>(["post", "steelColumn", "wall", "shearWall", "masonryWall", "cfsWall"]);
-const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
+const RECV_LINE = new Set<MemberSpec["kind"]>([...BEAMS, ...WALLS, "retainingWall", "ledger", "lintel"]);
 const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
 
-const isPost = (m: MemberSpec) => m.kind === "post" || m.kind === "steelColumn";
 const isPad = (m: MemberSpec) => m.kind === "footing" && m.type === "pad";
-const isLineReceiver = (m: MemberSpec) => RECV_LINE.has(m.kind) || (m.kind === "footing" && m.type !== "pad");
-const isPointReceiver = (m: MemberSpec) => RECV_POINT.has(m.kind) || isPad(m);
+/** a partition carries nothing: what is over it bears on the next thing below */
+export const isPartition = (m: MemberSpec) => m.kind === "wall" && !!m.nonBearing;
+const isLineReceiver = (m: MemberSpec) =>
+  (RECV_LINE.has(m.kind) && !isPartition(m)) || (m.kind === "footing" && m.type !== "pad");
+const isPointReceiver = (m: MemberSpec) => POSTS.has(m.kind) || isPad(m);
 
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const len2 = (v: P2) => Math.hypot(v[0], v[1]);
@@ -211,7 +211,7 @@ export const topAt = (i: Inst, q: P2): number => i.top - liftAt(i, i.b) + liftAt
 function analysisLength(i: Inst, design: ProjectDesign): number {
   const L = len2(sub(i.b, i.a));
   const res = design.outcomes.get(i.m.id)?.result;
-  if (i.m.kind === "beam") return analysisOf(res)?.analysis.totalLength ?? L;
+  if (i.m.kind === "beam" || i.m.kind === "concreteBeam") return analysisOf(res)?.analysis.totalLength ?? L;
   if (i.m.kind === "steelBeam") return (res as { totalLength?: number } | undefined)?.totalLength ?? L;
   return L;
 }
@@ -223,7 +223,7 @@ function analysisLength(i: Inst, design: ProjectDesign): number {
 export function designSeg(i: Inst, design: ProjectDesign): { a: P2; b: P2; T: number } {
   const L = len2(sub(i.b, i.a));
   const T = analysisLength(i, design);
-  if (i.m.kind !== "beam" && i.m.kind !== "steelBeam") return { a: i.a, b: i.b, T: L };
+  if (!isBeam(i.m)) return { a: i.a, b: i.b, T: L };
   const u: P2 = L > 0 ? [(i.b[0] - i.a[0]) / L, (i.b[1] - i.a[1]) / L] : [1, 0];
   const s0 = i.m.plan?.s0 ?? (L - T) / 2;
   const at = (s: number): P2 => [i.a[0] + u[0] * s, i.a[1] + u[1] * s];
@@ -265,9 +265,9 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
   const u: P2 = L > 0 ? [(i.b[0] - i.a[0]) / L, (i.b[1] - i.a[1]) / L] : [1, 0];
   const at = (s: number): P2 => [i.a[0] + u[0] * s, i.a[1] + u[1] * s];
 
-  if (m.kind === "post" || m.kind === "steelColumn") {
+  if (isPost(m)) {
     out.push({ support: 0, name: rx[0].name, a: i.a, line: false, r: rx[0], ...base });
-  } else if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall" || m.kind === "cfsWall") {
+  } else if (WALLS.has(m.kind) || m.kind === "ledger") {
     rx.forEach((r, k) =>
       out.push(
         r.perFoot
@@ -275,7 +275,7 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
           : { support: k, name: r.name, a: at(clamp(r.x, 0, L)), line: false, r, ...base },
       ),
     );
-  } else if (m.kind === "beam" || m.kind === "steelBeam") {
+  } else if (isBeam(m)) {
     const seg = designSeg(i, design);
     const du: P2 = [(seg.b[0] - seg.a[0]) / (seg.T || 1), (seg.b[1] - seg.a[1]) / (seg.T || 1)];
     rx.forEach((r, k) => {
@@ -290,7 +290,7 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
         zMax: topAt(i, a) + FLUSH_TOL,
       });
     });
-  } else if (AREA.has(m.kind)) {
+  } else if (AREAS.has(m.kind)) {
     const box = areaBox(pl, i.a, i.b);
     const [s0, s1] = box.s;
     const mid = (s0 + s1) / 2;
@@ -324,7 +324,7 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
       edge(s0, 0);
       edge(s1, 0);
       if (rx[1] && m.ridge === "beam") edge(mid, 1, rise, 2);
-    } else if (m.kind === "truss" || m.kind === "woodTruss") {
+    } else if (isTruss(m)) {
       rx.forEach((r, k) => edge(k === 0 ? s0 : k === rx.length - 1 ? s1 : clamp(s0 + r.x, s0, s1), k));
     } else {
       const T = analysisOf(design.outcomes.get(m.id)?.result)?.analysis.totalLength ?? s1 - s0;
@@ -352,7 +352,7 @@ function pointOn(b: Bearing, recv: Inst, design: ProjectDesign): Omit<LinkedLoad
   const q = along(b.a, g.a, g.b);
   if (q.off > PLAN_TOL || q.s < -PLAN_TOL || q.s > g.T + PLAN_TOL) return undefined;
   // two beams meeting end to end (a corner) do not carry each other: the load goes to what is under the corner
-  if ((recv.m.kind === "beam" || recv.m.kind === "steelBeam") && (q.s < CORNER || q.s > g.T - CORNER)) return undefined;
+  if (isBeam(recv.m) && (q.s < CORNER || q.s > g.T - CORNER)) return undefined;
   return { ...base, kind: "point", x: r3(clamp(q.s, 0, g.T)) };
 }
 
@@ -413,8 +413,8 @@ export function entered(recv: MemberSpec, src: MemberSpec): boolean {
   if (recv.kind === "shearWall") return Object.values(recv.top).some((v) => v > 0);
   if (recv.kind === "footing") return recv.extra.length > 0;
   const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string; label: string }[] };
-  if (AREA.has(src.kind)) return ((own.area as { label: string }[]) ?? []).some((a) => !a.label.endsWith(ONE_SHARE));
-  if (STANDING.has(src.kind) && src.kind !== "post" && src.kind !== "steelColumn") return (own.walls?.length ?? 0) > 0;
+  if (AREAS.has(src.kind)) return ((own.area as { label: string }[]) ?? []).some((a) => !a.label.endsWith(ONE_SHARE));
+  if (WALLS.has(src.kind)) return (own.walls?.length ?? 0) > 0;
   return (own.extra ?? []).some((e) => e.kind === "point" && !/^(STAAD\.Pro|ETABS) /.test(e.label));
 }
 
@@ -435,7 +435,8 @@ export const hosted = (w: Inst, all: Inst[]) => !!hostOf(w, all);
 
 export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult {
   const every = instances(p, design);
-  const all = every.filter((i) => !hosted(i, every));
+  const all = every.filter((i) => !hosted(i, every) && i.m.kind !== "lintel");
+  const lintels = every.filter((i) => i.m.kind === "lintel");
   const mark = (id: string) => p.members.find((m) => m.id === id)?.mark ?? id;
   const issues: LoadPathIssue[] = [];
   const notes: string[] = [];
@@ -449,21 +450,25 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const onLine = (r: Inst, b: Bearing) => +(isLineReceiver(r.m) && along(b.a, r.a, r.b).off < FLUSH_TOL);
   const flushRank = (r: Inst, b: Bearing) => (rank(r, b) >= 1000 ? 0 : onLine(r, b) * 500) + rank(r, b);
   const roofBeam = (i: Inst) => i.m.kind === "beam" && ROOF_BEAM.has(i.m.role);
+  /** a ledger is bolted to the side of a wall or beam */
+  const beside = (b: Bearing, recv: Inst, src: Inst) =>
+    src.m.kind === "ledger" && recv.m.id !== src.m.id && recv.bottom < b.z && under(recv, b) > b.z;
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
-    recv.m.id !== src.m.id &&
-    under(recv, b) <= b.zMax + (roofBeam(src) && recv.m.kind === "beam" ? MIXED : 1e-9) &&
-    under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP) &&
-    (b.climb === undefined || Math.abs(topAt(recv, b.b!) - topAt(recv, b.a) - b.climb) < 1);
+    beside(b, recv, src) ||
+    (recv.m.id !== src.m.id &&
+      under(recv, b) <= b.zMax + (roofBeam(src) && recv.m.kind === "beam" ? MIXED : 1e-9) &&
+      under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP) &&
+      (b.climb === undefined || Math.abs(topAt(recv, b.b!) - topAt(recv, b.a) - b.climb) < 1));
 
   // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
   const wallBearing = (b: Bearing, src: Inst) => {
-    if (src.m.kind !== "beam" && src.m.kind !== "steelBeam") return undefined;
-    const ridge = src.m.role === "ridge";
+    if (!isBeam(src.m)) return undefined;
+    const ridge = src.m.kind !== "concreteBeam" && src.m.role === "ridge";
     // near a corner the crossing wall is within reach too: the wall the beam lies in comes first
     const ends = bearingsOf(src, design);
     return all
-      .filter((r) => r.m.id !== src.m.id && STANDING.has(r.m.kind) && r.m.kind !== "post" && r.m.kind !== "steelColumn")
+      .filter((r) => r.m.id !== src.m.id && WALLS.has(r.m.kind))
       .map((r) => {
         const via: RawHit["via"] =
           b.z > r.bottom + 0.5 && r.top > b.zMax ? "jamb" : ridge && b.z > r.top ? "gable" : undefined;
@@ -482,7 +487,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       .sort((x, y) => flushRank(y.r, b) - flushRank(x.r, b))[0];
   // headers drawn as beams inside a wall, by wall: both ends on its jamb studs
   const headers = new Map<Inst, Inst[]>();
-  for (const src of all.filter((i) => i.m.kind === "beam" || i.m.kind === "steelBeam")) {
+  for (const src of all.filter((i) => isBeam(i.m))) {
     const on = bearingsOf(src, design).map((b) => (below(b, src) ? undefined : wallBearing(b, src)));
     if (on.length < 2 || on.some((w) => w?.via !== "jamb" || w.r !== on[0]!.r)) continue;
     headers.set(on[0]!.r, [...(headers.get(on[0]!.r) ?? []), src]);
@@ -509,7 +514,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           link: { ...link, sourceId: src.m.id },
           covered: entered(recv.m, src.m),
         });
-        for (const h of overOpenings(recv, link, weight, range)) {
+        for (const h of [...overOpenings(recv, link, weight, range), ...overLintels(recv, link, range)]) {
           const locs = byRecv.get(h.recv.m.id) ?? new Map();
           byRecv.set(h.recv.m.id, locs);
           locs.set(h.recv.k, [
@@ -548,6 +553,20 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         piece(recv, from, range[1]);
         return out;
       };
+      // a lintel carries what the wall over it takes there, besides the wall: it hands nothing on
+      const overLintels = (recv: Inst, link: Omit<LinkedLoad, "id">, range?: [number, number]): Hit[] =>
+        lintels
+          .filter((r) => WALLS.has(recv.m.kind) && r.top > recv.bottom && r.top < recv.top + 0.1)
+          .flatMap((r): Hit[] => {
+            const ov = range && overlap(b, r, design);
+            const [lo, hi] = ov ? [Math.max(ov[0], range[0]), Math.min(ov[1], range[1])] : [0, 0];
+            if (hi - lo > 0.1) return [{ recv: r, link: lineOn(b, r, lo, hi, design), weight: 0 }];
+            if (!range && link.kind === "point" && pointOn(b, r, design))
+              fail(
+                `lands over the opening of ${r.m.mark}, which is designed for line loads: draw a concrete beam there`,
+              );
+            return [];
+          });
       // in plan below the bearing but at the wrong elevation: name it, it is usually an input slip
       const misfitOf = () =>
         all
@@ -601,13 +620,22 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       }
       const u = along(b.b!, b.a, b.b!).u;
       const pt = (v: number): P2 => [r3(b.a[0] + u[0] * v), r3(b.a[1] + u[1] * v)];
+      // a partition stands on the floor framing or the slab: its weight is in their partition load
+      const onFloor = (q: P2) =>
+        every.some((i) => {
+          if ((!AREAS.has(i.m.kind) && !ON_GRADE.has(i.m.kind)) || Math.abs(i.top - b.z) > MAX_GAP) return false;
+          const { s, c, of } = areaBox(i.m.plan, i.a, i.b);
+          const [v, w] = of(q);
+          return v > s[0] - 0.5 && v < s[1] + 0.5 && w > c[0] - 0.5 && w < c[1] + 0.5;
+        });
       for (const [x, y] of free)
-        if (y - x > 1) fail(`${r3(y - x)} ft of the bearing line has no beam, wall or footing below`, pt(x), pt(y));
+        if (y - x > 1 && !(isPartition(src.m) && onFloor(pt((x + y) / 2))))
+          fail(`${r3(y - x)} ft of the bearing line has no beam, wall or footing below`, pt(x), pt(y));
     }
   }
 
   // design span vs plan length: the reactions land where the design puts them, so a mismatch is an input slip
-  for (const i of all.filter((x) => x.k === 0 && (x.m.kind === "beam" || x.m.kind === "steelBeam"))) {
+  for (const i of all.filter((x) => x.k === 0 && isBeam(x.m))) {
     const L = len2(sub(i.b, i.a));
     const T = analysisLength(i, design);
     const s0 = i.m.plan?.s0;
@@ -630,7 +658,9 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       });
   }
 
-  const carried = new Set(p.members.flatMap((m) => m.links.map((l) => `${l.sourceId}|${l.support}`)));
+  const carried = new Set(
+    p.members.filter((m) => m.kind !== "lintel").flatMap((m) => m.links.map((l) => `${l.sourceId}|${l.support}`)),
+  );
   const existing = new Set(p.members.flatMap((m) => m.links.map((l) => `${m.id}|${l.sourceId}|${l.support}`)));
   const proposals: LinkProposal[] = [];
   for (const [recvId, locs] of byRecv) {
@@ -657,7 +687,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         link: h.link,
         status: existing.has(`${recvId}|${h.src.m.id}|${h.b.support}`)
           ? "exists"
-          : carried.has(`${h.src.m.id}|${h.b.support}`)
+          : h.recv.m.kind !== "lintel" && carried.has(`${h.src.m.id}|${h.b.support}`)
             ? "elsewhere"
             : entered(h.recv.m, h.src.m)
               ? "covered"
@@ -754,7 +784,7 @@ export interface TakedownRow {
  */
 export function takedown(p: Project, design: ProjectDesign): TakedownRow[] {
   return p.members
-    .filter((m) => m.kind === "post" || m.kind === "steelColumn" || m.kind === "footing")
+    .filter((m) => POSTS.has(m.kind) || m.kind === "footing")
     .flatMap((m) => {
       const linked = design.outcomes.get(m.id)?.linked ?? [];
       if (!linked.length) return [];

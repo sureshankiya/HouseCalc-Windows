@@ -4,23 +4,24 @@
  */
 
 import type { ProjectDesign } from "@/engine/project";
+import { AREAS, BEAMS, ON_GRADE, POSTS, WALLS } from "@/lib/kinds";
 import { buildModel3D, type ModelMember } from "@/lib/model3d";
 import { DataTable, SectionHead, Sheet, SheetTitle, TextRow } from "../report/primitives";
 import { footers, titleFields, type SheetMeta } from "./common";
 import { COL, Figure, PhysicalFigure } from "./FrameFigures";
 
-const WALL = new Set(["wall", "cfsWall", "masonryWall", "retainingWall"]);
+const WALL = new Set<string>([...WALLS, "retainingWall"].filter((k) => k !== "shearWall"));
 const FOUNDATION = new Set(["footing", "holdownFooting"]);
-const FRAME = new Set(["beam", "steelBeam", "post", "steelColumn"]);
+const FRAME = new Set<string>([...BEAMS, ...POSTS]);
 const ROWS: [string, (m: ModelMember) => boolean][] = [
-  [
-    "Roof and floor framing",
-    (m) => !WALL.has(m.kind) && !FOUNDATION.has(m.kind) && !FRAME.has(m.kind) && m.kind !== "shearWall",
-  ],
-  ["Beams and headers", (m) => m.kind === "beam" || m.kind === "steelBeam"],
-  ["Posts and columns", (m) => m.kind === "post" || m.kind === "steelColumn"],
+  ["Roof and floor framing", (m) => AREAS.has(m.kind)],
+  ["Beams, headers and ledgers", (m) => BEAMS.has(m.kind) || m.kind === "ledger"],
+  ["Posts and columns", (m) => POSTS.has(m.kind) || m.kind === "guardPost"],
   ["Walls", (m) => WALL.has(m.kind)],
+  ["Lintels and framed openings", (m) => m.kind === "lintel" || m.kind === "cfsOpening"],
   ["Shear walls", (m) => m.kind === "shearWall"],
+  ["Bracing", (m) => m.kind === "angleBrace"],
+  ["Slabs on grade and crawl space", (m) => ON_GRADE.has(m.kind)],
   ["Footings", (m) => m.kind === "footing"],
   ["Footings under shear walls", (m) => m.kind === "holdownFooting"],
 ];

@@ -22,6 +22,8 @@ import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project, WallSpec } from "@/engine/project/schema";
 import { steelShape, type SteelShape } from "@/engine/data/steel";
+import { AREAS, BEAMS, isTruss, POSTS, ROOF, STANDING } from "./kinds";
+import { buildOther, voidOf, voidsIn, wallParts } from "./memberShapes";
 import { areaBox, rafterLines, roofShapes, type RoofShape } from "./roof";
 export { areaBox, areaCorners } from "./roof";
 
@@ -167,8 +169,8 @@ export interface Model3D {
 }
 
 export const NODE_TOL = 0.6; // ft: analytical ends closer than this are one node (eccentric seats, plate offsets)
-const IN = 1 / 12;
-const MAX_PARTS = 2000;
+export const IN = 1 / 12;
+export const MAX_PARTS = 2000;
 
 /** actual dressed section of a nominal sawn size, in (NDS Supplement Table 1A / 1B) */
 export function dressed(size: string): { b: number; d: number } | undefined {
@@ -180,7 +182,7 @@ export function dressed(size: string): { b: number; d: number } | undefined {
 }
 
 /** nominal bar diameter, in (#3 … #11) */
-const barDia = (size: string) => {
+export const barDia = (size: string) => {
   const n = Number(size.replace("#", ""));
   return n > 0 ? n / 8 : 0.5;
 };
@@ -202,13 +204,11 @@ const TJI_FLANGE: Record<string, number> = {
 };
 export const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", ".5").replace("-7/8", ".875"));
 
-const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
+export const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
 /** depth of a sloped piece straight up over its depth square to the slope: sheathing sits on the rafters */
 const steepness = (run: number, rise: number) => (run > 0 ? Math.hypot(run, rise) / run : 1);
 const lerp = (a: Vec, b: Vec, t: number): Vec => add(a, mul([b[0] - a[0], b[1] - a[1], b[2] - a[2]], t));
-
-const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"]);
 
 /** how far end 2 of a sloped beam is above end 1, ft */
 export const beamRise = (m: MemberSpec, length: number) => (m.kind === "beam" ? ((m.pitch ?? 0) * length) / 12 : 0);
@@ -237,7 +237,7 @@ interface ElementDiagrams {
 }
 
 /** diagrams on the element: the governing-combination envelopes, else the unfactored sum of the load types */
-function elementResult(
+export function elementResult(
   analysis: BeamAnalysis,
   diagrams: ElementDiagrams | undefined,
   a: Vec,
@@ -286,7 +286,7 @@ function elementResult(
   };
 }
 
-interface Built {
+export interface Built {
   physical: Stick[];
   panels?: Panel[];
   analytical: Analytical;
@@ -329,6 +329,32 @@ export function sizeTag(m: MemberSpec): string {
       return `${m.t}" ${m.material === "cmu" ? "CMU" : "concrete"} wall`;
     case "retainingWall":
       return `${m.stem.t}" ${m.stem.material === "cmu" ? "CMU" : "concrete"} stem, H = ${fr(m.Hr)}'`;
+    case "concreteBeam":
+      return `${fr(m.b)}x${fr(m.h)} conc. (${m.bottom.count}) ${m.bottom.size} bot., (${m.top.count}) ${m.top.size} top`;
+    case "concreteColumn":
+      return `${fr(m.b)}x${fr(m.h)} conc. (${2 * (m.bars.nb + m.bars.nh) - 4}) ${m.bars.size}`;
+    case "concreteSlab":
+      return `${fr(m.h)}" conc. slab, ${m.bottom.size} @ ${m.bottom.spacing}" o.c.`;
+    case "slabOnGrade":
+      return `${fr(m.h)}" slab on grade, ${m.bars.size} @ ${m.bars.spacing}" o.c. e.w.`;
+    case "cfsWall":
+      return `${m.designation} @ ${m.spacing}" o.c.`;
+    case "cfsOpening":
+      return `${m.head.build === "single" ? "" : "(2) "}${m.head.designation} header`;
+    case "purlin":
+      return `${fr(m.D)}${m.shape}${fr(m.B)}x${m.t.toFixed(3)} @ ${fr(m.spacing)}' o.c.`;
+    case "steelTruss":
+      return `Steel truss @ ${fr(m.spacing)}' o.c.`;
+    case "ledger":
+      return `${m.ledger.size} ${m.ledger.species} ${m.ledger.grade} ledger, ${fr(m.fastener.D)}" ${m.fastener.type === "bolt" ? "bolts" : "lags"} @ ${m.fastener.spacing}" o.c.`;
+    case "lintel":
+      return `${fr(m.b)}x${fr(m.h)} conc. lintel, (${m.bars.count}) ${m.bars.size}`;
+    case "guardPost":
+      return `${m.post.size} ${m.post.species} ${m.post.grade} guard post`;
+    case "angleBrace":
+      return `${m.shape} brace`;
+    case "crawlSpace":
+      return `Crawl space, ${fr(m.area)} sf`;
     default:
       return "";
   }
@@ -358,12 +384,20 @@ function steelPieces(sh: SteelShape, a: Vec, b: Vec, vertical: boolean, side: Ve
   return [piece(off(up, (D - tf) / 2), B, tf), piece(off(up, -(D - tf) / 2), B, tf), piece(web, tw, D - 2 * tf)];
 }
 
-const emptyAnalytical = (): Analytical => ({ lines: [], surfaces: [], supports: [], releases: [], reactions: [] });
+export const emptyAnalytical = (): Analytical => ({
+  lines: [],
+  surfaces: [],
+  supports: [],
+  releases: [],
+  reactions: [],
+});
 
 /** placed beams and bearing walls, so walls do not draw a header a beam member already is and shear walls on a bearing wall are not framed twice */
 export interface PlanContext {
   beams: { a: [number, number]; b: [number, number]; top: number; depth: number }[];
-  walls: { a: [number, number]; b: [number, number]; z: number }[];
+  walls: { a: [number, number]; b: [number, number]; z: number; top?: number; t?: number; stud?: boolean }[];
+  /** openings a lintel or a framed opening makes in a wall; z0 open: down to the base of the wall */
+  voids?: { a: [number, number]; b: [number, number]; z0?: number; z1: number }[];
 }
 
 /** distance of p from the line through a, b and its position along it, ft */
@@ -397,6 +431,8 @@ export function buildMember(
   const res = result as
     { reactions?: { x: number; maxDown: number; maxDownCombo: string; perFoot?: unknown }[] } | undefined;
   const rx = res?.reactions ?? [];
+  const other = buildOther(m, result, ctx);
+  if (other) return other;
 
   if (m.kind === "post") {
     const s = woodSection(m.material);
@@ -535,7 +571,7 @@ export function buildMember(
     const host =
       m.kind === "shearWall" &&
       ctx.walls.find((w) => {
-        if (Math.abs(w.z - z) > 0.1) return false;
+        if (!w.stud || Math.abs(w.z - z) > 0.1) return false;
         const p1 = onLine([x1, y1], w.a, w.b);
         const p2 = onLine([x2, y2], w.a, w.b);
         return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) > -0.5 && Math.max(p1.s, p2.s) < p1.len + 0.5;
@@ -708,7 +744,11 @@ export function buildMember(
     const t = (m.kind === "masonryWall" ? m.t : m.stem.t) * IN;
     const H = m.kind === "masonryWall" ? m.h + (m.parapet ?? 0) : m.stem.height;
     const mat: Mat = (m.kind === "masonryWall" ? m.material : m.stem.material) === "cmu" ? "masonry" : "concrete";
-    physical.push({ a: at(0, z + H / 2), b: at(len, z + H / 2), w: t, d: H, mat });
+    const voids = voidsIn(ctx, [x1, y1], u, len, z, H);
+    for (const [s0, s1, z0, z1] of wallParts(len, H, voids))
+      physical.push({ a: at(s0, z + (z0 + z1) / 2), b: at(s1, z + (z0 + z1) / 2), w: t, d: z1 - z0, mat });
+    for (const v of voids)
+      (an.openings ??= []).push([at(v.s0, z + v.z0), at(v.s1, z + v.z0), at(v.s1, z + v.z1), at(v.s0, z + v.z1)]);
     // vertical bars (a retaining wall's toward the soil face when offset)
     const vd = barDia(vert.size) * IN;
     const faces =
@@ -720,7 +760,16 @@ export function buildMember(
     const zb = m.kind === "retainingWall" ? z - m.footing.h * IN + m.footing.coverBottom * IN : z;
     for (let s = (vert.spacing * IN) / 2; s < len && physical.length < MAX_PARTS; s += vert.spacing * IN)
       for (const f of faces)
-        physical.push({ a: at(s, zb, f), b: at(s, z + H - 2 * IN, f), w: vd, d: vd, yaw, mat: "rebar" });
+        for (const [s0, s1, z0, z1] of voids.length ? wallParts(len, H, voids) : [[0, len, 0, H]])
+          if (s >= s0 && s < s1)
+            physical.push({
+              a: at(s, z0 ? z + z0 + 2 * IN : zb, f),
+              b: at(s, z + z1 - 2 * IN, f),
+              w: vd,
+              d: vd,
+              yaw,
+              mat: "rebar",
+            });
     an.surfaces.push([at(0, z), at(len, z), at(len, z + H), at(0, z + H)]);
     an.lines.push([at(len / 2, z), at(len / 2, z + H)]);
     if (m.kind === "retainingWall") {
@@ -796,7 +845,7 @@ export function buildMember(
     return { physical, analytical: an };
   }
 
-  if (!AREA_KINDS.has(m.kind)) return undefined;
+  if (!AREAS.has(m.kind)) return undefined;
 
   // framing area: one member at each spacing across the rectangle, spanning along dir
   const box = areaBox(pl, [x1, y1], [x2, y2]);
@@ -811,7 +860,7 @@ export function buildMember(
   const mid = (s0 + s1) / 2;
   const span = s1 - s0;
 
-  if (m.kind === "truss" || m.kind === "woodTruss") {
+  if (isTruss(m)) {
     const ch = 3.5 * IN;
     const w = 1.5 * IN;
     const top = (s: number) => z + rise * (1 - Math.abs(s - mid) / (span / 2));
@@ -1051,7 +1100,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     ? [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
     : [0, 0];
 
-  const ctx: PlanContext = { beams: [], walls: [] };
+  const ctx: PlanContext = { beams: [], walls: [], voids: [] };
   for (const m of placed) {
     const pl = m.plan!;
     const a: [number, number] = [pl.x1, pl.y1];
@@ -1064,7 +1113,11 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
         /* unknown shape: not drawn */
       }
     }
-    if (m.kind === "wall") ctx.walls.push({ a, b, z: pl.z });
+    if (m.kind === "wall")
+      ctx.walls.push({ a, b, z: pl.z, top: pl.z + m.plateHeight, t: (dressed(m.size)?.d ?? 5.5) * IN, stud: true });
+    if (m.kind === "masonryWall") ctx.walls.push({ a, b, z: pl.z, top: pl.z + m.h, t: m.t * IN });
+    const v = voidOf(m);
+    if (v) ctx.voids!.push(v);
   }
   const members: ModelMember[] = [];
   const seen = new Map<string, number>();
@@ -1194,7 +1247,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       const base = on.filter((m) => STANDING.has(m.kind)).map((m) => m.plan!.z);
       // no walls or posts: the underside of the level's framing (top of plate), by its typical piece depth
       const bottoms = members
-        .filter((b) => b.levelId === l.id && AREA_KINDS.has(b.kind))
+        .filter((b) => b.levelId === l.id && AREAS.has(b.kind))
         .map((b) => {
           const pcs = b.physical.filter((st) => st.mat !== "sheathing");
           const count = new Map<number, number>();
@@ -1224,8 +1277,6 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     framing,
   };
 }
-
-const ROOF_KINDS = new Set<MemberSpec["kind"]>(["rafter", "truss", "woodTruss"]);
 
 /** framing for the physical view from the lateral model (see Model3D.framing) */
 function frameLateral(
@@ -1356,8 +1407,8 @@ function frameLateral(
   const top = Math.max(...lines.map((w) => w.z0 + w.height), roof.eave);
   const area = { x1: ox, y1: oy, x2: ox + lat.Lx, y2: oy + lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
   const depth = (size: string) => (dressed(size)?.d ?? 7.25) * IN;
-  if (!placed.some((m) => ROOF_KINDS.has(m.kind))) {
-    const rf = p.members.find((m) => ROOF_KINDS.has(m.kind) && m.status !== "existing");
+  if (!placed.some((m) => ROOF.has(m.kind))) {
+    const rf = p.members.find((m) => ROOF.has(m.kind) && m.status !== "existing");
     if (rf?.kind === "rafter") add({ ...rf, plan: { ...area, z: top + depth(rf.size), rise: roof.rise } }, rf.mark);
     else if (rf) add({ ...rf, plan: { ...area, z: top, rise: roof.rise } }, rf.mark);
   }
@@ -1400,17 +1451,16 @@ const fmtR = (v: number) => (Math.round(v * 100) / 100).toFixed(2);
 /** a point along an element, x ft from its start */
 export const alongElement = (e: ElementResult, x: number): Vec => lerp(e.a, e.b, e.total > 0 ? x / e.total : 0);
 
-const STANDING = new Set<MemberSpec["kind"]>(["wall", "shearWall", "post", "steelColumn", "masonryWall"]);
 const LINE_KINDS = new Set<MemberSpec["kind"]>([
+  ...BEAMS,
   "wall",
   "shearWall",
-  "beam",
-  "steelBeam",
   "footing",
   "masonryWall",
+  "cfsWall",
   "retainingWall",
 ]);
-const POINT_KINDS = new Set<MemberSpec["kind"]>(["post", "steelColumn", "footing"]);
+const POINT_KINDS = new Set<MemberSpec["kind"]>([...POSTS, "footing"]);
 
 /** grid lines through the column points and the axis-parallel wall / beam lines (merged within 1 ft) */
 export function gridLines(placed: MemberSpec[], min: Vec, max: Vec): Model3D["grids"] {

@@ -12,6 +12,7 @@
 import { steelShape } from "@/engine/data/steel";
 import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
+import { AREAS, BEAMS, isTruss, ON_GRADE, POSTS, ROOF, STANDING } from "./kinds";
 import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
 import { locations, type P2 } from "./modelEdit";
 import { placeTags, Recorder, type Rect, type TagAsk } from "./noteLayout";
@@ -47,11 +48,11 @@ export interface PlanCut {
   sheet: string;
 }
 
-const FOUNDATION = new Set<string>(["footing", "retainingWall", "holdownFooting"]);
-const STANDING = new Set<string>(["wall", "shearWall", "post", "steelColumn", "masonryWall", "cfsWall"]);
-const POSTS = new Set<string>(["post", "steelColumn"]);
-const AREAS = new Set<string>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss", "steelTruss"]);
-const ROOF = new Set<string>(["rafter", "truss", "woodTruss", "steelTruss"]);
+const FOUNDATION = new Set<string>(["footing", "retainingWall", "holdownFooting", ...ON_GRADE]);
+/** members that belong to the walls of a story */
+const IN_WALLS = new Set<string>(["lintel", "cfsOpening", "angleBrace"]);
+/** a foundation wall this tall encloses a story: it is on the wall layout too */
+const STORY = 6;
 /** lateral model walls carry no stud size */
 const LATERAL_T = 5.5 / 12;
 
@@ -87,7 +88,11 @@ export function describe(m: MemberSpec): string {
     case "steelTruss":
       return "TRUSSES";
     case "wall":
-      return "STUD WALL";
+      return m.nonBearing ? "NON-BEARING STUD WALL" : "BEARING STUD WALL";
+    case "cfsWall":
+      return "STEEL STUD WALL";
+    case "cfsOpening":
+      return "OPENING IN STEEL STUD WALL";
     case "shearWall":
       return "SHEAR WALL";
     case "post":
@@ -100,6 +105,20 @@ export function describe(m: MemberSpec): string {
       return m.material === "cmu" ? "CMU WALL" : "CONCRETE WALL";
     case "retainingWall":
       return "RETAINING WALL";
+    case "concreteBeam":
+      return "CONCRETE BEAM";
+    case "concreteColumn":
+      return "CONCRETE COLUMN";
+    case "concreteSlab":
+      return "CONCRETE FLOOR SLAB";
+    case "slabOnGrade":
+      return "SLAB ON GRADE";
+    case "purlin":
+      return "STEEL PURLINS";
+    case "lintel":
+      return "CONCRETE LINTEL";
+    case "angleBrace":
+      return "STEEL BRACING";
     default:
       return m.kind.replace(/([A-Z])/g, " $1").toUpperCase();
   }
@@ -171,7 +190,11 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   const framing: Loc[][] = levels.map(() => []);
   for (const l of locs) {
     const i = idx.get(l.m.levelId) ?? 0;
-    if (FOUNDATION.has(l.m.kind) || (l.m.kind === "masonryWall" && i === 0)) fnd.push(l);
+    if (l.m.kind === "masonryWall" && i === 0) {
+      fnd.push(l);
+      if (l.m.h >= STORY) walls[0].push(l);
+    } else if (FOUNDATION.has(l.m.kind)) fnd.push(l);
+    else if (IN_WALLS.has(l.m.kind)) walls[i].push(l);
     // crawl-space posts (base below the first floor): foundation plan only
     else if (POSTS.has(l.m.kind) && i === 0 && l.z < 0) fnd.push(l);
     else if (STANDING.has(l.m.kind)) {
@@ -181,7 +204,7 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     // headers on the framing plan of the floor or roof they carry (walls of their story drawn below it)
     else if (l.m.kind === "beam" && l.m.role === "header") framing[Math.min(i + 1, n - 1)].push(l);
     // a framed first floor (over a crawl space): its own framing plan
-    else if (i === 0 && (AREAS.has(l.m.kind) || l.m.kind === "beam" || l.m.kind === "steelBeam")) framing[0].push(l);
+    else if (i === 0 && (AREAS.has(l.m.kind) || BEAMS.has(l.m.kind))) framing[0].push(l);
     else if (i === 0) fnd.push(l);
     else framing[i].push(l);
   }
@@ -334,7 +357,7 @@ function notesFor(
     "PROVIDE SOLID BLOCKING AT ALL BEARING POINTS AND OVER BEAMS AND WALLS BELOW.",
     "BEAMS AND HEADERS: FULL BEARING ON POSTS OR STUDS BELOW; CONNECTORS PER HARDWARE SCHEDULE.",
     ...(roof ? ["PROVIDE HURRICANE TIES AT EACH RAFTER / TRUSS-TO-WALL CONNECTION PER HARDWARE SCHEDULE."] : []),
-    ...(items.some((l) => l.m.kind === "truss" || l.m.kind === "woodTruss")
+    ...(items.some((l) => isTruss(l.m) && l.m.kind !== "steelTruss")
       ? [
           "TRUSSES DESIGNED BY THE MANUFACTURER; SUBMIT SIGNED TRUSS CALCULATIONS AND LAYOUT TO THE ENGINEER FOR REVIEW.",
         ]
@@ -382,7 +405,8 @@ function extents(s: PlanSheet): [number, number, number, number] {
       const L = (l.m.L ?? l.m.B) / 2;
       pt(l.a[0] - B, l.a[1] - L);
       pt(l.a[0] + B, l.a[1] + L);
-    } else if (AREAS.has(l.m.kind)) for (const v of areaCorners(areaBox(l.m.plan, l.a, l.b))) pt(...v);
+    } else if (AREAS.has(l.m.kind) || ON_GRADE.has(l.m.kind))
+      for (const v of areaCorners(areaBox(l.m.plan, l.a, l.b))) pt(...v);
     else {
       pt(...l.a);
       pt(...l.b);
@@ -530,8 +554,10 @@ export function drawPlan(
   for (const l of s.walls) drawLateral(v, l, P, mid, false);
   for (const l of s.shear) drawLateral(v, l, P, mid, false);
   // areas first so beams, posts and tags draw over the repetitive members
-  const order = [...s.items].sort((a, b) => Number(AREAS.has(b.m.kind)) - Number(AREAS.has(a.m.kind)));
-  for (const l of order) drawMember(v, l, P, k, mid, false, markOf(l));
+  const layer = (l: Loc) => (ON_GRADE.has(l.m.kind) ? 0 : AREAS.has(l.m.kind) ? 1 : 2);
+  const order = [...s.items].sort((a, b) => layer(a) - layer(b));
+  const lintels = s.items.filter((l) => l.m.kind === "lintel" || l.m.kind === "cfsOpening");
+  for (const l of order) drawMember(v, l, P, k, mid, false, markOf(l), lintels);
   // the section markers first: the tags keep clear of them
   drawCuts(v, w, cuts, P, [ex0, ey0, ex1, ey1], k);
   placeTags(w, [area.x0, area.y0, area.x1, area.y1], v.tags, "S-ANNO-SYMB");
@@ -788,7 +814,44 @@ function drawLateral(w: Marked, l: ModelWall, P: Map2, mid: P2, hidden: boolean)
   if (shear && !hidden) tagBeside(w, P, a, b, mid, 0.3, l.label, "hex", true);
 }
 
-function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean, mark = l.m.mark) {
+/** ft along the wall of the openings other members make in it */
+function gapsIn(l: Loc, openings: Loc[]): [number, number][] {
+  const L = len(sub(l.b, l.a)) || 1;
+  const u: P2 = [(l.b[0] - l.a[0]) / L, (l.b[1] - l.a[1]) / L];
+  return openings.flatMap((o) => {
+    const [p, q] = [o.a, o.b].map((v) => {
+      const d = sub(v, l.a);
+      return { s: d[0] * u[0] + d[1] * u[1], off: Math.abs(d[0] * u[1] - d[1] * u[0]) };
+    });
+    const [s0, s1] = [Math.max(0, Math.min(p.s, q.s)), Math.min(L, Math.max(p.s, q.s))];
+    return p.off < 0.75 && q.off < 0.75 && s1 - s0 > 0.1 ? [[s0, s1] as [number, number]] : [];
+  });
+}
+/** diagonal hatch along a wall t ft thick, `gap` paper inches apart, clear of its openings */
+function hatchWall(w: Pen, l: Loc, P: Map2, k: number, t: number, gaps: [number, number][], both = false) {
+  const L = len(sub(l.b, l.a));
+  if (L < 1e-6) return;
+  const u: P2 = [(l.b[0] - l.a[0]) / L, (l.b[1] - l.a[1]) / L];
+  const n: P2 = [-u[1], u[0]];
+  const at = (s: number, o: number) => P(l.a[0] + u[0] * s + n[0] * o, l.a[1] + u[1] * s + n[1] * o);
+  const step = 0.08 / k;
+  for (let s = step / 2; s + t < L; s += step) {
+    if (gaps.some(([a, b]) => s + t > a && s < b)) continue;
+    w.line("S-WALL-PATT", ...at(s, -t / 2), ...at(s + t, t / 2));
+    if (both) w.line("S-WALL-PATT", ...at(s, t / 2), ...at(s + t, -t / 2));
+  }
+}
+
+function drawMember(
+  w: Marked,
+  l: Loc,
+  P: Map2,
+  k: number,
+  mid: P2,
+  hidden: boolean,
+  mark = l.m.mark,
+  openings: Loc[] = [],
+) {
   const m = l.m;
   const L = hidden ? "S-HIDN" : undefined;
   if (m.kind === "footing" || m.kind === "holdownFooting") {
@@ -823,35 +886,44 @@ function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: bool
   }
   if (m.kind === "masonryWall" || m.kind === "retainingWall") {
     const t = (m.kind === "masonryWall" ? m.t : m.stem.t) / 12;
-    band(w, L ?? "S-WALL", P, l.a, l.b, t);
+    const gaps = hidden ? [] : gapsIn(l, openings);
+    band(w, L ?? "S-WALL", P, l.a, l.b, t, gaps);
     if (!hidden) {
-      // diagonal hatch along the wall
-      const Lft = len(sub(l.b, l.a));
-      const u: P2 = [(l.b[0] - l.a[0]) / Lft, (l.b[1] - l.a[1]) / Lft];
-      const n: P2 = [-u[1], u[0]];
-      const step = 0.08 / k;
-      for (let s = step / 2; s + t < Lft; s += step) {
-        const p = P(l.a[0] + u[0] * s - (n[0] * t) / 2, l.a[1] + u[1] * s - (n[1] * t) / 2);
-        const q = P(l.a[0] + u[0] * (s + t) + (n[0] * t) / 2, l.a[1] + u[1] * (s + t) + (n[1] * t) / 2);
-        w.line("S-WALL-PATT", ...p, ...q);
-      }
+      const cmu = (m.kind === "masonryWall" ? m.material : m.stem.material) === "cmu";
+      hatchWall(w, l, P, k, t, gaps, cmu);
       tagBeside(w, P, l.a, l.b, mid, (t * k) / 2 + 0.1, mark, "box");
     }
     return;
   }
   if (m.kind === "wall" || m.kind === "cfsWall" || m.kind === "shearWall") {
-    const size = m.kind === "wall" ? m.size : m.kind === "shearWall" ? m.stud.size : "2x6";
-    const t = (dressed(size)?.d ?? 5.5) / 12;
+    const size = m.kind === "wall" ? m.size : m.kind === "shearWall" ? m.stud.size : "";
+    const cfs = m.kind === "cfsWall" ? /^(\d+)S/.exec(m.designation)?.[1] : undefined;
+    const t = (cfs ? Number(cfs) / 100 : (dressed(size)?.d ?? 5.5)) / 12;
     const shear = m.kind === "shearWall";
-    band(w, L ?? "S-WALL", P, l.a, l.b, t, [], shear && !hidden);
+    const gaps = hidden
+      ? []
+      : m.kind === "wall"
+        ? m.openings.map((o) => [o.x1, o.x2] as [number, number])
+        : gapsIn(l, openings);
+    band(w, L ?? "S-WALL", P, l.a, l.b, t, gaps, shear && !hidden);
+    // a bearing wall is hatched, a partition left open
+    if (!hidden && !shear && !(m.kind === "wall" && m.nonBearing)) hatchWall(w, l, P, k, t, gaps);
     if (!hidden) tagBeside(w, P, l.a, l.b, mid, (t * k) / 2 + (shear ? 0.3 : 0.1), mark, shear ? "hex" : "box", shear);
     return;
   }
-  if (m.kind === "post" || m.kind === "steelColumn") {
+  if (m.kind === "lintel" || m.kind === "cfsOpening") {
+    // the band of its wall is open there: the lintel over it, dashed, with its mark
+    band(w, "S-HIDN", P, l.a, l.b, (m.kind === "lintel" ? m.b : 5.5) / 12);
+    if (!hidden) tagBeside(w, P, l.a, l.b, mid, 0.2, mark, "box", true);
+    return;
+  }
+  if (POSTS.has(m.kind) || m.kind === "guardPost") {
     let b = 5.5;
     let d = 5.5;
     if (m.kind === "post") ({ b, d } = woodSection(m.material));
-    else {
+    else if (m.kind === "concreteColumn") [b, d] = [m.b, m.h];
+    else if (m.kind === "guardPost") [b, d] = [3.5, 3.5];
+    else if (m.kind === "steelColumn") {
       try {
         const sh = steelShape(m.shape);
         [b, d] = [sh.bf, sh.d];
@@ -864,7 +936,7 @@ function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: bool
     const [x, y] = P(...l.a);
     const layer = L ?? "S-COLS";
     w.rect(layer, x - hb, y - hd, x + hb, y + hd);
-    if (m.kind === "steelColumn" && !hidden)
+    if ((m.kind === "steelColumn" || m.kind === "concreteColumn") && !hidden)
       w.solid(layer, [
         [x - hb, y - hd],
         [x + hb, y - hd],
@@ -882,6 +954,25 @@ function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: bool
     drawArea(w, l, P, hidden);
     return;
   }
+  if (ON_GRADE.has(m.kind)) {
+    if (!hidden) drawOnGrade(w, l, P);
+    return;
+  }
+  if (m.kind === "concreteBeam") {
+    band(w, L ?? "S-BEAM", P, l.a, l.b, m.b / 12);
+    if (!hidden) w.callout(m, P(...l.a), P(...l.b), (m.b / 24) * k + 0.06);
+    return;
+  }
+  if (m.kind === "ledger" && !hidden) {
+    // on the face of its wall, to the left of the line it is drawn on
+    const d = len(sub(l.b, l.a)) || 1;
+    const o = 0.35;
+    const n: P2 = [(-(l.b[1] - l.a[1]) / d) * o, ((l.b[0] - l.a[0]) / d) * o];
+    const [a, b] = [P(l.a[0] + n[0], l.a[1] + n[1]), P(l.b[0] + n[0], l.b[1] + n[1])];
+    w.pline("S-BEAM", [a, b], 0.035);
+    w.callout(m, a, b, 0.06);
+    return;
+  }
   // line members (beams, headers, ridges, ledgers) and anything else placed on plan
   const a = P(...l.a);
   const b = P(...l.b);
@@ -895,6 +986,27 @@ function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: bool
     w.pline("S-BEAM", [a, b], 0.035);
     w.callout(m, a, b, 0.06);
   }
+}
+
+/** a slab on grade or a crawl space: its outline, the control joints, the callout across the middle */
+function drawOnGrade(w: Marked, l: Loc, P: Map2) {
+  const { s, c, at } = areaBox(l.m.plan, l.a, l.b);
+  const q = areaCorners(areaBox(l.m.plan, l.a, l.b)).map((v) => P(...v));
+  q.forEach((v, i) => w.line("S-HIDN", ...v, ...q[(i + 1) % 4]));
+  if (l.m.kind === "slabOnGrade" && l.m.joints > 0) {
+    const [S, C] = [s[1] - s[0], c[1] - c[0]];
+    const [ns, nc] = [S, C].map((v) => Math.ceil(v / (l.m as { joints: number }).joints - 1e-6));
+    for (let i = 1; i < ns; i++) {
+      const x = s[0] + (S * i) / ns;
+      w.line("S-HIDN", ...P(...at(x, c[0])), ...P(...at(x, c[1])));
+    }
+    for (let i = 1; i < nc; i++) {
+      const y = c[0] + (C * i) / nc;
+      w.line("S-HIDN", ...P(...at(s[0], y)), ...P(...at(s[1], y)));
+    }
+  }
+  const cm = c[0] + (c[1] - c[0]) * 0.42;
+  w.callout(l.m, P(...at(s[0], cm)), P(...at(s[1], cm)), 0.05);
 }
 
 /** a framing area: outline, the members at their spacing, ridge / hips of a roof, span arrow with the callout */
@@ -932,7 +1044,8 @@ function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
   } else {
     const q = areaCorners(box).map((v) => P(...v));
     q.forEach((v, i) => w.line(J, ...v, ...q[(i + 1) % 4]));
-    if (!hidden) for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
+    if (!hidden && m.kind !== "concreteSlab")
+      for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
   }
   if (hidden) return;
   // roof: ridge across the middle of the span, hips from the corners; one slope has neither
@@ -965,7 +1078,7 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
   const S = "S-ANNO-SYMB";
   type Sym = (x0: number, yc: number) => void;
   const bandSym =
-    (layer: string, fill = false, hatch = false): Sym =>
+    (layer: string, fill = false, hatch = 0): Sym =>
     (x0, yc) => {
       const q: P2[] = [
         [x0, yc - 0.05],
@@ -976,12 +1089,29 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
       if (fill) w.solid(layer, q);
       q.forEach((p, i) => w.line(layer, ...p, ...q[(i + 1) % 4]));
       if (hatch)
-        for (let t = 0.05; t < 0.7; t += 0.08) w.line("S-WALL-PATT", x0 + t, yc - 0.05, x0 + t + 0.1, yc + 0.05);
+        for (let t = 0.05; t < 0.6; t += 0.08) {
+          w.line("S-WALL-PATT", x0 + t, yc - 0.05, x0 + t + 0.1, yc + 0.05);
+          if (hatch > 1) w.line("S-WALL-PATT", x0 + t, yc + 0.05, x0 + t + 0.1, yc - 0.05);
+        }
     };
   const postSym: Sym = (x0, yc) => {
     w.rect("S-COLS", x0 + 0.3, yc - 0.06, x0 + 0.42, yc + 0.06);
     w.line("S-COLS", x0 + 0.3, yc - 0.06, x0 + 0.42, yc + 0.06);
     w.line("S-COLS", x0 + 0.3, yc + 0.06, x0 + 0.42, yc - 0.06);
+  };
+  const solidSym: Sym = (x0, yc) =>
+    w.solid("S-COLS", [
+      [x0 + 0.3, yc - 0.06],
+      [x0 + 0.42, yc - 0.06],
+      [x0 + 0.42, yc + 0.06],
+      [x0 + 0.3, yc + 0.06],
+    ]);
+  const material = (l: Loc) =>
+    l.m.kind === "masonryWall" ? l.m.material : l.m.kind === "retainingWall" ? l.m.stem.material : undefined;
+  const foundationWalls = () => {
+    if (s.items.some((l) => material(l) === "concrete"))
+      rows.push([bandSym("S-WALL", false, 1), "CONCRETE WALL, SEE SCHEDULE"]);
+    if (s.items.some((l) => material(l) === "cmu")) rows.push([bandSym("S-WALL", false, 2), "CMU WALL, SEE SCHEDULE"]);
   };
   const rows: [Sym, string][] = [];
   if (s.kind === "foundation") {
@@ -989,14 +1119,25 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
       rows.push([(x0, yc) => w.rect("S-FNDN", x0 + 0.2, yc - 0.08, x0 + 0.52, yc + 0.08), "PAD FOOTING, SEE SCHEDULE"]);
     if (s.items.some((l) => l.m.kind === "footing" && l.m.type === "strip"))
       rows.push([bandSym("S-FNDN"), "CONTINUOUS FOOTING, SEE SCHEDULE"]);
-    if (has("masonryWall", "retainingWall")) rows.push([bandSym("S-WALL", false, true), "CMU / CONCRETE WALL"]);
-    if (has("post", "steelColumn")) rows.push([postSym, "POST / COLUMN ABOVE ON FOOTING"]);
+    foundationWalls();
+    if (has("post")) rows.push([postSym, "WOOD POST ON FOOTING"]);
+    if (has("steelColumn", "concreteColumn")) rows.push([solidSym, "STEEL / CONCRETE COLUMN ON FOOTING"]);
+    if (s.items.some((l) => l.m.kind === "slabOnGrade" && l.m.joints > 0))
+      rows.push([(x0, yc) => w.line("S-HIDN", x0, yc, x0 + 0.7, yc), "EDGE OR CONTROL JOINT OF SLAB ON GRADE"]);
   } else if (s.kind === "walls") {
     if (has("shearWall") || s.shear.length) rows.push([bandSym("S-WALL", true), "SHEAR WALL, SEE SHEAR WALL SCHEDULE"]);
-    if (has("wall", "cfsWall") || s.walls.length) rows.push([bandSym("S-WALL"), "STUD WALL, SEE WALL SCHEDULE"]);
+    if (s.items.some((l) => (l.m.kind === "wall" && !l.m.nonBearing) || l.m.kind === "cfsWall"))
+      rows.push([bandSym("S-WALL", false, 1), "BEARING STUD WALL, SEE WALL SCHEDULE"]);
+    if (s.items.some((l) => l.m.kind === "wall" && l.m.nonBearing) || s.walls.length)
+      rows.push([bandSym("S-WALL"), s.walls.length ? "STUD WALL" : "NON-BEARING STUD WALL"]);
+    foundationWalls();
     if (has("post")) rows.push([postSym, "WOOD POST"]);
+    if (has("steelColumn", "concreteColumn")) rows.push([solidSym, "STEEL / CONCRETE COLUMN"]);
+    if (has("lintel", "cfsOpening")) rows.push([bandSym("S-HIDN"), "LINTEL / HEADER OVER OPENING"]);
   } else {
-    if (has("beam", "steelBeam", "ledger", "lintel"))
+    if (has("concreteBeam")) rows.push([bandSym("S-BEAM"), "CONCRETE BEAM, MARK: SIZE"]);
+    if (has("guardPost")) rows.push([postSym, "GUARD POST"]);
+    if (has("beam", "steelBeam", "ledger"))
       rows.push([
         (x0, yc) =>
           w.pline(
@@ -1007,7 +1148,7 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
             ],
             0.035,
           ),
-        "BEAM / HEADER, MARK: SIZE",
+        "BEAM / HEADER / LEDGER, MARK: SIZE",
       ]);
     if (s.items.some((l) => AREAS.has(l.m.kind)))
       rows.push([

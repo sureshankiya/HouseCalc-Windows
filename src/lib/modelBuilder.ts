@@ -17,6 +17,7 @@
 import { designProject } from "@/engine/project/design";
 import type { FootingSpec, MemberSpec, PostSpec, Project, WallSpec } from "@/engine/project/schema";
 import { newMemberSpec } from "@/engine/project/templates";
+import { BEAMS, FLOORS, WALLS as WALL_KINDS } from "./kinds";
 import {
   autoLink,
   findLoadPath,
@@ -60,8 +61,7 @@ export interface BuildResult {
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
-const FLOORS = new Set<MemberSpec["kind"]>(["joist", "ijoist"]);
-const LINES = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "shearWall", "masonryWall"]);
+const LINES = new Set<MemberSpec["kind"]>([...BEAMS, ...WALL_KINDS]);
 const isBuilt = (m: MemberSpec) => m.description.startsWith(BUILDER_TAG);
 const dist = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 

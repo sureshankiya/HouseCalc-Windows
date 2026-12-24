@@ -9,6 +9,7 @@ import type React from "react";
 import type { Project } from "@/engine/project";
 import { combineCases, vectorOf, type FrameCombo, type LateralCase } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
+import { AREAS, BEAMS, POSTS } from "@/lib/kinds";
 import { areaBox, areaCorners, type Model3D, type ModelMember, type Stick } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
 import { STATUS } from "../report/primitives";
@@ -223,7 +224,7 @@ const seen = (st: Stick): { f: P3[]; j: number }[] => {
 };
 
 const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
-const BIG = new Set(["beam", "steelBeam", "post", "steelColumn", "footing", "masonryWall", "retainingWall"]);
+const BIG = new Set<string>([...BEAMS, ...POSTS, "footing", "masonryWall", "retainingWall"]);
 
 const WALLS = new Set(["wall", "shearWall", "cfsWall"]);
 const CHUNK = 4; // ft: pieces long walls and footings are cut into, so the drawing order stays right along them
@@ -464,7 +465,7 @@ function frameLines(r: FrameResult, opts: { piers?: boolean; light?: boolean } =
 function areaOutlines(p: Project): Prim[] {
   const out: Prim[] = [];
   for (const m of p.members) {
-    if (!m.plan || !["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"].includes(m.kind)) continue;
+    if (!m.plan || !AREAS.has(m.kind)) continue;
     const { x1, y1, z } = m.plan;
     const x2 = m.plan.x2 ?? x1;
     const y2 = m.plan.y2 ?? y1;

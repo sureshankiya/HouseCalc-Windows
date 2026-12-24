@@ -497,6 +497,7 @@ export const schemaKind = (k: NewMemberKind | string) =>
     floorDiaphragm: "diaphragm",
     cmuWall: "masonryWall",
     concreteWall: "masonryWall",
+    partition: "wall",
   })[k] ?? k;
 
 const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
@@ -524,6 +525,7 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/cold.?formed|cfs|metal stud/i, "cfsWall"],
   [/cmu|masonry|block wall/i, "cmuWall"],
   [/concrete wall|stem wall/i, "concreteWall"],
+  [/partition|non-?bearing/i, "partition"],
   [/tie.?in|dowel|adhesive anchor/i, "tieIn"],
   [/wood truss|truss design/i, "woodTruss"],
   [/steel truss/i, "steelTruss"],

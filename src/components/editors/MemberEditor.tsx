@@ -69,6 +69,7 @@ import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { BARS } from "@/engine/design/concrete";
 import { along, onLine } from "@/engine/project/skew";
 import { newId } from "@/engine/project/templates";
+import { AREAS, BEAMS, ON_GRADE, POSTS, ROOF, STANDING } from "@/lib/kinds";
 import { areaBox } from "@/lib/model3d";
 import {
   AddButton,
@@ -533,13 +534,26 @@ const LINE_SOURCES = new Set<MemberSpec["kind"]>([
   "rafter",
   "truss",
   "woodTruss",
+  "steelTruss",
+  "concreteSlab",
+  "purlin",
   "wall",
   "cfsWall",
   "masonryWall",
   "shearWall",
   "ledger",
 ]);
-const LINE_RECEIVERS = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "cfsWall", "masonryWall"]);
+const LINE_RECEIVERS = new Set<MemberSpec["kind"]>([
+  "beam",
+  "steelBeam",
+  "concreteBeam",
+  "wall",
+  "cfsWall",
+  "masonryWall",
+  "retainingWall",
+  "ledger",
+  "lintel",
+]);
 
 function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: (links: LinkedLoad[]) => void }) {
   const sources = p.members.filter((x) => x.id !== m.id && supportCount(x) > 0);
@@ -1773,75 +1787,103 @@ function WallEditor({ p, m, upd }: { p: Project; m: WallSpec; upd: Upd<WallSpec>
           </Field>
         ) : null}
         <DeadField p={p} value={m.self} kinds={["wall"]} onChange={(v) => upd({ self: v })} label="Wall self weight" />
+        <Check
+          label="Non-bearing wall (partition): own weight and the 5 psf interior lateral load"
+          checked={!!m.nonBearing}
+          onChange={(v) =>
+            upd(
+              v
+                ? { nonBearing: true, area: [], walls: [], extra: [], links: [], packs: [], wind: { mode: "none" } }
+                : { nonBearing: undefined },
+            )
+          }
+        />
       </Section>
-      <Section title="Out-of-plane wind (C&C)">
-        <Grid>
-          <Field label="Wind">
-            <Select
-              value={m.wind.mode}
-              options={[
-                { value: "computed", label: "Computed — ASCE 7 Ch. 30" },
-                { value: "entered", label: "Enter pressure" },
-                { value: "none", label: "None (interior wall)" },
-              ]}
-              onChange={(v) => upd({ wind: { ...m.wind, mode: v } })}
-            />
-          </Field>
-          {m.wind.mode === "computed" ? (
-            <Field label="Zone">
-              <Select
-                value={String(m.wind.zone ?? 4)}
-                options={[
-                  { value: "4", label: "Zone 4 (interior)" },
-                  { value: "5", label: "Zone 5 (corner)" },
-                ]}
-                onChange={(v) => upd({ wind: { ...m.wind, zone: v === "5" ? 5 : 4 } })}
-              />
+      {m.nonBearing ? null : (
+        <>
+          <Section title="Out-of-plane wind (C&C)">
+            <Grid>
+              <Field label="Wind">
+                <Select
+                  value={m.wind.mode}
+                  options={[
+                    { value: "computed", label: "Computed — ASCE 7 Ch. 30" },
+                    { value: "entered", label: "Enter pressure" },
+                    { value: "none", label: "None (interior wall)" },
+                  ]}
+                  onChange={(v) => upd({ wind: { ...m.wind, mode: v } })}
+                />
+              </Field>
+              {m.wind.mode === "computed" ? (
+                <Field label="Zone">
+                  <Select
+                    value={String(m.wind.zone ?? 4)}
+                    options={[
+                      { value: "4", label: "Zone 4 (interior)" },
+                      { value: "5", label: "Zone 5 (corner)" },
+                    ]}
+                    onChange={(v) => upd({ wind: { ...m.wind, zone: v === "5" ? 5 : 4 } })}
+                  />
+                </Field>
+              ) : m.wind.mode === "entered" ? (
+                <Field label="Pressure, strength (psf)">
+                  <NumberInput
+                    value={m.wind.psf ?? 0}
+                    min={0}
+                    onChange={(v) => upd({ wind: { ...m.wind, psf: v ?? 0 } })}
+                  />
+                </Field>
+              ) : (
+                <span />
+              )}
+            </Grid>
+            <Field
+              label="Deflection limit h /"
+              hint="IBC Table 1604.3: 120 flexible, 240 brittle, 360 plaster / stucco"
+            >
+              <NumberInput value={m.deflN} min={60} onChange={(v) => upd({ deflN: v ?? 240 })} />
             </Field>
-          ) : m.wind.mode === "entered" ? (
-            <Field label="Pressure, strength (psf)">
-              <NumberInput
-                value={m.wind.psf ?? 0}
-                min={0}
-                onChange={(v) => upd({ wind: { ...m.wind, psf: v ?? 0 } })}
-              />
-            </Field>
-          ) : (
-            <span />
-          )}
-        </Grid>
-        <Field label="Deflection limit h /" hint="IBC Table 1604.3: 120 flexible, 240 brittle, 360 plaster / stucco">
-          <NumberInput value={m.deflN} min={60} onChange={(v) => upd({ deflN: v ?? 240 })} />
-        </Field>
-      </Section>
-      <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
-      <Section title="Other loads">
-        <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
-          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift />
-        </Collapsible>
-      </Section>
-      <Section title={`Stud packs under point loads (${m.packs.length})`}>
-        {m.packs.map((k, i) => (
-          <Grid key={i} cols={4}>
-            <Field label="Label">
-              <TextInput value={k.label ?? ""} onChange={(v) => setPack(i, { label: v })} />
-            </Field>
-            <Field label="At x (ft)">
-              <NumberInput value={k.x} min={0} onChange={(v) => setPack(i, { x: v ?? 0 })} />
-            </Field>
-            <Field label="Studs">
-              <NumberInput value={k.studs} min={1} max={6} step="1" onChange={(v) => setPack(i, { studs: v ?? 2 })} />
-            </Field>
-            <SmallButton tone="danger" title="Remove" onClick={() => upd({ packs: m.packs.filter((_, j) => j !== i) })}>
-              ✕
-            </SmallButton>
-          </Grid>
-        ))}
-        <AddButton onClick={() => upd({ packs: [...m.packs, { x: 0, studs: 2, label: "" }] })}>
-          + Add stud pack
-        </AddButton>
-        <Hint>Each point load (header, beam, post) must have a stud pack within 1 ft.</Hint>
-      </Section>
+          </Section>
+          <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
+          <Section title="Other loads">
+            <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
+              <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift />
+            </Collapsible>
+          </Section>
+          <Section title={`Stud packs under point loads (${m.packs.length})`}>
+            {m.packs.map((k, i) => (
+              <Grid key={i} cols={4}>
+                <Field label="Label">
+                  <TextInput value={k.label ?? ""} onChange={(v) => setPack(i, { label: v })} />
+                </Field>
+                <Field label="At x (ft)">
+                  <NumberInput value={k.x} min={0} onChange={(v) => setPack(i, { x: v ?? 0 })} />
+                </Field>
+                <Field label="Studs">
+                  <NumberInput
+                    value={k.studs}
+                    min={1}
+                    max={6}
+                    step="1"
+                    onChange={(v) => setPack(i, { studs: v ?? 2 })}
+                  />
+                </Field>
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => upd({ packs: m.packs.filter((_, j) => j !== i) })}
+                >
+                  ✕
+                </SmallButton>
+              </Grid>
+            ))}
+            <AddButton onClick={() => upd({ packs: [...m.packs, { x: 0, studs: 2, label: "" }] })}>
+              + Add stud pack
+            </AddButton>
+            <Hint>Each point load (header, beam, post) must have a stud pack within 1 ft.</Hint>
+          </Section>
+        </>
+      )}
       <Section title={`Openings — doors and windows (${m.openings.length})`}>
         {m.openings.map((o, i) => {
           const Lo = o.x2 - o.x1;
@@ -6745,6 +6787,14 @@ function LintelEditor({ p, m, upd }: { p: Project; m: LintelSpec; upd: Upd<Linte
         />
         <Num label="Lintel depth h (in)" value={m.h} fallback={16} min={4} onChange={(v) => upd({ h: v })} />
         <Num label="Width b (in)" value={m.b} fallback={8} min={4} onChange={(v) => upd({ b: v })} />
+        <Field label="Opening height (ft)" hint="In the 3D model; blank: down to the base of the wall">
+          <NumberInput
+            value={m.openingHeight}
+            allowEmpty
+            min={0}
+            onChange={(v) => upd({ openingHeight: v || undefined })}
+          />
+        </Field>
       </Grid>
       <Grid cols={4}>
         <Field label="Bottom bars">
@@ -7535,21 +7585,8 @@ function SlabOnGradeEditor({ p, m, upd }: { p: Project; m: SlabOnGradeSpec; upd:
 /** plan location for the 3D model (ft from the project origin, X east, Y north) */
 function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
-  const area = [
-    "joist",
-    "rafter",
-    "ceilingJoist",
-    "ijoist",
-    "truss",
-    "woodTruss",
-    "concreteSlab",
-    "slabOnGrade",
-  ].includes(m.kind);
-  const point =
-    m.kind === "post" ||
-    m.kind === "steelColumn" ||
-    m.kind === "concreteColumn" ||
-    (m.kind === "footing" && m.type === "pad");
+  const area = AREAS.has(m.kind) || ON_GRADE.has(m.kind);
+  const point = POSTS.has(m.kind) || m.kind === "guardPost" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
   const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (
@@ -7576,7 +7613,7 @@ function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
           {n(
             "z",
-            point || m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
+            (point && m.kind !== "guardPost") || STANDING.has(m.kind) || m.kind === "retainingWall"
               ? "Base elev. (ft)"
               : m.kind === "footing"
                 ? "Top elev. (ft)"
@@ -7597,10 +7634,9 @@ function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
             </Field>
           ) : null}
           {area ? n("angle", "Angle of the area (°)") : null}
-          {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
-          {m.kind === "beam" || m.kind === "steelBeam"
-            ? n("s0", "Design span starts at (ft along; blank = centered)")
-            : null}
+          {ROOF.has(m.kind) ? n("rise", "Peak rise (ft, 0 flat)") : null}
+          {m.kind === "angleBrace" ? n("rise", "Height of the braced bay (ft)") : null}
+          {BEAMS.has(m.kind) ? n("s0", "Design span starts at (ft along; blank = centered)") : null}
           {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
             <Field label="Roof form">
               <Select

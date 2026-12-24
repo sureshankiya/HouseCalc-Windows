@@ -16,9 +16,13 @@ export function levelFor(p: Project, kind: DrawKind, levelId: string): string {
     up.findIndex((l) => l.id === levelId),
     0,
   );
-  if (DRAW_SHAPE[kind] === "area" || ["beam", "header", "ridge", "steelBeam"].includes(kind))
+  if (["pad", "footing", "retainingWall", "slabOnGrade", "crawlSpace"].includes(kind)) return up[0].id;
+  if (
+    DRAW_SHAPE[kind] === "area" ||
+    ["beam", "header", "ridge", "steelBeam", "concreteBeam", "ledger", "guardPost"].includes(kind)
+  )
     return up[Math.max(i, 1)].id;
-  return kind === "pad" || kind === "footing" ? up[0].id : up[Math.min(i, up.length - 2)].id;
+  return up[Math.min(i, up.length - 2)].id;
 }
 
 export function useModelTools(project: Project) {

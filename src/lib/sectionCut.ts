@@ -7,6 +7,7 @@
  * with the first point on the left: a line drawn from left to right on plan looks up the sheet.
  */
 import type { SectionLine } from "@/engine/project/schema";
+import { POSTS } from "./kinds";
 import type { Mat, Model3D, ModelMember, Stick, Vec } from "./model3d";
 import type { P2 } from "./modelEdit";
 
@@ -14,8 +15,7 @@ import type { P2 } from "./modelEdit";
 export const VIEW_DEPTH = 2.5;
 /** posts, columns and their pads are drawn as far as they can be seen: they carry the beams the section cuts */
 const isPost = (m: ModelMember) =>
-  m.kind === "post" ||
-  m.kind === "steelColumn" ||
+  POSTS.has(m.kind) ||
   (m.kind === "footing" &&
     Math.abs(m.physical[0].b[2] - m.physical[0].a[2]) >
       Math.abs(m.physical[0].b[0] - m.physical[0].a[0]) + Math.abs(m.physical[0].b[1] - m.physical[0].a[1]));

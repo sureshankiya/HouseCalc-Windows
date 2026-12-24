@@ -154,10 +154,10 @@ function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: stri
       />
       {sc.windPlf > 0 ? (
         <TR
-          desc="Out-of-plane wind (strength level)"
+          desc={r.interior ? "Interior lateral load, out of plane" : "Out-of-plane wind (strength level)"}
           expr={
             <>
-              w<sub>W</sub>
+              w<sub>{r.interior ? "L" : "W"}</sub>
               {eq(`${f1(sc.windPlf)} lb/ft`)} on l = {f3(r.studLength)} ft
             </>
           }
@@ -187,7 +187,7 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
     <Frame
       m={m}
       r={r}
-      title={`Wood stud bearing wall design (${m.cycle.nds})`}
+      title={`Wood stud ${w.nonBearing ? "non-bearing" : "bearing"} wall design (${m.cycle.nds})`}
       subtitle={
         <>
           In accordance with ANSI/AWC {m.cycle.nds} using the ASD method — member {index} of {total}: {r.mark}
@@ -275,6 +275,14 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
           ) : null}
           <TR desc="Design pressure (strength level)" expr={<>p{eq(`${f2(r.wind.p)} psf`)}</>} />
         </>
+      ) : r.interior ? (
+        <>
+          <SectionHead title="Out-of-plane lateral load — IBC §1607.16" />
+          <TR
+            desc="Interior walls and partitions, minimum horizontal"
+            expr={<>p{eq(`${f2(r.interior)} psf`)} (live load)</>}
+          />
+        </>
       ) : (
         <TextRow italic>No out-of-plane wind on this wall (interior wall or wind not applied).</TextRow>
       )}
@@ -294,7 +302,12 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
         />
       ))}
       {r.kings.map((p) => (
-        <StudBlock key={p.label} r={r} sc={p} title={`${p.label} — wind from half the opening`} />
+        <StudBlock
+          key={p.label}
+          r={r}
+          sc={p}
+          title={`${p.label} — ${r.interior ? "lateral load" : "wind"} from half the opening`}
+        />
       ))}
       {r.headers.map((h) => {
         const o = h.opening;
@@ -346,12 +359,16 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
           </div>
         );
       })}
-      {r.wind ? (
+      {r.wind || r.interior ? (
         <>
           <SectionHead title="Out-of-plane deflection — IBC Table 1604.3" />
           <TR
-            desc="Service wind on the stud (0.42 × C&C)"
-            expr={<>w = 0.42 × p × s{eq(`${f2(r.deflection.w)} lb/ft`)}</>}
+            desc={r.interior ? "Lateral load on the stud" : "Service wind on the stud (0.42 × C&C)"}
+            expr={
+              <>
+                w = {r.interior ? "" : "0.42 × "}p × s{eq(`${f2(r.deflection.w)} lb/ft`)}
+              </>
+            }
           />
           <TR
             desc="First-order deflection"
@@ -421,7 +438,14 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
       <SpecificNotes flags={r.flags} />
       <LimitationNotes
         notes={[
-          "Each ASCE 7 §2.4 ASD combination checked with its C_D; wind acts out of plane on the studs only in the wind combinations.",
+          r.interior
+            ? "Each ASCE 7 §2.4 ASD combination checked with its C_D; the interior lateral load acts as a live load."
+            : "Each ASCE 7 §2.4 ASD combination checked with its C_D; wind acts out of plane on the studs only in the wind combinations.",
+          ...(w.nonBearing
+            ? [
+                "Top plate held 1/2 in. clear of the framing above and laterally tied to it, so the wall takes no floor or roof load.",
+              ]
+            : []),
           "Studs are pinned at the plates; the governing segment of the wall is checked for the typical stud.",
           "In-plane shear (shear-wall action) is checked on the shear wall sheets.",
         ]}

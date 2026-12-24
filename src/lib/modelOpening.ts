@@ -8,6 +8,7 @@
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { nextMark } from "@/engine/project/marks";
 import { duplicateMember, newMemberSpec } from "@/engine/project/templates";
+import { AREAS, BEAMS, isTruss, WALLS } from "./kinds";
 import { instances, MAX_GAP, ONE_SHARE, topAt } from "./loadPath";
 import { areaBox, ijoistDepth } from "./model3d";
 import { cutItems } from "./modelDraw";
@@ -20,8 +21,7 @@ type Beam = Extract<MemberSpec, { kind: "beam" }>;
 type Range = [number, number];
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
-const AREAS = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
-const LINES = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "shearWall", "masonryWall"]);
+const LINES = new Set<MemberSpec["kind"]>([...BEAMS, ...WALLS]);
 /** an edge of the opening this close to an edge of the framing is on it, ft */
 const EDGE = 0.5;
 const MIN = 1;
@@ -57,8 +57,10 @@ export function cutOpening(
 ): { project: Project; refs: LocRef[]; headers: string[]; trimmers: string[]; tails: string[] } {
   const l = locations(p).find((x) => sameLoc(x, ref));
   if (!l || !AREAS.has(l.m.kind)) throw new Error("Draw the opening over joists or rafters");
-  if (l.m.kind === "truss" || l.m.kind === "woodTruss")
+  if (isTruss(l.m))
     throw new Error(`${l.m.mark} are trusses: they are not cut. The truss manufacturer frames the opening`);
+  if (l.m.kind === "concreteSlab" || l.m.kind === "purlin")
+    throw new Error(`${l.m.mark}: the opening tool cuts wood framing. Draw the slab or purlins around the opening`);
   const m = l.m as Framing;
   const pl = m.plan!;
   const roof = m.kind === "rafter" && (pl.rise ?? 0) > 0;

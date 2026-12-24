@@ -21,6 +21,7 @@ import { defaultLateral } from "@/engine/project/lateral";
 import type { LateralSpec, MemberSpec, Project, ShearWallSpec } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
 import { onLine } from "@/engine/project/skew";
+import { AREAS, ROOF, WALLS } from "./kinds";
 import { hostOf } from "./loadPath";
 import { ownMark } from "./modelDraw";
 import { areaBox, areaCorners } from "./model3d";
@@ -42,12 +43,10 @@ const SKEW = 0.05;
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
-const WALLS = new Set<MemberSpec["kind"]>(["wall", "shearWall", "masonryWall"]);
-const ROOFS = new Set<MemberSpec["kind"]>(["rafter", "woodTruss", "truss"]);
-const FLOORS = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist"]);
 const ORDINAL = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
 
-const heightOf = (m: MemberSpec) => (m.kind === "wall" ? m.plateHeight : "h" in m ? Number(m.h) : 0);
+const heightOf = (m: MemberSpec) =>
+  m.kind === "wall" ? m.plateHeight : m.kind === "cfsWall" ? m.height : "h" in m ? Number(m.h) : 0;
 /** across a line: its plan position; along it: where a wall starts and ends */
 const across = (l: Located, dir: Dir) => (dir === "X" ? (l.a[1] + l.b[1]) / 2 : (l.a[0] + l.b[0]) / 2);
 const span = (l: Located, dir: Dir): [number, number] => {
@@ -105,7 +104,7 @@ interface Area extends Located {
 }
 const areasOf = (p: Project, structureId: string | undefined, roofs = roofShapes(p)): Area[] =>
   locations(p)
-    .filter((l) => (ROOFS.has(l.m.kind) || FLOORS.has(l.m.kind)) && l.m.structureId === structureId)
+    .filter((l) => AREAS.has(l.m.kind) && l.m.structureId === structureId)
     .map((l) => {
       const { s, c, u } = areaBox(l.m.plan, l.a, l.b);
       return {
@@ -172,13 +171,17 @@ function areaItems(p: Project, areas: Area[], pitch: number, top: boolean): Weig
     };
     const { m } = a;
     if (m.kind === "rafter") add("Roof", { basis: "sloped", ...m.dead });
-    else if (m.kind === "woodTruss") {
+    else if (m.kind === "woodTruss" || m.kind === "steelTruss") {
       add("Roof", { basis: "sloped", ...m.roofDead });
       add("Ceiling", m.ceilingDead);
     } else if (m.kind === "truss") {
       add("Roof", { assemblyId: first("roof") });
       add("Ceiling", { assemblyId: first("ceiling") });
     } else if (m.kind === "ceilingJoist") add("Ceiling", m.dead);
+    else if (m.kind === "concreteSlab") {
+      add(top ? "Roof" : "Floor", { psf: r3((150 * m.h) / 12) });
+      add(top ? "Roof" : "Floor", m.dead);
+    } else if (m.kind === "purlin") add("Roof", { psf: m.deadPsf });
     else if (m.kind === "joist" || m.kind === "ijoist")
       add(top || assembly(m.dead.assemblyId)?.kind === "roof" ? "Roof" : "Floor", m.dead);
   }
@@ -219,7 +222,9 @@ function wallItems(p: Project, floor: { walls: Wall[] }, height: number, where: 
     const ref =
       w.m.kind === "masonryWall"
         ? { psf: r3(masonryWeight(w.m)) }
-        : { assemblyId: (w.m as Of<"wall">).self.assemblyId, psf: (w.m as Of<"wall">).self.psf };
+        : w.m.kind === "cfsWall"
+          ? { assemblyId: p.assemblies.find((a) => a.kind === "wall")?.id }
+          : { assemblyId: (w.m as Of<"wall">).self.assemblyId, psf: (w.m as Of<"wall">).self.psf };
     if (!ref.assemblyId && !ref.psf) continue;
     const inside = inner(ref.assemblyId);
     drawn[+inside] += w.len;
@@ -299,7 +304,7 @@ export function lateralFromModel(given: Project): { project: Project; notes: str
   const areas = areasOf(p, structureId);
 
   // plan size: the outline of the walls and the roofs over them
-  const roofs = areas.filter((a) => ROOFS.has(a.m.kind));
+  const roofs = areas.filter((a) => ROOF.has(a.m.kind));
   const extent = (c: 0 | 1, from: Located[]) => from.flatMap((l) => [l.a[c], l.b[c]]);
   const [x, y] = ([0, 1] as const).map((c) => {
     const v = [...extent(c, walls), ...roofs.flatMap((l) => areaCorners(areaBox(l.m.plan, l.a, l.b)).map((q) => q[c]))];

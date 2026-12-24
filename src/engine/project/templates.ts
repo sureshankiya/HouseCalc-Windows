@@ -59,6 +59,7 @@ export type NewMemberKind =
   | "ridge"
   | "truss"
   | "wall"
+  | "partition"
   | "post"
   | "connector"
   | "footing"
@@ -109,6 +110,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   ridge: "Ridge beam (RB)",
   truss: "Truss — imported reactions (T)",
   wall: "Stud bearing wall (W)",
+  partition: "Stud non-bearing wall, partition (W)",
   post: "Post (P)",
   connector: "Connector / hanger / tie (CN)",
   footing: "Continuous footing (F)",
@@ -163,7 +165,9 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         ? "masonryWall"
         : kind === "woodTruss"
           ? "truss"
-          : kind;
+          : kind === "partition"
+            ? "wall"
+            : kind;
   const base = {
     id: newId(),
     mark: nextMark(p, key, lvNo),
@@ -283,12 +287,13 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         plate: { species: "DF-L", grade: "No.2", size: "2x6" },
       } satisfies TrussSpec;
     case "wall":
+    case "partition":
       return {
         kind: "wall",
         ...base,
         species: "DF-L",
         grade: "Stud",
-        size: "2x6",
+        size: kind === "wall" ? "2x6" : "2x4",
         spacing: 16,
         plateHeight: 9,
         topPlates: 2,
@@ -299,10 +304,11 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         area: [],
         walls: [],
         extra: [],
-        wind: { mode: "computed", zone: 4 },
+        wind: kind === "wall" ? { mode: "computed", zone: 4 } : { mode: "none" },
         deflN: 240,
         packs: [],
         openings: [],
+        ...(kind === "partition" ? { nonBearing: true } : {}),
       } satisfies WallSpec;
     case "post":
       return {

@@ -36,7 +36,9 @@ const MEMBER_ICON: LucideIcon[] = [
   icon("column", "M9 4h6v14H9z", "M5 21h14", "M7 18h10"),
   icon("wall", "M3 4h18v16H3z", "M8 4v16", "M12 4v16", "M16 4v16"),
   icon("joists", "M7 5h14l-4 14H3z", "M10.5 5l-4 14", "M14 5l-4 14", "M17.5 5l-4 14"),
+  icon("slab", "M2 9l10-5 10 5-10 5z", "M2 9v4l10 5 10-5V9"),
   icon("footing", "M9 3h6v9H9z", "M4 12h16v7H4z"),
+  icon("more", "M4 5v15", "M20 5v15", "M4 5h16", "M4 20L20 5"),
 ];
 const SECTION_ICON = icon(
   "section",

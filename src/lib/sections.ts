@@ -10,6 +10,7 @@ import type { ProjectDesign } from "@/engine/project";
 import type { MemberSpec, Project, SectionLine } from "@/engine/project/schema";
 import type { Pen } from "./dxf";
 import { describe, levelName, sizeText, tag, tagSize, upper } from "./framingPlans";
+import { AREAS, FLOORS, ROOF, WALLS } from "./kinds";
 import { buildModel3D, type Model3D } from "./model3d";
 import type { P2 } from "./modelEdit";
 import { gradeOf } from "./modelSetup";
@@ -50,10 +51,6 @@ const IN = 1 / 12;
 const CONCRETE = new Set(["concrete", "masonry"]);
 const PANEL = new Set(["sheathing", "gypsum"]);
 const FOOTINGS = new Set<string>(["footing", "holdownFooting", "retainingWall"]);
-const WALLS = new Set<string>(["wall", "shearWall", "masonryWall", "cfsWall"]);
-const REPEATED = new Set<string>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss", "steelTruss"]);
-const FLOOR = new Set<string>(["joist", "ijoist"]);
-const ROOF = new Set<string>(["rafter", "truss", "woodTruss", "steelTruss"]);
 
 const range = (v: number[]): P2 => [Math.min(...v), Math.max(...v)];
 const boundsOf = (pts: P2[]): Rect => {
@@ -85,7 +82,7 @@ function viewOf(p: Project, model: Model3D, line: SectionLine, fails: (id: strin
     if (!spec) return undefined;
     if (fails(id)) failing.add(spec.mark);
     // the sheathing of a floor or roof is not where its framing is pointed at
-    if (mat === "rebar" || (mat === "gypsum" && WALLS.has(spec.kind)) || (PANEL.has(mat) && REPEATED.has(spec.kind)))
+    if (mat === "rebar" || (mat === "gypsum" && WALLS.has(spec.kind)) || (PANEL.has(mat) && AREAS.has(spec.kind)))
       return undefined;
     const s = shown.get(id) ?? { spec, marks: [spec.mark], cut: [], lines: [] };
     shown.set(id, s);
@@ -153,7 +150,7 @@ function viewOf(p: Project, model: Model3D, line: SectionLine, fails: (id: strin
   const ends = z === undefined || !concrete.length ? undefined : faces(z);
 
   let slab: SectionView["slab"];
-  const raised = all.some((s) => FLOOR.has(s.spec.kind) && Math.abs(boundsOf(pointsOf(s))[3] - floor) < 1);
+  const raised = all.some((s) => FLOORS.has(s.spec.kind) && Math.abs(boundsOf(pointsOf(s))[3] - floor) < 1);
   if (p.slab && !raised && standing.length) {
     const t = p.slab.thickness * IN;
     const w = standing.map((s) => boundsOf(pointsOf(s)));
@@ -475,7 +472,7 @@ function drawGrids(w: Recorder, v: SectionView, P: (p: P2) => P2, base: number, 
 function drawPitch(w: Recorder, v: SectionView, P: (p: P2) => P2) {
   const slopes: { rise: number; up: number; a: P2; b: P2 }[] = [];
   for (const c of v.cut.cuts) {
-    if (!c.pitch || !PANEL.has(c.mat) || !REPEATED.has(c.m.kind)) continue;
+    if (!c.pitch || !PANEL.has(c.mat) || !AREAS.has(c.m.kind)) continue;
     // the top edge, left to right
     const pts = [...c.poly].sort((a, b) => a[0] - b[0]);
     const pick = (s: number) => pts.filter((q) => Math.abs(q[0] - s) < 0.1).reduce((a, b) => (b[1] > a[1] ? b : a));
@@ -595,11 +592,11 @@ function notesOf(v: SectionView, P: (p: P2) => P2, k: number, refs?: Map<string,
       })
       .map(boundsOf);
     let tips: NoteAsk["tips"] = [];
-    if (REPEATED.has(s.spec.kind) && polys.length > 2) {
+    if (AREAS.has(s.spec.kind) && polys.length > 2) {
       // one of a row: near an end of it first
       const row = [...polys].sort((a, b) => a[0] - b[0]);
       tips = [0.1, 0.9, 0.25, 0.75, 0.5].flatMap((f) => faces(row[Math.round(f * (row.length - 1))], "y"));
-    } else if (polys.length && !REPEATED.has(s.spec.kind))
+    } else if (polys.length && !AREAS.has(s.spec.kind))
       tips = [...polys]
         .sort((a, b) => (b[2] - b[0]) * (b[3] - b[1]) - (a[2] - a[0]) * (a[3] - a[1]))
         .slice(0, 3)

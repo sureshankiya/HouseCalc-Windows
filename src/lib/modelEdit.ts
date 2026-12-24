@@ -11,6 +11,7 @@
 
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
+import { AREAS, BEAMS, FLOORS, isBeam, isPost, ON_GRADE, STANDING, WALLS } from "./kinds";
 import { instances, liftAt, MAX_GAP, PLAN_TOL, topAt, type Inst } from "./loadPath";
 import { areaBox, dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
@@ -267,7 +268,22 @@ export type DrawKind =
   | "ceilingJoist"
   | "rafter"
   | "woodTruss"
-  | "truss";
+  | "truss"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade"
+  | "partition"
+  | "cfsWall"
+  | "cfsOpening"
+  | "purlin"
+  | "steelTruss"
+  | "ledger"
+  | "lintel"
+  | "retainingWall"
+  | "guardPost"
+  | "angleBrace"
+  | "crawlSpace";
 
 export const DRAW_SHAPE: Record<DrawKind, "point" | "line" | "area"> = {
   beam: "line",
@@ -288,6 +304,21 @@ export const DRAW_SHAPE: Record<DrawKind, "point" | "line" | "area"> = {
   rafter: "area",
   woodTruss: "area",
   truss: "area",
+  concreteBeam: "line",
+  concreteColumn: "point",
+  concreteSlab: "area",
+  slabOnGrade: "area",
+  partition: "line",
+  cfsWall: "line",
+  cfsOpening: "line",
+  purlin: "area",
+  steelTruss: "area",
+  ledger: "line",
+  lintel: "line",
+  retainingWall: "line",
+  guardPost: "point",
+  angleBrace: "line",
+  crawlSpace: "area",
 };
 
 export const DRAW_LABEL: Record<DrawKind, string> = {
@@ -309,9 +340,22 @@ export const DRAW_LABEL: Record<DrawKind, string> = {
   rafter: "Rafters (area)",
   woodTruss: "Trusses — designed (area)",
   truss: "Trusses — by manufacturer (area)",
+  concreteBeam: "Concrete beam",
+  concreteColumn: "Concrete column",
+  concreteSlab: "Concrete floor slab (area)",
+  slabOnGrade: "Slab on grade (area)",
+  partition: "Non-bearing stud wall",
+  cfsWall: "Cold-formed steel stud wall",
+  cfsOpening: "Opening in a steel stud wall",
+  purlin: "Steel purlins (area)",
+  steelTruss: "Steel trusses (area)",
+  ledger: "Ledger",
+  lintel: "Opening with lintel in a concrete wall",
+  retainingWall: "Retaining wall",
+  guardPost: "Guard post",
+  angleBrace: "Steel angle bracing",
+  crawlSpace: "Crawl space (area)",
 };
-
-const STANDING_KINDS = new Set<MemberSpec["kind"]>(["wall", "shearWall", "post", "steelColumn", "masonryWall"]);
 
 export interface DrawOptions {
   /** work plane: the level datum, ft */
@@ -332,6 +376,7 @@ export interface DrawOptions {
 function depthFt(m: MemberSpec): number {
   if ("size" in m && typeof m.size === "string") return (dressed(m.size)?.d ?? 7.25) / 12;
   if (m.kind === "ijoist") return parseFloat(m.depth.replace("-", ".")) / 12 || 1;
+  if (m.kind === "concreteSlab") return m.h / 12;
   return 0;
 }
 
@@ -359,6 +404,23 @@ function sized(m: MemberSpec, a: P2, b: P2, pl: Partial<Plan> | undefined, heigh
         bearing: [m.bearing[0], m.bearing[m.bearing.length - 1] ?? m.bearing[0]],
       } as MemberSpec;
     }
+    case "concreteBeam":
+      return L > 0 ? { ...m, spans: [L] } : m;
+    case "concreteSlab":
+    case "purlin":
+      return ext > 0 ? { ...m, spans: [r3(ext)] } : m;
+    case "steelTruss":
+      return ext > 0 ? { ...m, span: r3(ext) } : m;
+    case "lintel":
+      return L > 0 ? { ...m, opening: L } : m;
+    case "cfsOpening":
+      return L > 0 ? { ...m, width: L, ...(height ? { wallHeight: r3(height) } : {}) } : m;
+    case "angleBrace":
+      return L > 0 ? { ...m, length: r3(Math.hypot(L, pl?.rise ?? height ?? 0)) } : m;
+    case "crawlSpace": {
+      const { s, c } = areaBox(pl, a, b);
+      return { ...m, area: r3((s[1] - s[0]) * (c[1] - c[0])) };
+    }
     case "rafter":
       return ext > 0 ? { ...m, run: r3(pl?.roof === "shed" ? ext : ext / 2) } : m;
     case "woodTruss":
@@ -379,9 +441,11 @@ function sized(m: MemberSpec, a: P2, b: P2, pl: Partial<Plan> | undefined, heigh
     case "shearWall":
       return { ...m, b: L, ...(height ? { h: r3(height) } : {}) };
     case "masonryWall":
-      return { ...m, L };
+      return { ...m, L, ...(height ? { h: r3(height) } : {}) };
     case "post":
     case "steelColumn":
+    case "concreteColumn":
+    case "cfsWall":
       return height ? { ...m, height: r3(height) } : m;
     default:
       return m;
@@ -390,7 +454,9 @@ function sized(m: MemberSpec, a: P2, b: P2, pl: Partial<Plan> | undefined, heigh
 
 /** plan z of a member drawn on a work plane at datum z: base of walls and posts, else top + offset */
 function planZ(m: MemberSpec, o: DrawOptions): number {
-  if (STANDING_KINDS.has(m.kind)) return o.z;
+  if (STANDING.has(m.kind)) return o.z;
+  // a lintel over a 6'-8" opening, unless its top is given
+  if (m.kind === "lintel") return r3(o.z + (o.offset || 6.667 + m.h / 12));
   // rafters: plan z is the top of the rafter over its plate bearing
   return r3(o.z + (o.offset ?? 0) + (m.kind === "rafter" ? depthFt(m) : 0));
 }
@@ -402,8 +468,6 @@ export function toSeg(q: P2, a: P2, b: P2): number {
   const t = L2 > 0 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / L2)) : 0;
   return dist(q, [a[0] + t * d[0], a[1] + t * d[1]]);
 }
-
-const AREA = new Set<MemberSpec["kind"]>(["joist", "ijoist", "ceilingJoist", "rafter", "truss", "woodTruss"]);
 
 /** a plan point within a drawn framing area, or tol (ft) outside it */
 export function inArea({ m, a, b }: { m: MemberSpec; a: P2; b: P2 }, q: P2, tol = 0): boolean {
@@ -428,9 +492,9 @@ export function clearHeight(
   for (const i of all) {
     if (i.m.id === skip || i.bottom < z + 1) continue;
     const pl = i.m.plan!;
-    const over = AREA.has(i.m.kind) ? inArea(i, at, PLAN_TOL) : toSeg(at, i.a, i.b) <= PLAN_TOL;
+    const over = AREAS.has(i.m.kind) ? inArea(i, at, PLAN_TOL) : toSeg(at, i.a, i.b) <= PLAN_TOL;
     // a member standing above starts at its base; anything else at the underside of its pieces
-    if (over) lo = Math.min(lo, STANDING_KINDS.has(i.m.kind) ? pl.z : i.bottom + liftAt(i, at));
+    if (over) lo = Math.min(lo, STANDING.has(i.m.kind) ? pl.z : i.bottom + liftAt(i, at));
   }
   return Number.isFinite(lo) ? r3(lo - z) : undefined;
 }
@@ -479,9 +543,8 @@ export function drawMember(
   const short = box && (box.s[1] - box.s[0] - (box.c[1] - box.c[0]) < 1e-9 ? "X" : box.dir === "X" ? "Y" : "X");
   const area = box ? { dir: o.dir ?? short, angle, roof } : undefined;
   // walls and posts: up to what is drawn above them, else the story height less the floor framing above
-  const h = STANDING_KINDS.has(base.kind)
-    ? (clearOver(p, a, end, o.z) ?? o.height - floorAbove(p, levelId))
-    : undefined;
+  const tall = STANDING.has(base.kind) || base.kind === "angleBrace" || base.kind === "cfsOpening";
+  const h = tall ? (clearOver(p, a, end, o.z) ?? o.height - floorAbove(p, levelId)) : undefined;
   let m = sized(base, a, end, area, h);
   if (m.kind === "footing" && shape === "line") m = { ...m, type: "strip" };
   // roof framing: peak rise from the pitch over half the width (gable), trusses over the span
@@ -495,7 +558,11 @@ export function drawMember(
         ? r3((m.pitch / 12) * (ext / 2))
         : m.kind === "truss"
           ? r3((4 / 12) * (ext / 2))
-          : undefined;
+          : m.kind === "steelTruss"
+            ? m.rise
+            : m.kind === "angleBrace"
+              ? h
+              : undefined;
   const plan: Plan = {
     x1: r3(a[0]),
     y1: r3(a[1]),
@@ -516,16 +583,24 @@ function floorAbove(p: Project, levelId: string): number {
   const me = rows.find((r) => r.id === levelId);
   const up = rows.find((r) => r.structureId === me?.structureId && r.number > (me?.number ?? 0));
   if (!up) return 0;
-  const fl = p.members.find((m) => m.levelId === up.id && m.plan && (m.kind === "joist" || m.kind === "ijoist"));
+  const fl = p.members.find((m) => m.levelId === up.id && m.plan && FLOORS.has(m.kind));
   return fl ? r3(depthFt(fl)) : 0;
 }
 
-const LINE_MEMBERS = new Set(["beam", "steelBeam", "wall", "shearWall", "masonryWall", "retainingWall"]);
+const LINE_MEMBERS = new Set<MemberSpec["kind"]>([
+  ...BEAMS,
+  ...WALLS,
+  "retainingWall",
+  "ledger",
+  "lintel",
+  "angleBrace",
+  "cfsOpening",
+]);
 /** what an existing member's next location needs: one point, two ends or two corners */
 export function shapeOfMember(p: Project, id: string): "point" | "line" | "area" {
   const m = p.members.find((x) => x.id === id);
   if (!m) return "point";
-  if (AREA.has(m.kind)) return "area";
+  if (AREAS.has(m.kind) || ON_GRADE.has(m.kind)) return "area";
   if (LINE_MEMBERS.has(m.kind) || (m.kind === "footing" && m.type === "strip")) return "line";
   return "point";
 }
@@ -816,7 +891,7 @@ export function centreline({ m, a, b }: Inst): { a: P2; b: P2 } {
 export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const inst = all.find((i) => i.m.id === m.id && i.k === 0);
   if (!inst) return undefined;
-  const area = AREA.has(m.kind);
+  const area = AREAS.has(m.kind);
   const me = area ? { ...inst, ...centreline(inst) } : inst;
   const L = dist(me.a, me.b);
   const u: P2 = [(me.b[0] - me.a[0]) / L, (me.b[1] - me.a[1]) / L];
@@ -824,9 +899,8 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const off = (q: P2) => (q[0] - me.a[0]) * u[1] - (q[1] - me.a[1]) * u[0];
   const ts: number[] = [];
   for (const i of all) {
-    if (i.m.id === m.id) continue;
-    const post = i.m.kind === "post" || i.m.kind === "steelColumn";
-    if (post) {
+    if (i.m.id === m.id || (i.m.kind === "wall" && i.m.nonBearing)) continue;
+    if (isPost(i.m)) {
       if (area || i.top < me.bottom + liftAt(me, i.a) - MAX_GAP) continue;
       // a post drawn to the story height still carries the beam it reaches
       if (i.bottom < me.bottom - 1 && Math.abs(off(i.a)) <= PLAN_TOL) ts.push(along(i.a));
@@ -838,12 +912,15 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
       continue;
     const t = Math.max(0, Math.min(1, o1 / (o1 - o2)));
     const x = along(i.a) + t * (along(i.b) - along(i.a));
-    const beam = i.m.kind === "beam" || i.m.kind === "steelBeam";
+    const beam = isBeam(i.m) || i.m.kind === "ledger";
     const flush = area && beam && isFlush(i, me);
     // where they cross: either one may slope
     const here: P2 = [me.a[0] + u[0] * x, me.a[1] + u[1] * x];
     const [mine, top] = [me.bottom + liftAt(me, here), topAt(i, here)];
-    const below = STANDING_KINDS.has(i.m.kind) ? i.bottom < me.bottom - 1 : beam && top <= mine + 0.1;
+    // a slab is cast over the beams under it
+    const seat = m.kind === "concreteSlab" ? me.top : mine;
+    const below =
+      STANDING.has(i.m.kind) || i.m.kind === "retainingWall" ? i.bottom < me.bottom - 1 : beam && top <= seat + 0.1;
     if (top < mine - MAX_GAP || (!below && !flush)) continue;
     if (below || x < 0.5 || x > L - 0.5) ts.push(x);
   }
@@ -866,7 +943,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
   const all = instances(p);
   for (const m of p.members) {
     const pl = m.plan;
-    if (pl && STANDING_KINDS.has(m.kind) && m.kind !== "masonryWall") {
+    if (pl && STANDING.has(m.kind) && m.kind !== "masonryWall") {
       const clear = clearOver(p, [pl.x1, pl.y1], [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], pl.z, m.id, all);
       const h = m.kind === "wall" ? m.plateHeight : m.kind === "shearWall" ? m.h : "height" in m ? m.height : undefined;
       if (clear !== undefined && h !== undefined && Math.abs(clear - h) > tol)
@@ -889,12 +966,16 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
       case "ijoist":
       case "ceilingJoist":
       case "beam":
+      case "concreteBeam":
+      case "concreteSlab":
+      case "purlin":
       case "steelBeam": {
-        const area = AREA.has(m.kind);
+        const area = AREAS.has(m.kind);
         const mm: Spanning = m;
         const found = pl.s0 === undefined ? beamLayout(m, all) : undefined;
-        // the ceiling-joist design has no cantilevers
-        const layout = m.kind === "ceilingJoist" && (found?.left || found?.right) ? undefined : found;
+        // the ceiling-joist and purlin designs have no cantilevers
+        const fixed = m.kind === "ceilingJoist" || m.kind === "purlin";
+        const layout = fixed && (found?.left || found?.right) ? undefined : found;
         const now = [mm.leftCantilever ?? 0, ...m.spans, mm.rightCantilever ?? 0];
         const drawn = layout && [layout.left, ...layout.spans, layout.right];
         if (drawn && (drawn.length !== now.length || drawn.some((v, i) => Math.abs(v - now[i]) > tol))) {
@@ -922,6 +1003,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
         break;
       case "woodTruss":
       case "truss":
+      case "steelTruss":
         add("span", ext, m.span, true);
         break;
       case "wall":
@@ -932,6 +1014,9 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
         break;
       case "masonryWall":
         add("length", L, m.L, true);
+        break;
+      case "lintel":
+        add("opening", L, m.opening, true);
         break;
     }
   }
@@ -944,15 +1029,16 @@ export function setLengthFromModel(p: Project, c: LengthCheck): Project {
   if (c.layout) {
     const { spans, left, right } = c.layout;
     return mapMember(p, c.id, (m) => {
-      if (!("spans" in m && "bearing" in m)) return m;
+      if (!("spans" in m)) return m;
+      const ends = { leftCantilever: left || undefined, rightCantilever: right || undefined };
+      if (!("bearing" in m)) return { ...m, spans, ...(m.kind === "purlin" ? {} : ends) } as MemberSpec;
       const b = m.bearing as unknown[];
       const bearing =
         b.length === spans.length + 1 ? b : [b[0], ...spans.slice(1).map(() => b[1] ?? b[0]), b[b.length - 1]];
       return {
         ...m,
         spans,
-        leftCantilever: left || undefined,
-        rightCantilever: right || undefined,
+        ...ends,
         bearing,
       } as MemberSpec;
     });

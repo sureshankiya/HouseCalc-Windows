@@ -12,6 +12,7 @@ import { nextMark } from "@/engine/project/marks";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec } from "@/engine/project/templates";
 import { passingSizes } from "./autosize";
+import { BEAMS } from "./kinds";
 import { autoLink, ONE_SHARE, unlinked } from "./loadPath";
 import { ownMark } from "./modelDraw";
 import { locations, setLocation, type Located, type LocRef, type P2 } from "./modelEdit";
@@ -91,7 +92,7 @@ const isDrawn = (all: Located[], r: RoofLine) =>
     const q = [0, 1].map((k) => r.a[k] + t * (r.b[k] - r.a[k]));
     return all.some((l) => {
       const L = dist(l.a, l.b);
-      if ((l.m.kind !== "beam" && l.m.kind !== "steelBeam") || L < NEAR) return false;
+      if (!BEAMS.has(l.m.kind) || L < NEAR) return false;
       const s = ((q[0] - l.a[0]) * (l.b[0] - l.a[0]) + (q[1] - l.a[1]) * (l.b[1] - l.a[1])) / L;
       const off = ((q[0] - l.a[0]) * (l.b[1] - l.a[1]) - (q[1] - l.a[1]) * (l.b[0] - l.a[0])) / L;
       return Math.abs(off) < NEAR && s > 0 && s < L && Math.abs(l.z - r.a[2]) < 3 + Math.abs(r.b[2] - r.a[2]);

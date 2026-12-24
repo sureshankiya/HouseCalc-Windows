@@ -28,6 +28,7 @@ import { designProject, type AnyResult, type ProjectDesign } from "@/engine/proj
 import type { MemberSpec, Project, ShearWallSpec } from "@/engine/project/schema";
 import { along } from "@/engine/project/skew";
 import type { FrameModel, FrameResult } from "./frameModel";
+import { BEAMS } from "./kinds";
 import { hostOf, type Inst } from "./loadPath";
 
 export type LateralCase = "WX" | "WY" | "EX" | "EY";
@@ -504,7 +505,7 @@ export function lateralTables(l: FrameLateral, footings: FrameResult["footings"]
   // the small shares of the stud piers beside a wall end are in the design, not in the list
   const forces = (m: MemberCheck) => {
     const big = Math.max(...m.loads.map((x) => Math.abs(x.P!)), 0);
-    return m.kind === "beam" || m.kind === "steelBeam"
+    return BEAMS.has(m.kind)
       ? m.loads
           .filter((x) => Math.abs(x.P!) > 0.1 * big)
           .map((x) => `${n(x.P!)} at ${fmt(x.x!, 2)} ft`)
