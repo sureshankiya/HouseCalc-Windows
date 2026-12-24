@@ -192,7 +192,7 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "steelBeam" && m.collector) ids.add(m.collector.diaphragmId);
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
-  if (m.kind === "holdownFooting") ids.add(m.sourceId);
+  if (m.kind === "holdownFooting") for (const id of [m.sourceId, ...(m.alsoIds ?? [])]) ids.add(id);
   if ((m.kind === "woodConnection" || m.kind === "steelConnection") && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
   if (m.kind === "footing") for (const loc of m.locations ?? []) for (const l of loc.links) ids.add(l.sourceId);
@@ -317,7 +317,18 @@ function shearWallDemand(
   if (s.kind === "shearWall" && s.upliftFrom) {
     const up = outcomes.get(s.upliftFrom)?.result;
     if (!up || up.kind !== "shearWall") throw new Error("Stacked wall above has an error or is not a shear wall");
-    stacked = { mark: up.mark, Ts: up.Tmax.seismic, Tw: up.Tmax.wind, Tu: up.hdAnchor?.Tu ?? 0 };
+    // its shear over its height and the floor depth between the two walls, as a couple of its chords
+    const { demand: d, input: u } = up;
+    const h = (u.h + Math.max(0, story.height - s.h)) / up.arm;
+    stacked = {
+      mark: up.mark,
+      arm: up.arm,
+      E: d.Eh * h + (d.stacked?.E ?? 0),
+      QE: d.QE * h + (d.stacked?.QE ?? 0),
+      W: d.W * h + (d.stacked?.W ?? 0),
+      Ts: up.Tmax.seismic,
+      Tw: up.Tmax.wind,
+    };
   }
   return {
     lineName: lf.line.name,
@@ -555,9 +566,12 @@ function designOne(
         },
       });
     case "holdownFooting": {
-      const src = outcomes.get(m.sourceId)?.result;
-      if (!src) throw new Error(`Shear wall ${markOf(p, m.sourceId)} has an error or is missing`);
-      if (src.kind !== "shearWall") throw new Error(`${src.mark} is not a shear wall`);
+      const [wall, ...more] = [m.sourceId, ...(m.alsoIds ?? [])].map((id) => {
+        const src = outcomes.get(id)?.result;
+        if (!src) throw new Error(`Shear wall ${markOf(p, id)} has an error or is missing`);
+        if (src.kind !== "shearWall") throw new Error(`${src.mark} is not a shear wall`);
+        return src;
+      });
       const sc = p.criteria.soil.class ? soilClass(p.criteria.soil.class) : undefined;
       return designHoldownFooting(ctx, {
         ...m,
@@ -574,7 +588,8 @@ function designOne(
         soilSource: sc
           ? `IBC Table 1806.2, class ${sc.id}`
           : "IBC Table 1806.2 (class not set — 0.25 / 100 psf/ft assumed)",
-        wall: src,
+        wall,
+        more,
       });
     }
     case "woodTruss":

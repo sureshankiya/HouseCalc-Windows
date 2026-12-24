@@ -9,7 +9,6 @@ import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
 import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
-import { buildModel3D } from "@/lib/model3d";
 import {
   AnalyticalFigure,
   AxialFigure,
@@ -17,7 +16,6 @@ import {
   deflCombo,
   Figure,
   MomentFigure,
-  PhysicalFigure,
   RatioFigure,
   RatioLegend,
   ReactionFigure,
@@ -86,7 +84,6 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
     );
 
   const md = r.model;
-  const model3d = buildModel3D(p, design);
   const dc = deflCombo(r);
   const size = Math.max(...md.nodes.map((n) => n.x), 1) - Math.min(...md.nodes.map((n) => n.x));
   // the largest displacement drawn at about 4% of the building plan size
@@ -288,18 +285,9 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         pass={translational.length ? false : true}
       />
 
-      <SectionHead title="3D model" />
-      {model3d ? (
-        <Figure
-          n={1}
-          title="3D physical model (isometric)"
-          note="Members as placed on plan, shaded by material (lumber light, engineered wood and steel darker, concrete and masonry gray); walls as panels; joists, rafters and trusses as lines; grids at the lowest level"
-        >
-          <PhysicalFigure model={model3d} />
-        </Figure>
-      ) : null}
+      <SectionHead title="Analytical model" />
       <Figure
-        n={2}
+        n={1}
         title="3D analytical model (isometric)"
         note="Beams and posts heavy, wall top plates / headers and stud piers light, joist / rafter / truss areas dashed with their span direction; ▲ black: footing support, orange: support added by the frame (warning)"
       >
@@ -359,7 +347,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
 
       {dc ? (
         <Figure
-          n={3}
+          n={2}
           title={`Deflected shape — ${dc.combo.label}`}
           note={`Deflected beams and posts, undeformed model gray; displacements × ${f0(dscale)}; maximum vertical displacement ${f2(Math.abs(dc.max))} in at node ${dc.node + 1}`}
         >
@@ -367,21 +355,21 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         </Figure>
       ) : null}
       <Figure
-        n={4}
+        n={3}
         title="Bending moment, ASD envelope (kip-ft)"
         note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labeled"
       >
         <MomentFigure r={r} />
       </Figure>
       <Figure
-        n={5}
+        n={4}
         title="Shear force, ASD envelope (kips)"
         note="Drawn in each beam's vertical plane, positive up; maximum |V| labeled"
       >
         <ShearFigure r={r} />
       </Figure>
       <Figure
-        n={6}
+        n={5}
         title="Axial compression, ASD envelope (kips)"
         note="Posts, wall piers (stud groups), jamb studs, cripples and gable posts; line weight by the force; posts and the larger forces labeled"
       >
@@ -462,7 +450,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ) : null}
 
       <Figure
-        n={7}
+        n={6}
         title="Footing reactions, maximum down ASD (kips)"
         note="Arrows: frame support reactions; label: sum over the frame supports on each footing, with joist / truss loads that land on it directly"
       >
@@ -497,7 +485,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
 
       <Figure
-        n={8}
+        n={7}
         title="Members by D/C with the 3D frame forces"
         note={
           <>

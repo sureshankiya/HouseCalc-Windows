@@ -502,7 +502,8 @@ export const shearWallSpecSchema = z.object({
     .min(1)
     .max(2),
   stud: z.object({ species: speciesSchema, grade: gradeSchema, size: z.string(), spacing: pos }),
-  endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(4), holeDia: nonneg }),
+  /** built-up post of up to 5 plies (NDS 15.3) */
+  endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(5), holeDia: nonneg }),
   top: z.object({ D: nonneg, L: nonneg, Lr: nonneg, S: nonneg }),
   self: deadRefSchema,
   overturning: z.enum(["full", "endpost"]),
@@ -836,6 +837,8 @@ export const holdownFootingSpecSchema = z.object({
   kind: z.literal("holdownFooting"),
   ...common,
   sourceId: z.string(),
+  /** more shear walls of the line on the same length of footing: one rigid body under all of them */
+  alsoIds: z.array(z.string()).optional(),
   Lf: pos,
   B: pos,
   h: pos,
@@ -1735,6 +1738,8 @@ export const projectSchema = z.object({
   lateral: lateralSchema.optional(),
   /** print the 3D frame analysis sheet in the calculation package (absent / false: the package without it) */
   frameReport: z.boolean().optional(),
+  /** print the 3D structural model sheet (absent / true: when the project has members placed on plan) */
+  modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */
   buildingReport: z.boolean().optional(),
   /** add the framing plans drawn from the 3D model (foundation, wall layout, floor / roof framing) to the permit set */

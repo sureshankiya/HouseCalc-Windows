@@ -1221,6 +1221,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
   const s = r.input;
   const d = r.demand;
   const col = r.compression.col;
+  const F = d.stacked ? " + F_u" : "";
   return (
     <Frame
       m={m}
@@ -1454,14 +1455,25 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           <>
             {rich(
               r.psw
-                ? `T = V h / (C_o ΣL_i) − w_D s / 2 (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o ΣL_i = ${f3(r.psw.Co * r.psw.sumL)} ft; C = V h / (C_o ΣL_i) + w s / 2`
+                ? `T = V h / (C_o ΣL_i) − w_D s / 2${F} (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o ΣL_i = ${f3(r.psw.Co * r.psw.sumL)} ft; C = V h / (C_o ΣL_i) + w s / 2${F}`
                 : s.overturning === "full"
-                  ? `T = (V h − w_D b² / 2) / a, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2`
-                  : `T = V h / b − w_D s / 2 (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2`,
+                  ? `T = (V h − w_D b² / 2) / a${F}, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`
+                  : `T = V h / b − w_D s / 2${F} (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`,
             )}
           </>
         }
       />
+      {d.stacked ? (
+        <TR
+          desc={`Overturning of ${d.stacked.mark} above, chord force`}
+          expr={
+            <>
+              {rich("F_u")}: seismic ρQ<sub>E</sub> {f0(d.stacked.E)} lb, wind W {f0(d.stacked.W)} lb (strength; with
+              the load factor of each combination); w<sub>D</sub> includes the dead load of the walls above
+            </>
+          }
+        />
+      ) : null}
       <DataTable
         caption="Chord forces per ASD combination"
         head={["Combination", "V (lb)", "w gravity (plf)", "T (lb)", "C (lb)"]}
@@ -1500,16 +1512,6 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
             }
             pass={r.holdown.ratio <= 1}
           />
-          {d.stacked ? (
-            <TR
-              desc="Uplift from wall above"
-              expr={
-                <>
-                  {d.stacked.mark}: seismic {f0(d.stacked.Ts)} lb, wind {f0(d.stacked.Tw)} lb (included)
-                </>
-              }
-            />
-          ) : null}
         </>
       ) : null}
       {r.rod && s.rod ? (

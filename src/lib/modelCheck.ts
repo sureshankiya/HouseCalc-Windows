@@ -10,7 +10,7 @@ import { findLoadPath, instances, type Inst } from "./loadPath";
 import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
 
 export interface Finding {
-  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span";
+  kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span" | "Load path";
   refs: LocRef[];
   text: string;
 }
@@ -126,8 +126,22 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     const l = all.filter((v) => v.id === id).sort((a, b) => far(a) - far(b))[0];
     return { id, k: l?.k ?? 0 };
   };
+  const path = findLoadPath(p, design);
+  // a header drawn before headers took the loads over their openings: the wall still has them
+  const bare = new Map(
+    path.proposals
+      .filter((q) => q.status === "elsewhere")
+      .map((q) => p.members.find((m) => m.id === q.receiverId)!)
+      .filter((m) => m.kind === "beam" && !m.links.length && !m.area.length && !m.walls.length && !m.extra.length)
+      .map((m) => [m.id, m]),
+  );
   return [
     ...drawingSlips(p),
+    ...[...bare.values()].map((m) => ({
+      kind: "Load path" as const,
+      refs: [{ id: m.id, k: 0 }],
+      text: `${m.mark} is designed for its own weight only: the loads over its opening are still on the wall. Use Connect the load path in Grids & stories`,
+    })),
     ...throughBeams(instances(p, design)),
     // a member without a design has no reactions, so the load path cannot tell whether it is supported
     ...all
@@ -137,7 +151,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
         refs: [{ id: l.id, k: 0 }],
         text: `${l.m.mark}: ${design.outcomes.get(l.id)!.error}. Its supports are checked once it is designed.`,
       })),
-    ...findLoadPath(p, design).issues.map((i) => ({
+    ...path.issues.map((i) => ({
       kind: i.gap ? ("Not supported" as const) : ("Span" as const),
       refs: [placeOf(i.memberId, i.at)],
       text: `${i.mark}, ${i.support}: ${i.text}${

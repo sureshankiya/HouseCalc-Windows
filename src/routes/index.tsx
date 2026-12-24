@@ -41,7 +41,8 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
-import { buildPackage, frameAvailable, validationItems } from "@/components/report/package";
+import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
+import { buildPackage, frameAvailable, modelAvailable, validationItems } from "@/components/report/package";
 import { MemberEditor } from "@/components/editors/MemberEditor";
 import {
   AssembliesPanel,
@@ -142,6 +143,13 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
     make: padenDriveProject,
     model: true,
     text: "215 Paden Drive ADU loaded (3D model from S-1, S-2, S-3).",
+  },
+  {
+    label: "Two-story",
+    title: "Two-story house on bearing walls, shear walls and strip footings, drawn in 3D",
+    make: twoStoryHouseProject,
+    model: true,
+    text: "Two-story house loaded (3D model on bearing walls, shear walls and strip footings).",
   },
   {
     label: "Truss check",
@@ -778,13 +786,24 @@ function Index() {
                   onClick={() => setFormat("summary")}
                 />
               </RibbonGroup>
-              <RibbonGroup name="Add to the full report">
+              <RibbonGroup name="Add to the report">
                 <Stack>
+                  <CheckCommand
+                    label="3D structural model"
+                    title={
+                      modelAvailable(project)
+                        ? "Full and summary report: the 3D model with its bearing walls, shear walls and foundation"
+                        : "Place at least two walls, beams or posts on plan (3D model tab) to include the 3D structural model"
+                    }
+                    disabled={!modelAvailable(project)}
+                    checked={project.modelReport !== false && modelAvailable(project)}
+                    onChange={(v) => set((p) => ({ ...p, modelReport: v }))}
+                  />
                   <CheckCommand
                     label="3D frame analysis"
                     title={
                       frameAvailable(project)
-                        ? "Add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
+                        ? "Full report: add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
                         : "Place at least two beams or posts on plan (3D model tab) to include the 3D frame analysis"
                     }
                     disabled={!frameAvailable(project)}
@@ -795,7 +814,7 @@ function Index() {
                     label="3D lateral analysis"
                     title={
                       project.lateral?.enabled
-                        ? "Add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
+                        ? "Full report: add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
                         : "Enable the lateral analysis (Loads & criteria tab) to include the building lateral analysis"
                     }
                     disabled={!project.lateral?.enabled}

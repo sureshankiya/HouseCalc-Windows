@@ -101,6 +101,8 @@ export interface Analytical {
   lines: [Vec, Vec][];
   /** wall / panel surfaces (closed polygons) */
   surfaces: Vec[][];
+  /** door and window openings in a wall surface: bottom corners, then top corners */
+  openings?: Vec[][];
   supports: { at: Vec; kind: SupportKind; dir?: Vec }[];
   /** moment releases (pinned member ends) */
   releases: Vec[];
@@ -552,10 +554,14 @@ export function buildMember(
       const beam = ctx.beams.find((bm) => {
         const p1 = onLine(bm.a, [x1, y1], [x2, y2]);
         const p2 = onLine(bm.b, [x1, y1], [x2, y2]);
-        return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) < o.x2 && Math.max(p1.s, p2.s) > o.x1;
+        // of this story: a header over the same opening in the wall above or below is not this one's
+        const inHeight = bm.top > z + 0.5 && bm.top < z + H + 0.5;
+        return inHeight && p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) < o.x2 && Math.max(p1.s, p2.s) > o.x1;
       });
       const hd = beam ? beam.depth : (dressed(o.header ?? "4x8")?.d ?? 7.25) * IN;
       const head = beam ? beam.top - beam.depth : z + nb * P + (o.head ?? 6.833);
+      const base = o.type === "window" ? z + nb * P + (o.sill ?? 0) : z;
+      (an.openings ??= []).push([at(o.x1, base), at(o.x2, base), at(o.x2, head), at(o.x1, head)]);
       if (!beam) physical.push({ a: at(o.x1, head + hd / 2), b: at(o.x2, head + hd / 2), w: t, d: hd, mat: "wood" });
       for (let s = o.x1 + spacing; s < o.x2; s += spacing) if (head + hd < zs1 - 0.1) studAt(s, zs1, head + hd);
       if (o.type === "window" && (o.sill ?? 0) > 0) {

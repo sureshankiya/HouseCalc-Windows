@@ -10,7 +10,8 @@
  * hangers) and at most MAX_GAP below it (floor framing between stacked walls). A receiver below
  * the bearing wins over flush framing, then the highest; a bearing line is shared between the
  * receivers along it. A beam end on a wall line but inside the wall's height (a header) bears on the jamb
- * studs; a ridge beam end above a wall's top plate bears on a post in the gable-end framing.
+ * studs, and the loads of the wall over it are the header's, not the wall's; a ridge beam end above a wall's
+ * top plate bears on a post in the gable-end framing.
  *
  * A typical member placed at several locations takes the links of its most heavily loaded
  * location only (it is designed once, for the governing case).
@@ -163,6 +164,8 @@ export function instances(p: Project, design?: ProjectDesign): Inst[] {
       bottom = Math.min(bottom, st.a[2] - h, st.b[2] - h);
     }
     if (!Number.isFinite(top)) top = bottom = pl.z;
+    // its hold-down and sill anchors reach into the footing: it stands on its sill plate
+    else if (m.kind === "shearWall") bottom = pl.z;
     return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom };
   });
 }
@@ -265,10 +268,11 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
       );
     };
     if (m.kind === "rafter" && rise > 0) {
-      // gable rafters: plate reaction at both eaves, ridge reaction (ridge beam) at the middle
+      // gable rafters: plate reaction at both eaves, ridge reaction (ridge beam) at the middle; at a ridge
+      // board the opposite rafter takes it
       edge(s0, 0);
       edge(s1, 0);
-      if (rx[1]) edge(mid, 1, base.z + rise, base.zMax + rise);
+      if (rx[1] && m.ridge === "beam") edge(mid, 1, base.z + rise, base.zMax + rise);
     } else if (m.kind === "truss" || m.kind === "woodTruss") {
       rx.forEach((r, k) => edge(k === 0 ? s0 : k === rx.length - 1 ? s1 : clamp(s0 + r.x, s0, s1), k));
     } else {
@@ -381,6 +385,8 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const wallBearing = (b: Bearing, src: Inst) => {
     if (src.m.kind !== "beam" && src.m.kind !== "steelBeam") return undefined;
     const ridge = src.m.role === "ridge";
+    // near a corner the crossing wall is within reach too: the wall the beam lies in comes first
+    const ends = bearingsOf(src, design);
     return all
       .filter((r) => r.m.id !== src.m.id && STANDING.has(r.m.kind) && r.m.kind !== "post" && r.m.kind !== "steelColumn")
       .map((r) => {
@@ -390,8 +396,22 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         return { r, via, link: link ? { ...link, label: via === "jamb" ? "jamb studs" : "gable post" } : undefined };
       })
       .filter((h): h is { r: Inst; via: "jamb" | "gable"; link: Omit<LinkedLoad, "id"> } => !!h.link)
-      .sort((x, y) => y.r.top - x.r.top)[0];
+      .map((h) => ({ ...h, lies: +ends.every((e) => !!pointOn(e, h.r, design)) }))
+      .sort((x, y) => y.lies - x.lies || y.r.top - x.r.top)[0];
   };
+  const below = (b: Bearing, src: Inst) =>
+    all
+      .filter((r) => fits(b, r, src))
+      .map((r) => ({ r, link: pointOn(b, r, design) }))
+      .filter((h) => h.link)
+      .sort((x, y) => rank(y.r, b) - rank(x.r, b))[0];
+  // headers drawn as beams inside a wall, by wall: both ends on its jamb studs
+  const headers = new Map<Inst, Inst[]>();
+  for (const src of all.filter((i) => i.m.kind === "beam" || i.m.kind === "steelBeam")) {
+    const on = bearingsOf(src, design).map((b) => (below(b, src) ? undefined : wallBearing(b, src)));
+    if (on.length < 2 || on.some((w) => w?.via !== "jamb" || w.r !== on[0]!.r)) continue;
+    headers.set(on[0]!.r, [...(headers.get(on[0]!.r) ?? []), src]);
+  }
 
   for (const src of all) {
     for (const b of bearingsOf(src, design)) {
@@ -414,12 +434,44 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           link: { ...link, sourceId: src.m.id },
           covered: entered(recv.m, src.m),
         });
-        const locs = byRecv.get(recv.m.id) ?? new Map();
-        byRecv.set(recv.m.id, locs);
-        locs.set(recv.k, [
-          ...(locs.get(recv.k) ?? []),
-          { recv, link: { ...link, sourceId: src.m.id }, weight, src, b },
-        ]);
+        for (const h of overOpenings(recv, link, weight, range)) {
+          const locs = byRecv.get(h.recv.m.id) ?? new Map();
+          byRecv.set(h.recv.m.id, locs);
+          locs.set(h.recv.k, [
+            ...(locs.get(h.recv.k) ?? []),
+            { recv: h.recv, link: { ...h.link, sourceId: src.m.id }, weight: h.weight, src, b },
+          ]);
+        }
+      };
+      // what lands on a wall over a drawn header is the header's load; the wall gets it back at the jambs
+      const overOpenings = (
+        recv: Inst,
+        link: Omit<LinkedLoad, "id">,
+        weight: number,
+        range?: [number, number],
+      ): Hit[] => {
+        const inWall = src.m.kind === "beam" && headers.get(recv)?.includes(src) ? [] : (headers.get(recv) ?? []);
+        if (!range) {
+          const h = inWall.map((r) => ({ recv: r, link: pointOn(b, r, design) })).find((x) => x.link);
+          return [h ? { recv: h.recv, link: h.link!, weight } : { recv, link, weight }];
+        }
+        const out: Hit[] = [];
+        let from = range[0];
+        const plf = weight / (range[1] - range[0]);
+        const piece = (r: Inst, x: number, y: number) =>
+          y - x > 1e-6 && out.push({ recv: r, link: lineOn(b, r, x, y, design), weight: plf * (y - x) });
+        const over = inWall.flatMap((r) => {
+          const ov = overlap(b, r, design);
+          const [lo, hi] = ov ? [Math.max(ov[0], range[0]), Math.min(ov[1], range[1])] : [0, 0];
+          return hi - lo > 1e-6 ? [{ r, lo, hi }] : [];
+        });
+        for (const { r, lo, hi } of over.sort((x, y) => x.lo - y.lo)) {
+          piece(recv, from, lo);
+          piece(r, Math.max(from, lo), hi);
+          from = Math.max(from, hi);
+        }
+        piece(recv, from, range[1]);
+        return out;
       };
       // in plan below the bearing but at the wrong elevation: name it, it is usually an input slip
       const misfitOf = () =>
@@ -446,11 +498,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           gap: { a, b: e, z: b.z, standing: STANDING.has(src.m.kind), misfit: !!misfitOf() },
         });
       if (!b.line) {
-        const hit = all
-          .filter((r) => fits(b, r, src))
-          .map((r) => ({ r, link: pointOn(b, r, design) }))
-          .filter((h) => h.link)
-          .sort((x, y) => rank(y.r, b) - rank(x.r, b))[0];
+        const hit = below(b, src);
         const wall = hit ? undefined : wallBearing(b, src);
         if (hit) add(hit.r, hit.link!, total(b.r.byType));
         else if (wall) add(wall.r, wall.link, total(b.r.byType), undefined, wall.via);

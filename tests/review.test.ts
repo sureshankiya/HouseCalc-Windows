@@ -772,11 +772,14 @@ describe("house wizard", () => {
     });
     expect(bad).toEqual([]);
     expect(packageChecks(p, d).find((c) => c.text.startsWith("Reactions not yet carried"))).toBeUndefined();
-    // four full-height pieces on the front, three on the left gable, each with its own footing
+    // four full-height pieces on the front, three on the left gable, each on a checked length of footing
     const sw = p.members.filter((m) => m.kind === "shearWall" && m.levelId === "L1");
     expect(sw.filter((m) => m.description.startsWith("Front")).length).toBe(4);
     expect(sw.filter((m) => m.description.startsWith("Left")).length).toBe(3);
-    for (const m of sw) expect(p.members.some((f) => f.kind === "holdownFooting" && f.sourceId === m.id)).toBe(true);
+    for (const m of sw)
+      expect(
+        p.members.filter((f) => f.kind === "holdownFooting" && [f.sourceId, ...(f.alsoIds ?? [])].includes(m.id)),
+      ).toHaveLength(1);
     // no slab; girders on posts on pads; 2x4 exterior walls
     expect(p.slab).toBeUndefined();
     expect(p.members.some((m) => m.kind === "post")).toBe(true);

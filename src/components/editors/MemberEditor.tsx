@@ -2907,7 +2907,7 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             <NumberInput
               value={m.endPost.plies}
               min={1}
-              max={4}
+              max={5}
               step="1"
               onChange={(v) => upd({ endPost: { ...m.endPost, plies: v ?? 2 } })}
             />
@@ -2949,7 +2949,7 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
               onChange={(v) => upd({ holdownId: v || undefined })}
             />
           </Field>
-          <Field label="Uplift from wall above">
+          <Field label="Shear wall above (stacked)">
             <Select
               value={m.upliftFrom ?? ""}
               options={[{ value: "", label: "None" }, ...others.map((x) => ({ value: x.id, label: x.mark }))]}
@@ -4776,6 +4776,8 @@ function MasonryWallEditor({ p, m, upd }: { p: Project; m: MasonryWallSpec; upd:
 
 function HoldownFootingEditor({ p, m, upd }: { p: Project; m: HoldownFootingSpec; upd: Upd<HoldownFootingSpec> }) {
   const walls = p.members.filter((x) => x.kind === "shearWall");
+  const line = walls.find((w) => w.id === m.sourceId)?.lineId;
+  const others = walls.filter((w) => w.lineId === line && w.id !== m.sourceId);
   return (
     <Section title="Shear-wall / hold-down footing">
       <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
@@ -4789,6 +4791,22 @@ function HoldownFootingEditor({ p, m, upd }: { p: Project; m: HoldownFootingSpec
           onChange={(v) => upd({ sourceId: v })}
         />
       </Field>
+      {others.length ? (
+        <Field label="More shear walls on this length of footing">
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {others.map((w) => (
+              <Check
+                key={w.id}
+                label={w.mark}
+                checked={!!m.alsoIds?.includes(w.id)}
+                onChange={(on) =>
+                  upd({ alsoIds: on ? [...(m.alsoIds ?? []), w.id] : m.alsoIds?.filter((x) => x !== w.id) })
+                }
+              />
+            ))}
+          </div>
+        </Field>
+      ) : null}
       <Grid cols={4}>
         <Field label="Length L_f (ft)">
           <NumberInput value={m.Lf} min={1} onChange={(v) => upd({ Lf: v ?? m.Lf })} />

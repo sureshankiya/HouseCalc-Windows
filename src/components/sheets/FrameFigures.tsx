@@ -10,7 +10,7 @@ import { combine, type Combination } from "@/engine/core/combos";
 import { LOAD_TYPES, type LoadType, type LoadVector } from "@/engine/core/loads";
 import type { Project } from "@/engine/project";
 import type { FrameResult } from "@/lib/frameModel";
-import type { Model3D, Stick } from "@/lib/model3d";
+import type { Model3D, ModelMember, Stick } from "@/lib/model3d";
 import { DC } from "../report/diagramColors";
 import { STATUS } from "../report/primitives";
 
@@ -25,6 +25,8 @@ interface Prim {
   dash?: string;
   text?: string;
   color?: string;
+  /** white outline behind the text, for a label on top of the model */
+  halo?: boolean;
   /** text anchor point offset in screen px */
   dy?: number;
   /** drawing order key (larger = nearer = later); default from the points */
@@ -35,7 +37,8 @@ const C30 = Math.cos(Math.PI / 6);
 const S30 = Math.sin(Math.PI / 6);
 /** isometric view from +X +Y +Z: X to the right and down, Y to the left and down, Z up */
 const proj = (v: P3): [number, number] => [(v[0] - v[1]) * C30, (v[0] + v[1]) * S30 - v[2]];
-const depthOf = (pts: P3[]) => pts.reduce((s, v) => s + v[0] + v[1] + v[2], 0) / pts.length;
+/** nearer on plan is in front; at the same place on plan, the higher */
+const depthOf = (pts: P3[]) => pts.reduce((s, v) => s + v[0] + v[1] + 0.02 * v[2], 0) / pts.length;
 const add = (a: P3, b: P3): P3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul = (a: P3, k: number): P3 => [a[0] * k, a[1] * k, a[2] * k];
 const unit = (a: P3): P3 => {
@@ -54,6 +57,8 @@ export const COL = {
   masonry: "#c8b49a",
   wall: "#f6ecd8",
   wallEdge: "#a08a5f",
+  shearWall: "#e8a98c",
+  shearWallEdge: "#9a3c17",
   framing: "#b98d4f",
   beam: "#1a1a1a",
   post: "#1a1a1a",
@@ -72,6 +77,7 @@ export const dcColor = (r: number) => (r > 1 ? STATUS.fail : r > 0.9 ? STATUS.wa
 
 const W = 720;
 const FONT = 7;
+const MARK = 9; // member marks on the 3D model figures
 
 function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: number; sort?: boolean }) {
   const all = prims.flatMap((p) => p.pts.map(proj));
@@ -83,22 +89,33 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
   const pad = 18;
   const s = Math.min((W - 2 * pad) / (x1 - x0 || 1), (height - 2 * pad) / (y1 - y0 || 1));
   const H = Math.min(height, (y1 - y0) * s + 2 * pad);
-  const sx = (p: [number, number]) => `${((p[0] - x0) * s + pad).toFixed(1)},${((p[1] - y0) * s + pad).toFixed(1)}`;
+  const left = (W - (x1 - x0) * s) / 2;
+  const sx = (p: [number, number]) => `${((p[0] - x0) * s + left).toFixed(1)},${((p[1] - y0) * s + pad).toFixed(1)}`;
+  // labels on top of the model: each clear of the ones before it, moved up or down by whole lines
+  const taken: { x: number; y: number; hw: number }[] = [];
+  const clear = (x: number, y: number, hw: number) => {
+    const free = (yy: number) => taken.every((t) => Math.abs(t.y - yy) >= MARK || Math.abs(t.x - x) >= t.hw + hw);
+    const k = [0, 1, -1, 2, -2, 3, -3].find((n) => free(y + n * (MARK + 1))) ?? 0;
+    taken.push({ x, y: y + k * (MARK + 1), hw });
+    return y + k * (MARK + 1);
+  };
   const list = sort ? [...prims].sort((a, b) => (a.depth ?? depthOf(a.pts)) - (b.depth ?? depthOf(b.pts))) : prims;
   return (
     <svg viewBox={`0 0 ${W} ${H.toFixed(0)}`} width="100%" style={{ display: "block" }}>
       {list.map((p, i) => {
         if (p.text) {
-          const [x, y] = sx(proj(p.pts[0])).split(",").map(Number);
+          const [x, y0] = sx(proj(p.pts[0])).split(",").map(Number);
+          const y = y0 + (p.dy ?? -2);
           return (
             <text
               key={i}
               x={x}
-              y={y + (p.dy ?? -2)}
-              fontSize={FONT}
+              y={p.halo ? clear(x, y, p.text.length * MARK * 0.3) : y}
+              fontSize={p.halo ? MARK : FONT}
               textAnchor="middle"
               fontFamily="Arial"
               fill={p.color ?? "#000"}
+              {...(p.halo && { stroke: "#fff", strokeWidth: 2, paintOrder: "stroke", fontWeight: "bold" })}
             >
               {p.text}
             </text>
@@ -164,7 +181,7 @@ export function Figure({
   children: React.ReactNode;
 }) {
   return (
-    <tr className="avoid-break">
+    <tr className="avoid-break keep-whole">
       <td colSpan={2} className="px-1 pb-3 pt-1">
         <div className="border border-black p-1">{children}</div>
         <div className="pt-1 text-center text-[9pt] font-bold">
@@ -192,36 +209,178 @@ function boxFaces(st: Stick): P3[][] {
   return [A, B, ...[0, 1, 2, 3].map((k) => [A[k], A[(k + 1) % 4], B[(k + 1) % 4], B[k]])];
 }
 
+const centre = (pts: P3[]) => mul(pts.reduce(add), 1 / pts.length);
+/** the faces of a stick that look toward the viewer (+X +Y +Z), with the index they have in boxFaces */
+const seen = (st: Stick): { f: P3[]; j: number }[] => {
+  const c = centre([st.a as P3, st.b as P3]);
+  return boxFaces(st)
+    .map((f, j) => ({ f, j, n: centre(f) }))
+    .filter(({ n }) => n[0] + n[1] + n[2] - c[0] - c[1] - c[2] > 1e-6);
+};
+
 const SKIN = new Set(["sheathing", "gypsum", "rebar"]);
 const BIG = new Set(["beam", "steelBeam", "post", "steelColumn", "footing", "masonryWall", "retainingWall"]);
 
-/** Figure: the physical model, by material or (dc) by governing D/C — walls as panels, beams, posts, steel and footings as solids, framing as lines */
-export function PhysicalFigure({ model, dc }: { model: Model3D; dc?: boolean }) {
-  const prims: Prim[] = [];
-  for (const m of model.members) {
-    const state = dc && m.ratio !== undefined ? dcColor(m.ratio) : undefined;
-    if (m.kind === "wall" || m.kind === "shearWall" || m.kind === "cfsWall")
-      for (const s of m.analytical.surfaces)
-        prims.push({
-          pts: s as P3[],
-          close: true,
-          fill: state ?? COL.wall,
-          fillOpacity: state && 0.25,
-          stroke: state ?? COL.wallEdge,
-          w: 0.5,
-        });
-    for (const st of m.physical) {
-      if (st.mat && SKIN.has(st.mat)) continue;
-      if (BIG.has(m.kind) || st.mat === "steel" || st.mat === "concrete" || st.mat === "masonry") {
-        const fill = state ?? COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
-        for (const f of boxFaces(st)) prims.push({ pts: f, close: true, fill, stroke: "#333", w: 0.3 });
-      } else if (m.kind !== "wall" && m.kind !== "shearWall" && m.kind !== "cfsWall")
-        prims.push({
-          pts: [st.a as P3, st.b as P3],
-          stroke: state ?? (st.mat === "engineered" ? COL.engineered : COL.framing),
-          w: 0.4,
-        });
+const WALLS = new Set(["wall", "shearWall", "cfsWall"]);
+const CHUNK = 4; // ft: pieces long walls and footings are cut into, so the drawing order stays right along them
+
+/**
+ * One wall as an elevation: cut at its openings and at the shear walls inside it, so doors and windows are open and
+ * the shear walls are filled in their own colour.
+ */
+function wallPrims(m: ModelMember, shear: ModelMember[], state?: string): Prim[] {
+  const out: Prim[] = [];
+  for (const s of m.analytical.surfaces as P3[][]) {
+    const [a, b, , d] = s;
+    const u = unit([b[0] - a[0], b[1] - a[1], 0]);
+    const at = (q: P3) => (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
+    const pt = (x: number, z: number): P3 => [a[0] + u[0] * x, a[1] + u[1] * x, z];
+    const L = at(b);
+    const holes = ((m.analytical.openings ?? []) as P3[][]).map((o) => ({
+      x1: at(o[0]),
+      x2: at(o[1]),
+      z1: o[0][2],
+      z2: o[2][2],
+    }));
+    const braced =
+      m.kind === "shearWall"
+        ? [{ x1: 0, x2: L }]
+        : shear.map((w) => {
+            const [p, q] = (w.analytical.surfaces[0] as P3[]).map(at);
+            return { x1: Math.min(p, q), x2: Math.max(p, q) };
+          });
+    const cuts = [0, L, ...holes.flatMap((o) => [o.x1, o.x2]), ...braced.flatMap((o) => [o.x1, o.x2])];
+    for (let x = CHUNK; x < L; x += CHUNK) cuts.push(x);
+    const xs = [...new Set(cuts.map((x) => Math.round(Math.min(L, Math.max(0, x)) * 1e3) / 1e3))].sort((p, q) => p - q);
+    const kind = (x: number) => ({
+      hole: holes.find((o) => x > o.x1 && x < o.x2),
+      sw: braced.some((o) => x > o.x1 && x < o.x2),
+    });
+    const line = (p: P3, q: P3, sw: boolean, depth: number) =>
+      out.push({ pts: [p, q], stroke: state ?? (sw ? COL.shearWallEdge : COL.wallEdge), w: sw ? 0.7 : 0.5, depth });
+    for (let i = 0; i + 1 < xs.length; i++) {
+      const [x1, x2] = [xs[i], xs[i + 1]];
+      const { hole, sw } = kind((x1 + x2) / 2);
+      const fill = state ?? (sw ? COL.shearWall : COL.wall);
+      // one drawing depth for the strip, so its outline stays on it
+      const depth = depthOf([pt(x1, a[2]), pt(x2, d[2])]);
+      const bands = hole
+        ? [
+            [a[2], hole.z1],
+            [hole.z2, d[2]],
+          ]
+        : [[a[2], d[2]]];
+      for (const [z1, z2] of bands)
+        if (z2 - z1 > 0.05) {
+          const pts = [pt(x1, z1), pt(x2, z1), pt(x2, z2), pt(x1, z2)];
+          // the edge in the fill colour closes the hairline between the pieces
+          out.push({
+            pts,
+            close: true,
+            fill,
+            fillOpacity: state ? 0.25 : undefined,
+            stroke: state ? "none" : fill,
+            w: 0.4,
+            depth,
+          });
+          line(pts[0], pts[1], sw, depth + 0.01);
+          line(pts[3], pts[2], sw, depth + 0.01);
+        }
+      const end = (x: number, next: ReturnType<typeof kind> | undefined) => {
+        if (!next || next.sw !== sw) line(pt(x, a[2]), pt(x, d[2]), sw || !!next?.sw, depth + 0.02);
+        else if (hole && next.hole !== hole) line(pt(x, hole.z1), pt(x, hole.z2), false, depth + 0.02);
+      };
+      end(x1, i ? kind((xs[i - 1] + x1) / 2) : undefined);
+      end(x2, i + 2 < xs.length ? kind((x2 + xs[i + 2]) / 2) : undefined);
     }
+  }
+  return out;
+}
+
+/** a long horizontal piece (strip footing) in short ones */
+const chunks = (st: Stick): Stick[] => {
+  const L = Math.hypot(st.b[0] - st.a[0], st.b[1] - st.a[1]);
+  const n = Math.max(1, Math.ceil(L / CHUNK));
+  const at = (k: number) => st.a.map((v, i) => v + ((st.b[i] - v) * k) / n) as P3;
+  return Array.from({ length: n }, (_, k) => ({ ...st, a: at(k), b: at(k + 1) }));
+};
+
+const zMid = (m: ModelMember) => {
+  const z = m.physical.flatMap((s) => [s.a[2], s.b[2]]);
+  return z.length ? (Math.min(...z) + Math.max(...z)) / 2 : 0;
+};
+/** the elevation a member is drawn at: a story's walls, posts, headers and beams together, by the foot of its walls */
+const tierOf = (m: ModelMember, all: ModelMember[]) => {
+  const foot = (w: ModelMember) => (w.analytical.surfaces[0] as P3[])[0][2];
+  if (WALLS.has(m.kind)) return foot(m) + 1;
+  const z = zMid(m);
+  const wall =
+    BIG.has(m.kind) &&
+    all.find((w) => WALLS.has(w.kind) && z > foot(w) && z < (w.analytical.surfaces[0] as P3[])[2][2]);
+  return wall ? foot(wall) + 1 : z;
+};
+
+/**
+ * Figure: the physical model, by material or (dc) by governing D/C — walls with their openings, shear walls in their
+ * own colour, beams, posts, steel and footings as solids, framing as lines. `show` limits it to some of the members,
+ * `label` writes a mark on a member.
+ */
+export function PhysicalFigure({
+  model,
+  dc,
+  show,
+  label,
+  height = 520,
+}: {
+  model: Model3D;
+  dc?: boolean;
+  show?: (m: ModelMember) => boolean;
+  label?: (m: ModelMember) => string | undefined;
+  height?: number;
+}) {
+  const prims: Prim[] = [];
+  const members = show ? model.members.filter(show) : model.members;
+  const shear = members.filter((m) => m.kind === "shearWall");
+  const walls = members.filter((m) => m.kind === "wall");
+  const hostOf = new Map(shear.map((s) => [s, walls.find((w) => inWall(s, w))]));
+  for (const m of members) {
+    const state = dc && m.ratio !== undefined ? dcColor(m.ratio) : undefined;
+    const own: Prim[] = [];
+    // coloured by D/C a shear wall is its own panel; else it is part of the bearing wall it is in
+    if (WALLS.has(m.kind)) {
+      if (dc || !hostOf.get(m)) own.push(...wallPrims(m, dc ? [] : shear.filter((s) => hostOf.get(s) === m), state));
+    } else
+      for (const st of m.physical) {
+        if (st.mat && SKIN.has(st.mat)) continue;
+        const solid = BIG.has(m.kind) || st.mat === "steel" || st.mat === "concrete" || st.mat === "masonry";
+        const fill = state ?? COL[(st.mat ?? "wood") as "wood"] ?? COL.wood;
+        const edge = solid ? "#333" : COL.framing;
+        const parts = solid && st.a[2] === st.b[2] ? chunks(st) : [st];
+        parts.forEach((part, k) => {
+          for (const { f, j } of seen(part)) {
+            // no end faces inside a long piece
+            if ((j === 0 && k > 0) || (j === 1 && k < parts.length - 1)) continue;
+            const depth = depthOf(f);
+            if (parts.length === 1 || j < 2) own.push({ pts: f, close: true, fill, stroke: edge, w: 0.3, depth });
+            else {
+              // its long edges only: the pieces read as one member
+              own.push({ pts: f, close: true, fill, stroke: fill, w: 0.3, depth });
+              for (const e of [
+                [f[0], f[3]],
+                [f[1], f[2]],
+              ])
+                own.push({ pts: e, stroke: edge, w: 0.3, depth: depth + 0.01 });
+            }
+          }
+        });
+      }
+    // seen from above: what stands higher is in front, then the nearer
+    const tier = Math.round(tierOf(m, members) * 2) * 500;
+    // a header is in front of the wall pieces it sits among
+    const lift = m.kind === "beam" && walls.some((w) => inWall(m, w)) ? CHUNK : 0;
+    for (const q of own) prims.push({ ...q, depth: tier + lift + (q.depth ?? depthOf(q.pts)) });
+    const text = label?.(m);
+    if (text) prims.push({ pts: [labelAt(m)], text, halo: true, dy: 2.5, depth: 1e9 });
   }
   for (const g of model.grids) {
     const z = model.datums[0]?.z ?? 0;
@@ -235,9 +394,34 @@ export function PhysicalFigure({ model, dc }: { model: Model3D; dc?: boolean }) 
       dash: "6 2 1 2",
       depth: -1e9,
     });
-    prims.push({ pts: [[g.a[0], g.a[1], z]], text: g.name, depth: 1e9 });
+    // named at the end toward the viewer, clear of the building
+    const [end] = [g.a, g.b].sort((p, q) => q[0] + q[1] - p[0] - p[1]);
+    prims.push({ pts: [[end[0], end[1], z]], text: g.name, dy: 8, depth: 1e9 });
   }
-  return <Iso prims={prims} sort height={520} />;
+  return <Iso prims={prims} sort height={height} />;
+}
+
+/** a shear wall or header drawn inside a bearing wall */
+function inWall(s: ModelMember, w: ModelMember) {
+  const [a, b, { 2: top }] = w.analytical.surfaces[0] as P3[];
+  const u = unit([b[0] - a[0], b[1] - a[1], 0]);
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const surface = s.analytical.surfaces[0] as P3[] | undefined;
+  const ends = surface ? surface.slice(0, 2) : ((s.analytical.lines[0] ?? []) as P3[]);
+  return ends.every((q) => {
+    const x = (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
+    const off = Math.abs((q[0] - a[0]) * u[1] - (q[1] - a[1]) * u[0]);
+    const inside = surface ? Math.abs(q[2] - a[2]) < 0.1 : q[2] > a[2] && q[2] < top;
+    return inside && off < 0.5 && x > -0.5 && x < L + 0.5;
+  });
+}
+
+/** shear walls at the middle of the panel, other walls at the middle of the top plate, the rest at mid-length */
+function labelAt(m: ModelMember): P3 {
+  const s = m.analytical.surfaces[0] as P3[] | undefined;
+  if (!s) return m.at as P3;
+  const mid = mul(add(s[2], s[3]), 0.5);
+  return m.kind === "shearWall" ? [mid[0], mid[1], (s[0][2] + s[2][2]) / 2] : mid;
 }
 
 /** frame elements by role, with styles */

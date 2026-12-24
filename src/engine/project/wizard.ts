@@ -621,7 +621,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
   }
 
   // roof load path on top first, foundation last: the order the sheets print in
-  return placed(matched(sized(p, hfMax), roles), o, roles);
+  return placed(matched(sized(p, hfMax, roles), roles), o, roles);
 }
 
 type LineKey = "LN1" | "LN2" | "LNA" | "LNB";
@@ -784,9 +784,10 @@ const SCL: Array<[number, number]> = [
 /**
  * raises the members whose checks fail, one step per round, by the check that fails: a size up
  * its ladder (the lightest passing size where the check names one), closer sill anchors, closer
- * edge nailing, sheathing both faces, closer transfer nails, more chord splice nails, a wider footing
+ * edge nailing, sheathing both faces, closer transfer nails, more chord splice nails, a wider footing, one
+ * footing under two shear walls of a line
  */
-function sized(p: Project, hfMax: Map<string, number>): Project {
+function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>): Project {
   for (let pass = 0; pass < 16; pass++) {
     const d = designProject(p);
     let changed = false;
@@ -882,7 +883,7 @@ function sized(p: Project, hfMax: Map<string, number>): Project {
           const hd = hds.find((h) => (h.tension ?? 0) > now);
           if (fails(/^Hold-down /) && hd) next = { ...m, holdownId: hd.id };
           // a built-up end post one ply wider keeps the wall's stud size
-          else if (fails(/^End post/) && m.endPost.plies < 4)
+          else if (fails(/^End post/) && m.endPost.plies < 5)
             next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };
           else if (fails(/^Sill anchor/) && sp) next = { ...m, sill: { ...m.sill, spacing: sp } };
           else if (fails(/shear|drift|deflection/i) && !fails(/^Sill anchor/))
@@ -903,6 +904,12 @@ function sized(p: Project, hfMax: Map<string, number>): Project {
         return next;
       }),
     };
+    // a shear-wall footing still too light at 4 ft wide: one length of footing with the next wall of its line
+    const joined = joinFootings(p, d, hfMax, roles);
+    if (joined) {
+      p = joined;
+      continue;
+    }
     // one sheathing and nailing per wall line (the tightest any segment needs), as scheduled
     const tightest = new Map<string, ShearSides>();
     for (const m of p.members)
@@ -923,6 +930,52 @@ function sized(p: Project, hfMax: Map<string, number>): Project {
     if (!changed) break;
   }
   return p;
+}
+
+function joinFootings(
+  p: Project,
+  d: ReturnType<typeof designProject>,
+  hfMax: Map<string, number>,
+  roles: Map<string, Role>,
+): Project | undefined {
+  const role = (id: string) => {
+    const r = roles.get(id);
+    return r?.t === "hf" ? r : undefined;
+  };
+  const hfs = p.members.filter((m) => m.kind === "holdownFooting");
+  for (const m of hfs) {
+    const r = d.outcomes.get(m.id)?.result;
+    const me = role(m.id);
+    if (!me || !r || m.B < 4 || r.checks.every((c) => c.pass || !/^(Overturning|Soil bearing)/.test(c.name))) continue;
+    const gap = (id: string) => {
+      const o = role(id)!;
+      return Math.min(Math.abs(o.lo - me.hi), Math.abs(me.lo - o.hi));
+    };
+    const next = hfs.filter((x) => x !== m && role(x.id)?.ln === me.ln).sort((x, y) => gap(x.id) - gap(y.id))[0];
+    if (!next) continue;
+    const other = role(next.id)!;
+    const [lo, hi] = [Math.min(me.lo, other.lo), Math.max(me.hi, other.hi)];
+    const x = Math.min(me.x, other.x);
+    roles.set(m.id, { ...me, lo, hi, x, b: r3(Math.max(me.x + me.b, other.x + other.b) - x) });
+    hfMax.set(m.id, r3(hi - lo));
+    return {
+      ...p,
+      members: p.members
+        .filter((q) => q !== next)
+        .map((q) =>
+          q === m
+            ? {
+                ...m,
+                description: m.description.replace(/footing at .*/, `footing at ${me.x} and ${other.x} ft`),
+                alsoIds: [...(m.alsoIds ?? []), next.sourceId, ...(next.alsoIds ?? [])],
+                Lf: r3(hi - lo),
+                B: 2,
+              }
+            : q,
+        ),
+    };
+  }
+  return undefined;
 }
 
 type ShearSides = Extract<MemberSpec, { kind: "shearWall" }>["sides"];

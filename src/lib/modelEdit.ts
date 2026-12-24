@@ -705,6 +705,7 @@ export function removeMember(p: Project, id: string): Project {
         ...(m.kind === "ceilingJoist" && m.tensionFrom === id ? { tensionFrom: undefined } : {}),
         ...(m.kind === "shearWall" && m.upliftFrom === id ? { upliftFrom: undefined } : {}),
         ...(m.kind === "basePlate" && m.sourceId === id ? { sourceId: undefined } : {}),
+        ...(m.kind === "holdownFooting" && m.alsoIds ? { alsoIds: m.alsoIds.filter((x) => x !== id) } : {}),
         ...(m.kind === "footing" && m.locations
           ? { locations: m.locations.map((x) => ({ ...x, links: x.links.filter((l) => l.sourceId !== id) })) }
           : {}),

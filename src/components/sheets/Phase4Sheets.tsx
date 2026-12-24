@@ -589,11 +589,13 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
         }
       />
       <TR
-        desc="Shear wall"
+        desc={f.more?.length ? "Shear walls on this footing" : "Shear wall"}
         expr={
           <>
-            {r.wallMark}: b = {f2(f.wall.input.b)} ft, h = {f2(f.wall.input.h)} ft; lever arm to the footing base h
-            <sub>OT</sub> = {f3(r.arm)} ft
+            {[f.wall, ...(f.more ?? [])]
+              .map((w) => `${w.mark}: b = ${f2(w.input.b)} ft, h = ${f2(w.input.h)} ft`)
+              .join("; ")}
+            ; lever arm to the footing base h<sub>OT</sub> = {f3(r.arm)} ft
           </>
         }
       />
@@ -670,8 +672,9 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
         desc="Overturning"
         expr={
           <>
-            M<sub>OT</sub> = V h<sub>OT</sub> = {f0(r.govOT.M)} lb-ft ≤ M<sub>R</sub> = P L<sub>f</sub>/2 ={" "}
-            {f0((r.govOT.P * f.Lf) / 2)} lb-ft ({r.govOT.combo.label})
+            M<sub>OT</sub> = {f.more?.length ? "Σ" : ""}V h<sub>OT</sub>
+            {f.wall.demand.stacked ? " + couple of the walls above" : ""} = {f0(r.govOT.M)} lb-ft ≤ M<sub>R</sub> = P L
+            <sub>f</sub>/2 = {f0((r.govOT.P * f.Lf) / 2)} lb-ft ({r.govOT.combo.label})
           </>
         }
         pass={r.govOT.otRatio <= 1}

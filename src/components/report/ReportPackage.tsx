@@ -40,6 +40,7 @@ import {
   TrussSheet,
   WallSheet,
 } from "../sheets/Phase2Sheets";
+import { ModelSheet } from "../sheets/ModelSheet";
 import { FrameSheet } from "../sheets/FrameSheet";
 import { BuildingSheet } from "../sheets/BuildingSheet";
 import { LateralSheet, LoadPathSheet } from "../sheets/LateralSheets";
@@ -168,6 +169,8 @@ function SheetSwitch({
       return <CriteriaSheet m={meta} design={design} />;
     case "loads":
       return <LoadsSheet m={meta} />;
+    case "model":
+      return <ModelSheet m={meta} design={design} />;
     case "lateral":
       return <LateralSheet m={meta} design={design} />;
     case "loadpath":

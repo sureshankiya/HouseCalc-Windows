@@ -406,7 +406,7 @@ function holdownFooting(r: R<"holdownFooting">): Detail {
     cover: f.cover,
     fc: f.fc,
     qa: f.qa,
-    what: `${fmtFtIn(f.Lf)} long x ${fmtFtIn(f.B)} wide x ${inch(f.h)} footing under shear wall ${f.wall.mark}`,
+    what: `${fmtFtIn(f.Lf)} long x ${fmtFtIn(f.B)} wide x ${inch(f.h)} footing under shear wall ${r.wallMark}`,
   }).done("Holdown footing", r.mark);
 }
 
