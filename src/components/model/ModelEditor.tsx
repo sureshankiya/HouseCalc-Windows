@@ -33,6 +33,7 @@ import {
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
+import type { DormerOptions } from "@/lib/modelRoof";
 import { generateFrame, replicateStory, sameLoc, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
 import { GridTable, StoryTable } from "./SetupTables";
@@ -50,6 +51,7 @@ export type Tool =
   | "divide"
   | "opening"
   | "cut"
+  | "dormer"
   | "measure"
   | "sheetMove"
   | "sheetScale";
@@ -87,6 +89,7 @@ export interface EditState {
   turns: number;
   /** the next door or window, ft */
   opening: OpeningInput;
+  dormer: DormerOptions;
   /** the known distance between the two points that set the scale of the plan underlay, ft */
   known: number;
   sel?: LocRef;
@@ -170,6 +173,7 @@ export const TOOL_NAME: Record<Tool, string> = {
   divide: "Divide",
   opening: "Door / window",
   cut: "Floor / roof opening",
+  dormer: "Dormer",
   sheetMove: "Move the plan",
   sheetScale: "Scale the plan",
 };
@@ -182,6 +186,8 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   rotate: "Turn the selection about a point, or copy it around the point at equal angles",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
   cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
+  dormer:
+    "Draw the front of a dormer on a roof slope: its rafters, front wall, headers, trimmers, ridge and valley beams are framed and designed",
 };
 /** tools that act on the selected members */
 export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
@@ -552,6 +558,43 @@ export function ModelEditor({
                   onChange={(v) => setEd({ opening: { ...ed.opening, [k]: v } })}
                 />
               ))}
+          </>
+        ) : null}
+        {ed.tool === "dormer" ? (
+          <>
+            <select
+              className={sel_}
+              value={ed.dormer.roof}
+              aria-label="Dormer roof"
+              onChange={(e) =>
+                setEd({
+                  dormer: {
+                    ...ed.dormer,
+                    ...(e.target.value === "shed" ? { roof: "shed", rise: 2 } : { roof: "gable", rise: 4 }),
+                  },
+                })
+              }
+            >
+              <option value="gable">Gable</option>
+              <option value="shed">One slope</option>
+            </select>
+            <Len
+              label="Wall height"
+              value={ed.dormer.height}
+              onChange={(v) => setEd({ dormer: { ...ed.dormer, height: v } })}
+            />
+            <label className={chk}>
+              Pitch /12
+              <input
+                className={inp}
+                type="number"
+                min={0.5}
+                max={24}
+                step="any"
+                value={ed.dormer.rise}
+                onChange={(e) => setEd({ dormer: { ...ed.dormer, rise: Number(e.target.value) || 0 } })}
+              />
+            </label>
           </>
         ) : null}
         {ed.tool === "copy" || ed.tool === "mirror" || (ed.tool === "rotate" && ed.turns) ? (

@@ -438,9 +438,12 @@ function ExtraLoadsEditor({
           {e.kind === "drift" ? (
             <DriftFields e={e} set={(patch) => set(i, patch)} />
           ) : e.kind === "line" ? (
-            <Grid cols={3}>
+            <Grid cols={2}>
               <Field label="w (plf)">
                 <NumberInput value={e.w ?? 0} onChange={(v) => set(i, { w: v ?? 0 })} />
+              </Field>
+              <Field label="w at the end (blank = the same)">
+                <NumberInput value={e.w2} allowEmpty onChange={(v) => set(i, { w2: v })} />
               </Field>
               <Field label="from x (ft)">
                 <NumberInput value={e.x1} allowEmpty min={0} onChange={(v) => set(i, { x1: v })} />
@@ -553,7 +556,7 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
                     value: s.id,
                     label: `${s.mark} (${s.kind === "beam" ? s.role : s.kind})`,
                   }))}
-                  onChange={(v) => set(i, { sourceId: v, support: 0 })}
+                  onChange={(v) => set(i, { sourceId: v, support: 0, taper: undefined })}
                 />
               </div>
               <SmallButton
@@ -586,6 +589,19 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
                 <NumberInput value={l.factor} min={0.01} onChange={(v) => set(i, { factor: v ?? 1 })} />
               </Field>
             </Grid>
+            {l.taper ? (
+              <Grid>
+                {([0, 1] as const).map((k) => (
+                  <Field key={k} label={`Part of the reaction at the ${k ? "end" : "start"}`}>
+                    <NumberInput
+                      value={l.taper![k]}
+                      min={0}
+                      onChange={(v) => set(i, { taper: k ? [l.taper![0], v ?? 0] : [v ?? 0, l.taper![1]] })}
+                    />
+                  </Field>
+                ))}
+              </Grid>
+            ) : null}
             {l.kind === "point" ? (
               <Field label="At x (ft)">
                 <NumberInput value={l.x ?? 0} min={0} onChange={(v) => set(i, { x: v ?? 0 })} />
@@ -739,7 +755,7 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
               />
             </Field>
           ) : null}
-          <PlanLocation m={m} upd={upd} />
+          <PlanLocation p={p} m={m} upd={upd} />
         </div>
       </details>
     </>
@@ -857,7 +873,13 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
           <Section title="Roof geometry">
             <Grid cols={3}>
               <Field label="Pitch (in 12)">
-                <NumberInput value={m.rise} min={0.5} max={24} onChange={(v) => upd({ rise: v ?? m.rise })} />
+                <NumberInput
+                  value={m.rise}
+                  min={0.5}
+                  max={24}
+                  late={!!m.plan}
+                  onChange={(v) => upd({ rise: v ?? m.rise })}
+                />
               </Field>
               <Field label="Run (ft)">
                 <NumberInput value={m.run} min={1} step="0.25" onChange={(v) => upd({ run: v ?? m.run })} />
@@ -1290,6 +1312,8 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
               { value: "beam", label: "Beam" },
               { value: "header", label: "Header" },
               { value: "ridge", label: "Ridge beam" },
+              { value: "hip", label: "Hip beam" },
+              { value: "valley", label: "Valley beam" },
               { value: "flush", label: "Flush beam" },
               { value: "dropped", label: "Dropped beam" },
             ]}
@@ -7197,7 +7221,7 @@ function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: U
 }
 
 /** plan location for the 3D model (ft from the project origin, X east, Y north) */
-function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
+function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
   const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
   const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
@@ -7205,7 +7229,7 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
   const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (
     <Field label={label}>
-      <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
+      <NumberInput value={pl?.[k]} allowEmpty late={m.kind === "rafter"} onChange={(v) => set({ [k]: v })} />
     </Field>
   );
   /** a slope of the whole width bears on a wall or beam at its high side; two slopes meet at the ridge */
@@ -7262,6 +7286,20 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
                   { value: "shed", label: "One slope, low at corner 1" },
                 ]}
                 onChange={setRoof}
+              />
+            </Field>
+          ) : null}
+          {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
+            <Field label="Runs into roof">
+              <Select
+                value={pl?.into ?? ""}
+                options={[
+                  { value: "", label: "None" },
+                  ...p.members
+                    .filter((x) => x.id !== m.id && x.kind === "rafter" && (x.plan?.rise ?? 0) > 0)
+                    .map((x) => ({ value: x.id, label: x.mark })),
+                ]}
+                onChange={(v) => set({ into: v || undefined })}
               />
             </Field>
           ) : null}

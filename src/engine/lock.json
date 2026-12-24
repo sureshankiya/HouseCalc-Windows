@@ -1,7 +1,7 @@
 {
   "engine": {
-    "version": "1.0.1-wip.57",
-    "hash": "0b17ccd3360b"
+    "version": "1.0.1-wip.58",
+    "hash": "eee263b99493"
   },
   "data": {
     "version": "1.1-wip.31",
@@ -404,6 +404,13 @@
     {
       "engine": "1.0.1-wip.57",
       "engineHash": "0b17ccd3360b",
+      "data": "1.1-wip.31",
+      "dataHash": "45d98bdecf67",
+      "lockedOn": "2026-12-24"
+    },
+    {
+      "engine": "1.0.1-wip.58",
+      "engineHash": "eee263b99493",
       "data": "1.1-wip.31",
       "dataHash": "45d98bdecf67",
       "lockedOn": "2026-12-24"

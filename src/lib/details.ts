@@ -2003,7 +2003,7 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         add(joistBearing(r), "floor");
         break;
       case "beam": {
-        const cat = r.input.role === "ridge" ? "roof" : "floor";
+        const cat = ["ridge", "hip", "valley"].includes(r.input.role) ? "roof" : "floor";
         add(beamBearing(r), cat);
         add(plies(r), cat);
         add(notches(r), cat);

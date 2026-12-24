@@ -145,6 +145,9 @@ const strip = (p: Project): Project => ({ ...p, members: p.members.map((m) => ({
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const lengthOf = (n: FrameNode[], e: FrameElement) =>
   Math.hypot(n[e.j].x - n[e.i].x, n[e.j].y - n[e.i].y, n[e.j].z - n[e.i].z);
+/** cos of an element's slope as it lies between its nodes: its length in plan over its length */
+const cosOf = (n: FrameNode[], e: FrameElement) =>
+  Math.hypot(n[e.j].x - n[e.i].x, n[e.j].y - n[e.i].y) / lengthOf(n, e);
 
 interface Reaction {
   name: string;
@@ -630,9 +633,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     const list = loads.get(t)!;
     const st = o.stations;
     // a member end that moved to its support (a post a little inside the drawn end) shortens the element:
-    // positions scale to it, the load per foot stays; on a slope the load is per foot of plan
+    // positions scale to it, the load per foot of plan stays
     const f = (k: number) => lengthOf(nodes, els[o.els[k]]) / (st[k + 1] - st[k] || 1);
-    const flat = 1 / Math.hypot(1, o.slope ?? 0);
     if ("P" in ld) {
       if (!ld.P) return;
       const x = Math.min(o.L, Math.max(0, ld.x));
@@ -652,7 +654,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     for (let k = 0; k + 1 < st.length && k < o.els.length; k++) {
       const a = Math.max(ld.x1, st[k]);
       const b = Math.min(ld.x2, st[k + 1]);
-      if (b - a > 1e-6 && o.els[k] >= 0)
+      if (b - a > 1e-6 && o.els[k] >= 0) {
+        const flat = cosOf(nodes, els[o.els[k]]);
         list.push({
           kind: "dist",
           el: o.els[k],
@@ -662,6 +665,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
           w2: w(b) * flat,
           dir: DOWN,
         });
+      }
     }
   };
   const nodal = (o: Obj, t: LoadType, P: number) => {
@@ -716,10 +720,12 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     if (!r) continue;
     const recv = objs.get(keyOf(h.recv));
     const len = h.range ? h.range[1] - h.range[0] : 0;
+    const [f1, f2] = (h.link.taper ?? [1, 1]).map((f) => f * h.link.factor);
+    const mean = (f1 + f2) / 2;
     if (isFooting(h.recv)) {
       const fk = `${h.recv.m.id}#${h.recv.k}`;
       const v = direct.get(fk) ?? zero();
-      for (const t of GRAVITY) v[t] += h.link.factor * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
+      for (const t of GRAVITY) v[t] += mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
       direct.set(fk, v);
       continue;
     }
@@ -728,14 +734,12 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       continue;
     }
     for (const t of GRAVITY) {
-      if (recv.role === "post")
-        nodal(recv, t, h.link.factor * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]));
+      if (recv.role === "post") nodal(recv, t, mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]));
       else if (h.link.kind === "line" && r.perFoot) {
         const x1 = h.link.x1 ?? 0;
         const x2 = h.link.x2 ?? recv.L;
-        const w = h.link.factor * r.perFoot[t];
-        onChain(recv, t, { x1, x2, w1: w, w2: w });
-      } else onChain(recv, t, { x: h.link.x ?? 0, P: h.link.factor * r.byType[t] });
+        onChain(recv, t, { x1, x2, w1: f1 * r.perFoot[t], w2: f2 * r.perFoot[t] });
+      } else onChain(recv, t, { x: h.link.x ?? 0, P: mean * r.byType[t] });
     }
   }
   if (lost) notes.push(`${lost} bearing(s) of joist / truss areas land on members that are not in the frame model`);
@@ -919,8 +923,8 @@ function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atTy
   const V: LoadVector[] = [];
   const D: LoadVector[] = [];
   // on a slope: stations in plan, and shear and deflection vertical, as in the member design
-  const cos = 1 / Math.hypot(1, o.slope ?? 0);
   for (const k of o.els.filter((e) => e >= 0)) {
+    const cos = cosOf(model.nodes, model.els[k]);
     const s0 = model.info[k].s;
     forces[k][0].x.forEach((xx, j) => {
       x.push(s0 + xx * cos);
@@ -935,7 +939,11 @@ function beamStations(o: Obj, model: FrameModel, forces: ElementForces[][], atTy
 export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const t0 = performance.now();
   const model = buildFrame(p, design);
-  const sol = solveFrame(model.nodes, model.els, model.cases);
+  // the joints are held sideways, so a level beam whose ends rest at different heights would strut between them and
+  // lift or load what it frames into: it carries by bending alone
+  const level = new Set(model.objs.flatMap((o) => (o.role === "beam" && !o.slope ? o.els : [])));
+  const els = model.els.map((e, k) => (level.has(k) ? { ...e, A: e.A * 1e-6 } : e));
+  const sol = solveFrame(model.nodes, els, model.cases);
   const present = Object.fromEntries(model.cases.map((c) => [c.id, true]));
   const combos = relevantCombinations(
     asdCombinations({ asce7: asce7Of(design.ctx), SDS: design.ctx.SDS, includeWind: false }),
@@ -949,7 +957,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
         l.kind === "dist" && l.el === k ? [l.x1, l.x2] : l.kind === "point" && l.el === k ? [l.x] : [],
       ),
     );
-  const forces = model.els.map((e, k) => {
+  const forces = els.map((e, k) => {
     const cuts = cutsOf(k);
     return model.cases.map((c, i) => elementForces(e, k, sol, sol.cases[i], c.loads, 12, cuts));
   });

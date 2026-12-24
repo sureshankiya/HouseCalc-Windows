@@ -76,7 +76,9 @@ export const extraLoadSchema = z.object({
   kind: z.enum(["line", "point", "drift"]),
   type: loadTypeSchema,
   label: z.string(),
+  /** line: plf at x1, and at x2 when it varies along the member */
   w: num.optional(),
+  w2: num.optional(),
   x1: nonneg.optional(),
   x2: nonneg.optional(),
   P: num.optional(),
@@ -98,6 +100,11 @@ export const linkedLoadSchema = z.object({
   x2: nonneg.optional(),
   /** multiplier, e.g. 2 for rafters bearing from both sides of a ridge beam */
   factor: pos.default(1),
+  /**
+   * line: the part of the reaction per foot at x1 and at x2, straight between them (jack rafters get shorter
+   * along a hip or valley); default all of it
+   */
+  taper: z.tuple([nonneg, nonneg]).optional(),
 });
 
 export const deflectionSchema = z.object({
@@ -135,7 +142,9 @@ const common = {
    * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
    * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z;
    * s0: for a beam drawn longer than its design span (part of it seated on a wall), where the design's
-   * first support sits along (x1, y1) → (x2, y2), ft (default: the design span centred on the line)
+   * first support sits along (x1, y1) → (x2, y2), ft (default: the design span centred on the line);
+   * into: id of the larger rafter roof this rafter roof runs into (a wing or a dormer): the two meet at valleys,
+   * each framed only where its own surface is the higher one
    */
   plan: z
     .object({
@@ -148,6 +157,7 @@ const common = {
       angle: num.optional(),
       rise: nonneg.optional(),
       roof: z.enum(["gable", "hip", "shed"]).optional(),
+      into: z.string().optional(),
       s0: nonneg.optional(),
       also: z
         .array(z.object({ x1: num, y1: num, x2: num.optional(), y2: num.optional(), z: num.optional() }))
@@ -297,7 +307,7 @@ export const wallAboveSchema = z.object({
 export const beamSpecSchema = z.object({
   kind: z.literal("beam"),
   ...common,
-  role: z.enum(["beam", "header", "ridge", "flush", "dropped"]),
+  role: z.enum(["beam", "header", "ridge", "flush", "dropped", "hip", "valley"]),
   material: woodMaterialSchema,
   /** a sloped beam: rise in 12 from end 1 up to end 2; the spans are horizontal */
   pitch: nonneg.optional(),

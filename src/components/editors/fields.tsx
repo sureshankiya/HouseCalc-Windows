@@ -105,6 +105,7 @@ export function NumberInput({
   min,
   max,
   allowEmpty,
+  late,
 }: {
   value: number | undefined;
   onChange: (v: number | undefined) => void;
@@ -112,6 +113,8 @@ export function NumberInput({
   min?: number;
   max?: number;
   allowEmpty?: boolean;
+  /** taken on Enter or on leaving the field: other members follow this value, and not one half typed */
+  late?: boolean;
 }) {
   const unit = useContext(UnitContext);
   const show = (v: number | undefined) => (v === undefined ? "" : String(Math.round(v * 1e4) / 1e4));
@@ -126,6 +129,18 @@ export function NumberInput({
         ? `At least ${min}`
         : `At most ${max}`
       : undefined;
+  const take = (t: string) => {
+    if (!t.trim()) {
+      if (allowEmpty) onChange(undefined);
+      return;
+    }
+    const v = parseQuantity(t, unit);
+    if (v !== undefined) onChange(v);
+  };
+  const leave = () => {
+    if (late && text !== undefined) take(text);
+    setText(undefined);
+  };
   const example = unit ? EXAMPLE[unit] : "12.5 or 3 * 4";
   return (
     <>
@@ -137,18 +152,12 @@ export function NumberInput({
         aria-invalid={bad || !!out || undefined}
         title={`${unit === "ft" && value ? `${fmtFtIn(value)} — ` : ""}Type ${example}`}
         onChange={(e) => {
-          const t = e.target.value;
-          setText(t);
-          if (!t.trim()) {
-            if (allowEmpty) onChange(undefined);
-            return;
-          }
-          const v = parseQuantity(t, unit);
-          if (v !== undefined) onChange(v);
+          setText(e.target.value);
+          if (!late) take(e.target.value);
         }}
-        onBlur={() => setText(undefined)}
+        onBlur={leave}
         onKeyDown={(e) => {
-          if (e.key === "Enter") setText(undefined);
+          if (e.key === "Enter") leave();
           if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || value === undefined) return;
           e.preventDefault();
           const by = Number(step) || 1;

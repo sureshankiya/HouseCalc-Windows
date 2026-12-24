@@ -39,6 +39,9 @@ const MEMBER_ICON: LucideIcon[] = [
   icon("footing", "M9 3h6v9H9z", "M4 12h16v7H4z"),
 ];
 const CUT_ICON = icon("cut", "M3 3h18v18H3z", "M8 8h8v8H8z", "M8 8l8 8", "M16 8l-8 8");
+const DORMER_ICON = icon("dormer", "M2 20L12 6l10 14z", "M8 20v-6l4-3 4 3v6");
+const HIP_ICON = icon("hip", "M2 5h20v14H2z", "M2 5l6 7-6 7", "M22 5l-6 7 6 7", "M8 12h8");
+const JOIN_ICON = icon("join", "M2 4h20v8h-6l-4 8-4-8H2z", "M2 8h20", "M12 8v12");
 const MODIFY: [Tool, LucideIcon][] = [
   ["move", Move],
   ["copy", Copy],
@@ -117,6 +120,30 @@ export function ModelRibbon({
           disabled={!hasMembers}
           onClick={() => tools.use("cut")}
         />
+        <Stack>
+          <SmallCommand
+            icon={JOIN_ICON}
+            label="Join roofs"
+            title="Select the rafters of a roof and of the wings that run into it: each is framed up to the valleys"
+            disabled={!hasMembers}
+            onClick={() => tools.roofs.current?.("join")}
+          />
+          <SmallCommand
+            icon={HIP_ICON}
+            label="Roof beams"
+            title="Draw and size the ridge, hip and valley beams of the selected roofs (of every roof when none is selected)"
+            disabled={!hasMembers}
+            onClick={() => tools.roofs.current?.("beams")}
+          />
+          <SmallCommand
+            icon={DORMER_ICON}
+            label={TOOL_NAME.dormer}
+            title={TOOL_TIP.dormer}
+            on={on("dormer")}
+            disabled={!hasMembers}
+            onClick={() => tools.use("dormer")}
+          />
+        </Stack>
       </RibbonGroup>
       <RibbonGroup name="3 · Modify">
         <Command

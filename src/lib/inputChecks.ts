@@ -6,6 +6,7 @@
 
 import { fmt } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { JACKS } from "./loadPath";
 
 const TOL = 0.05; // ft
 
@@ -55,20 +56,23 @@ export function inputChecks(p: Project, m: MemberSpec): string[] {
       else line(`Reaction from ${mark(l.sourceId)}`, l.x1, l.x2);
   }
   for (const l of m.links)
-    if (l.factor < 1 - 1e-6)
+    if (l.factor < 1 - 1e-6 && l.label !== JACKS)
       out.push(
         `Only ${fmt(l.factor * 100, 0)}% of the ${mark(l.sourceId)} reaction is carried (factor ${fmt(l.factor, 2)}): confirm`,
       );
 
   // the same load entered twice: a tributary strip taken from the joists and their reaction as well
-  const seen = new Set<string>();
+  // (two places of one mark may well meet at a point: the two valleys of a dormer)
+  const seen = new Map<string, number>();
   for (const l of m.links) {
     const src = mark(l.sourceId);
     if (x.area?.some((a) => a.label.startsWith(`${src}, half of`)))
       out.push(`${src} is entered as an area load and carried as a reaction too: its load may count twice`);
     const key = [l.sourceId, l.support, l.kind, l.x, l.x1, l.x2].join("|");
-    if (seen.has(key)) out.push(`The same ${src} reaction is carried twice`);
-    seen.add(key);
+    const n = (seen.get(key) ?? 0) + 1;
+    const places = 1 + (p.members.find((s) => s.id === l.sourceId)?.plan?.also?.length ?? 0);
+    if (n > places) out.push(`The same ${src} reaction is carried twice`);
+    seen.set(key, n);
   }
 
   const none = !x.area?.length && !x.walls?.length && !x.extra?.length && !m.links.length;

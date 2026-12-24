@@ -153,8 +153,9 @@ export interface ExtraLoad {
   kind: "line" | "point" | "drift";
   type: LoadType;
   label: string;
-  /** line: plf over x1..x2 (ft); point: lb at x (ft) */
+  /** line: plf over x1..x2 (ft), from w to w2 when it varies; point: lb at x (ft) */
   w?: number;
+  w2?: number;
   x1?: number;
   x2?: number;
   P?: number;
@@ -220,12 +221,21 @@ export function extraToBeamLoads(
     if (e.kind === "line") {
       const x1 = e.x1 ?? 0;
       const x2 = e.x2 ?? total;
-      loads.push({ type: e.type, kind: "udl", x1, x2, w1: e.w ?? 0, label: e.label });
+      const w = e.w ?? 0;
+      const w2 = e.w2 ?? w;
+      const varies = w2 !== w;
+      loads.push(
+        varies
+          ? { type: e.type, kind: "linear", x1, x2, w1: w, w2, label: e.label }
+          : { type: e.type, kind: "udl", x1, x2, w1: w, label: e.label },
+      );
       lines.push({
         type: e.type,
         label: e.label,
-        expr: `${fmt(e.w ?? 0, 1)} plf from ${fmt(x1, 2)} ft to ${fmt(x2, 2)} ft`,
-        value: e.w ?? 0,
+        expr: varies
+          ? `${fmt(w, 1)} plf at ${fmt(x1, 2)} ft to ${fmt(w2, 1)} plf at ${fmt(x2, 2)} ft`
+          : `${fmt(w, 1)} plf from ${fmt(x1, 2)} ft to ${fmt(x2, 2)} ft`,
+        value: Math.abs(w2) > Math.abs(w) ? w2 : w,
         unit: "plf",
       });
     } else {

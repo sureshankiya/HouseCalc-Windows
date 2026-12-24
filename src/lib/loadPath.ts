@@ -21,13 +21,28 @@ import { LOAD_TYPES, type LoadVector } from "@/engine/core/loads";
 import { designProject, type ProjectDesign } from "@/engine/project/design";
 import type { LinkedLoad, MemberSpec, Project } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
-import { analysisOf, areaBox, beamRise, buildMember, placedMembers, type Vec } from "./model3d";
+import { analysisOf, areaBox, beamRise, buildMember, dressed, placedMembers, type Placed, type Vec } from "./model3d";
+import { roofBearings, type RoofEdge } from "./roof";
 
 export const PLAN_TOL = 0.75;
 export const MAX_GAP = 1.5;
+/** a beam landing this close to the end of another meets it at the corner, ft */
+const CORNER = 0.5;
 /** stacked posts: floor depth between a post base and the post below (joists over a beam, squash blocks between), ft */
 const MAX_STACK = 3;
 const FLUSH_TOL = 0.1;
+/** roof beams and rafters of different depth that meet at the same surface, ft */
+const MIXED = 0.6;
+const ROOF_BEAM = new Set(["ridge", "hip", "valley"]);
+const ROOF_EDGE: Record<RoofEdge, string> = {
+  eave: "Plate",
+  high: "High side",
+  ridge: "Ridge",
+  hip: "Hip",
+  valley: "Valley",
+  opening: "Header",
+  rake: "Rake",
+};
 
 export type P2 = [number, number];
 
@@ -39,7 +54,7 @@ interface Reaction {
 }
 
 export interface Inst {
-  m: MemberSpec;
+  m: Placed;
   /** location number of a typical member (0: the member's own plan) */
   k: number;
   a: P2;
@@ -61,6 +76,12 @@ interface Bearing {
   r: Reaction;
   /** the reaction comes down more than once: rafters on both sides of a ridge beam */
   factor?: number;
+  /** the part of the reaction per foot at a and at b: jack rafters along a hip or valley */
+  taper?: [number, number];
+  /** the line rises this much from a to b: what carries it does too, ft */
+  climb?: number;
+  /** the highest receiver first: a wall under an eave before the roof further down */
+  high?: boolean;
 }
 
 export interface LinkProposal {
@@ -220,6 +241,26 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
   // top of rafters over their eave (the highest point of the roof is its ridge)
   const eave = m.kind === "rafter" && pl.rise ? pl.z : i.top;
   const out: Bearing[] = [];
+  if (m.slopes && m.kind === "rafter") {
+    const depth = (dressed(m.size)?.d ?? 0) / 12;
+    for (const { edge, support, a, b, share, seat } of roofBearings(m, m.slopes.cells)) {
+      const z = (a[2] + b[2]) / 2;
+      out.push({
+        support,
+        name: ROOF_EDGE[edge],
+        a: [a[0], a[1]],
+        b: [b[0], b[1]],
+        line: true,
+        r: rx[support],
+        z: (seat ?? z) - depth,
+        // where two roofs meet their rafters may differ in depth
+        zMax: z + (edge === "valley" || edge === "high" ? MIXED : FLUSH_TOL),
+        taper: share,
+        ...(seat === undefined ? { climb: b[2] - a[2] } : { high: true }),
+      });
+    }
+    return out;
+  }
   const L = len2(sub(i.b, i.a));
   const u: P2 = L > 0 ? [(i.b[0] - i.a[0]) / L, (i.b[1] - i.a[1]) / L] : [1, 0];
   const at = (s: number): P2 => [i.a[0] + u[0] * s, i.a[1] + u[1] * s];
@@ -311,8 +352,7 @@ function pointOn(b: Bearing, recv: Inst, design: ProjectDesign): Omit<LinkedLoad
   const q = along(b.a, g.a, g.b);
   if (q.off > PLAN_TOL || q.s < -PLAN_TOL || q.s > g.T + PLAN_TOL) return undefined;
   // two beams meeting end to end (a corner) do not carry each other: the load goes to what is under the corner
-  if ((recv.m.kind === "beam" || recv.m.kind === "steelBeam") && (q.s < PLAN_TOL || q.s > g.T - PLAN_TOL))
-    return undefined;
+  if ((recv.m.kind === "beam" || recv.m.kind === "steelBeam") && (q.s < CORNER || q.s > g.T - CORNER)) return undefined;
   return { ...base, kind: "point", x: r3(clamp(q.s, 0, g.T)) };
 }
 
@@ -332,6 +372,13 @@ function overlap(b: Bearing, recv: Inst, design: ProjectDesign): [number, number
   return hi - lo > 0.5 ? [lo, hi] : undefined;
 }
 
+/** the part of the reaction per foot at a place along a bearing line */
+function shareAt(b: Bearing, s: number): number {
+  if (!b.taper) return b.factor ?? 1;
+  const [f1, f2] = b.taper;
+  return f1 + ((f2 - f1) * s) / (len2(sub(b.b!, b.a)) || 1);
+}
+
 function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectDesign): Omit<LinkedLoad, "id"> {
   const { u } = along(b.b!, b.a, b.b!);
   const p = (s: number): P2 => [b.a[0] + u[0] * s, b.a[1] + u[1] * s];
@@ -340,6 +387,12 @@ function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectD
   const xs = [lo, hi].map((s) => clamp(along(p(s), g.a, g.b).s, 0, T)).sort((a, c) => a - c);
   const base = { sourceId: "", support: b.support, label: "", factor: b.factor ?? 1 };
   if (!b.r.perFoot) return { ...base, kind: "point", x: r3((xs[0] + xs[1]) / 2) };
+  if (b.taper) {
+    const back = (g.b[0] - g.a[0]) * u[0] + (g.b[1] - g.a[1]) * u[1] < 0;
+    const [f1, f2] = (back ? [hi, lo] : [lo, hi]).map((s) => r3(shareAt(b, s)));
+    if (Math.abs(f1 - f2) >= 0.002) Object.assign(base, { taper: [f1, f2], label: JACKS });
+    else if (f1 !== 1) Object.assign(base, { factor: f1, label: JACKS });
+  }
   // a bearing covering the whole receiver needs no extent
   return xs[0] < 0.05 && xs[1] > T - 0.05
     ? { ...base, kind: "line" }
@@ -352,11 +405,15 @@ function lineOn(b: Bearing, recv: Inst, lo: number, hi: number, design: ProjectD
  * loads entered on a footing): a link would count it twice, so it is shown but not added. A load read from
  * a STAAD.Pro or ETABS file is applied to the frame there: it never stands for another member's reaction.
  */
+/** links of rafters shorter than the designed one: a part of its reaction by the roof geometry, not an entry */
+export const JACKS = "Jack rafters";
+/** the area load of a trimmer: the joist or rafter it stands in for, not the members that bear on it */
+export const ONE_SHARE = "one member's share";
 export function entered(recv: MemberSpec, src: MemberSpec): boolean {
   if (recv.kind === "shearWall") return Object.values(recv.top).some((v) => v > 0);
   if (recv.kind === "footing") return recv.extra.length > 0;
   const own = recv as { area?: unknown[]; walls?: unknown[]; extra?: { kind: string; label: string }[] };
-  if (AREA.has(src.kind)) return (own.area?.length ?? 0) > 0;
+  if (AREA.has(src.kind)) return ((own.area as { label: string }[]) ?? []).some((a) => !a.label.endsWith(ONE_SHARE));
   if (STANDING.has(src.kind) && src.kind !== "post" && src.kind !== "steelColumn") return (own.walls?.length ?? 0) > 0;
   return (own.extra ?? []).some((e) => e.kind === "point" && !/^(STAAD\.Pro|ETABS) /.test(e.label));
 }
@@ -387,11 +444,16 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const raw: RawHit[] = [];
   // a support truly below (a post under a beam corner) wins over flush framing at the same point; then the highest
   const under = (r: Inst, b: Bearing) => topAt(r, b.b ? [(b.a[0] + b.b[0]) / 2, (b.a[1] + b.b[1]) / 2] : b.a);
-  const rank = (r: Inst, b: Bearing) => (under(r, b) <= b.z + FLUSH_TOL ? 1000 : 0) + under(r, b);
+  const rank = (r: Inst, b: Bearing) => (!b.high && under(r, b) <= b.z + FLUSH_TOL ? 1000 : 0) + under(r, b);
+  // of the beams flush with the bearing, the one it ends on wins over a higher one that is only within reach
+  const onLine = (r: Inst, b: Bearing) => +(isLineReceiver(r.m) && along(b.a, r.a, r.b).off < FLUSH_TOL);
+  const flushRank = (r: Inst, b: Bearing) => (rank(r, b) >= 1000 ? 0 : onLine(r, b) * 500) + rank(r, b);
+  const roofBeam = (i: Inst) => i.m.kind === "beam" && ROOF_BEAM.has(i.m.role);
   const fits = (b: Bearing, recv: Inst, src: Inst) =>
     recv.m.id !== src.m.id &&
-    under(recv, b) <= b.zMax + 1e-9 &&
-    under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP);
+    under(recv, b) <= b.zMax + (roofBeam(src) && recv.m.kind === "beam" ? MIXED : 1e-9) &&
+    under(recv, b) >= b.z - (isPost(src.m) && isPost(recv.m) ? MAX_STACK : MAX_GAP) &&
+    (b.climb === undefined || Math.abs(topAt(recv, b.b!) - topAt(recv, b.a) - b.climb) < 1);
 
   // a beam end on a wall line in plan that is not on top of the wall: a header within the wall's height bears
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
@@ -417,7 +479,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       .filter((r) => fits(b, r, src))
       .map((r) => ({ r, link: pointOn(b, r, design) }))
       .filter((h) => h.link)
-      .sort((x, y) => rank(y.r, b) - rank(x.r, b))[0];
+      .sort((x, y) => flushRank(y.r, b) - flushRank(x.r, b))[0];
   // headers drawn as beams inside a wall, by wall: both ends on its jamb studs
   const headers = new Map<Inst, Inst[]>();
   for (const src of all.filter((i) => i.m.kind === "beam" || i.m.kind === "steelBeam")) {
@@ -529,7 +591,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         const [lo, hi] = c.ov!;
         const parts = free.map(([f0, f1]) => [Math.max(f0, lo), Math.min(f1, hi)]).filter(([x, y]) => y - x > 0.5);
         for (const [x, y] of parts)
-          add(c.r, lineOn(b, c.r, x, y, design), (b.factor ?? 1) * total(b.r.perFoot) * (y - x), [x, y]);
+          add(c.r, lineOn(b, c.r, x, y, design), shareAt(b, (x + y) / 2) * total(b.r.perFoot) * (y - x), [x, y]);
         free = free.flatMap(([f0, f1]) =>
           [
             [f0, Math.min(f1, lo)],
@@ -632,6 +694,23 @@ export function applyLinks(p: Project, proposals: LinkProposal[]): Project {
   };
 }
 
+/** the links of a member to others on the model */
+export const placedLinks = (p: Project) => {
+  const on = new Set(p.members.filter((m) => m.plan).map((m) => m.id));
+  return (m: MemberSpec) => (on.has(m.id) ? m.links.filter((l) => on.has(l.sourceId)) : []);
+};
+/** without the links between the members on the model, to be found again from the geometry */
+export const unlinked = (p: Project): Project => {
+  const placed = placedLinks(p);
+  return {
+    ...p,
+    members: p.members.map((m) => {
+      const drop = new Set(placed(m));
+      return drop.size ? ({ ...m, links: m.links.filter((l) => !drop.has(l)) } as MemberSpec) : m;
+    }),
+  };
+};
+
 /**
  * Links every support the geometry finds. A typical member takes the links of its most heavily loaded
  * location, which is known only once the loads above have come down: the links are found again from
@@ -640,7 +719,10 @@ export function applyLinks(p: Project, proposals: LinkProposal[]): Project {
 export function autoLink(p: Project): { project: Project; added: number } {
   const key = (q: LinkProposal[]) =>
     q
-      .map((x) => `${x.receiverId}|${x.sourceId}|${x.support}|${x.link.x ?? ""}|${x.link.x1 ?? ""}|${x.link.x2 ?? ""}`)
+      .map(
+        (x) =>
+          `${x.receiverId}|${x.sourceId}|${x.support}|${x.link.x ?? ""}|${x.link.x1 ?? ""}|${x.link.x2 ?? ""}|${x.link.taper ?? ""}`,
+      )
       .sort()
       .join();
   let last = "";

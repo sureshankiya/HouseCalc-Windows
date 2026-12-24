@@ -244,6 +244,8 @@ function connectionLoad(
   return { R: r.byType, source: `${src.result.mark} reaction ${r.name}`, src: src.result };
 }
 
+const TAPERED = new Set<string>(["beam", "steelBeam", "joist", "ijoist", "wall"]);
+
 function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>): ExtraLoad[] {
   const out: ExtraLoad[] = [];
   for (const l of m.links) {
@@ -269,14 +271,20 @@ function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcom
     } else {
       if (!r.perFoot)
         throw new Error(`Line link from ${src.result.mark} ${r.name}: not a line reaction — use a point link`);
+      const [f1, f2] = l.taper ?? [1, 1];
       for (const t of LOAD_TYPES) {
-        const w = r.perFoot[t] * l.factor;
-        if (Math.abs(w) > 1e-9)
+        const w0 = r.perFoot[t] * l.factor;
+        if (Math.abs(w0) * Math.max(f1, f2) > 1e-9)
           out.push({
             kind: "line",
             type: t,
             label,
-            w,
+            // only beams, joists and stud walls take a load that varies along them; the others its larger end
+            ...(f1 === f2
+              ? { w: w0 * f1 }
+              : TAPERED.has(m.kind)
+                ? { w: w0 * f1, w2: w0 * f2 }
+                : { w: w0 * Math.max(f1, f2) }),
             x1: l.x1,
             x2: l.x2,
             source: { memberId: l.sourceId, support: l.support },

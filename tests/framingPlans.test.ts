@@ -4,7 +4,7 @@ import { newProject } from "@/engine/project/example";
 import { designProject } from "@/engine/project/design";
 import { padenDriveProject } from "@/engine/project/padenDrive";
 import { drawMember, gridPoints, gridsFromSpacings, setLevelElevation } from "@/lib/modelEdit";
-import { planSheets } from "@/lib/framingPlans";
+import { drawPlan, planSheets } from "@/lib/framingPlans";
 import { framingPlansDxf, permitSetDxf, planPermitSet, planSheetSvg, sheetSet } from "@/lib/dxf";
 
 const info = { project: "P", address: "A", client: "", jobRef: "J", date: "1/1/2027", revision: "0", preparedBy: "E" };
@@ -43,6 +43,46 @@ describe("framing plans from the 3D model", () => {
     // the framing plan shows the walls and posts below it dashed
     expect(roof.items.map((l) => l.m.kind).sort()).toEqual(["beam", "beam", "joist"]);
     expect(roof.below).toHaveLength(walls.items.length);
+  });
+
+  it("sets a callout clear of the beams that land on its member", () => {
+    let p: Project = { ...newProject(), lateral: undefined, members: [] };
+    for (const [a, b] of [
+      [
+        [0, 0],
+        [24, 0],
+      ],
+      [
+        [12, 0],
+        [12, 12],
+      ],
+      [
+        [12, 0],
+        [12, -12],
+      ],
+    ] as [[number, number], [number, number]][])
+      p = drawMember(p, "beam", "RF", a, b, { z: 10, height: 9 }).project;
+    const sheet = planSheets(p, designProject(p)).find((s) => s.title === "ROOF FRAMING PLAN")!;
+    const callouts: { x: number; s: string; rot?: number }[] = [];
+    const beams: [number, number][][] = [];
+    const none = () => {};
+    drawPlan(
+      {
+        solid: none,
+        circle: none,
+        rect: none,
+        line: none,
+        pline: (_, q) => beams.push(q),
+        text: (layer, x, _y, _h, s, o) => layer === "S-ANNO-TEXT" && callouts.push({ x, s, rot: o?.rot }),
+      },
+      sheet,
+      { x0: 0, y0: 0, x1: 24, y1: 20 },
+    );
+    const girder = callouts.find((c) => !c.rot)!;
+    expect(girder.s).toContain(": ");
+    // the two beams meet it at its middle: its text ends short of them
+    const mid = beams.find((q) => q[0][0] === q[1][0])![0][0];
+    expect(Math.abs(girder.x - mid)).toBeGreaterThan(0.5);
   });
 
   it("marks a sheet NOT FOR CONSTRUCTION while a member drawn on it fails", () => {

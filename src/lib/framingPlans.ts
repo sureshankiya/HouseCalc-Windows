@@ -15,8 +15,9 @@ import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
 import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
 import { locations, type P2 } from "./modelEdit";
+import { rafterLines, roofShapes, type RoofCell } from "./roof";
 
-type Loc = { m: MemberSpec; k: number; a: P2; b: P2; z: number };
+type Loc = { m: MemberSpec; k: number; a: P2; b: P2; z: number; cells?: RoofCell[] };
 
 export interface PlanSheet {
   key: string;
@@ -59,7 +60,11 @@ function describe(m: MemberSpec): string {
     case "holdownFooting":
       return "SHEAR WALL FOOTING";
     case "beam":
-      return m.role === "header" ? "HEADER" : m.role === "ridge" ? "RIDGE BEAM" : "BEAM";
+      return m.role === "header"
+        ? "HEADER"
+        : m.role === "ridge" || m.role === "hip" || m.role === "valley"
+          ? `${m.role.toUpperCase()} BEAM`
+          : "BEAM";
     case "joist":
       return "FLOOR JOISTS";
     case "ijoist":
@@ -132,7 +137,15 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   if (!levels.length) return [];
   const idx = new Map(levels.map((l, i) => [l.id, i]));
   const n = levels.length;
-  const locs: Loc[] = locations(p).map((l) => ({ m: l.m, k: l.k, a: l.a, b: l.b, z: l.z }));
+  const roofs = roofShapes(p);
+  const locs: Loc[] = locations(p).map((l) => ({
+    m: l.m,
+    k: l.k,
+    a: l.a,
+    b: l.b,
+    z: l.z,
+    cells: roofs.get(`${l.id}#${l.k}`)?.cells,
+  }));
 
   // lateral wall lines to the level whose datum is nearest their base (else by story order)
   const zs = [...new Set(model.lines.map((w) => w.z0))].sort((a, b) => a - b);
@@ -479,13 +492,15 @@ export function drawPlan(w: Pen, s: PlanSheet, area: { x0: number; y0: number; x
   } else vdim([ey0, ey1], px0 - D0, P(ex0, 0)[0]);
 
   // members
-  for (const l of s.belowWalls) drawLateral(w, l, P, mid, true);
-  for (const l of s.below) drawMember(w, l, P, k, mid, true);
-  for (const l of s.walls) drawLateral(w, l, P, mid, false);
-  for (const l of s.shear) drawLateral(w, l, P, mid, false);
+  const v = new Marked(w);
+  for (const l of s.belowWalls) drawLateral(v, l, P, mid, true);
+  for (const l of s.below) drawMember(v, l, P, k, mid, true);
+  for (const l of s.walls) drawLateral(v, l, P, mid, false);
+  for (const l of s.shear) drawLateral(v, l, P, mid, false);
   // areas first so beams, posts and tags draw over the repetitive members
   const order = [...s.items].sort((a, b) => Number(AREAS.has(b.m.kind)) - Number(AREAS.has(a.m.kind)));
-  for (const l of order) drawMember(w, l, P, k, mid, false);
+  for (const l of order) drawMember(v, l, P, k, mid, false);
+  v.place();
 
   // north arrow (plan north = +Y) at the top left of the area
   const na: P2 = [area.x0 + 0.6, area.y1 - 0.7];
@@ -557,20 +572,100 @@ function tag(w: Pen, at: P2, text: string, shape: "box" | "hex") {
   w.text("S-ANNO-TEXT", at[0], at[1], TAG_H, text, { center: true });
 }
 
-/** the callout of a member drawn `L` paper inches long: its mark alone where the text would run past it */
-const calloutOn = (m: MemberSpec, L: number) => {
-  const text = `${m.mark}: ${upper(sizeTag(m))}`;
-  return tw(text, TAG_H) <= 0.9 * L ? text : m.mark;
-};
+/** layers whose lines a callout keeps clear of (not the repetitive members, hidden lines and grids) */
+const CLEAR_OF = new Set(["S-BEAM", "S-ANNO-SYMB", "S-WALL", "S-FNDN", "S-COLS"]);
+/** true when the segment p → q runs through the box |x| ≤ hw, 0 ≤ y ≤ h set at o along the direction u */
+function through(p: P2, q: P2, o: P2, u: P2, hw: number, h: number): boolean {
+  const own = (v: P2): P2 => [(v[0] - o[0]) * u[0] + (v[1] - o[1]) * u[1], (v[1] - o[1]) * u[0] - (v[0] - o[0]) * u[1]];
+  const [a, b] = [own(p), own(q)];
+  let [t0, t1] = [0, 1];
+  for (const [i, lo, hi] of [
+    [0, -hw, hw],
+    [1, 0, h],
+  ] as const) {
+    const d = b[i] - a[i];
+    if (Math.abs(d) < 1e-9) {
+      if (a[i] < lo || a[i] > hi) return false;
+      continue;
+    }
+    const [s, e] = [(lo - a[i]) / d, (hi - a[i]) / d].sort((x, y) => x - y);
+    t0 = Math.max(t0, s);
+    t1 = Math.min(t1, e);
+  }
+  return t0 < t1;
+}
 
-/** text along a → b (paper), above it, reading left to right or bottom to top */
-function along(w: Pen, a: P2, b: P2, text: string, h: number, off: number) {
-  let ang = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
-  if (ang > 90.01) ang -= 180;
-  if (ang <= -89.99) ang += 180;
-  const r = (ang * Math.PI) / 180;
-  const m: P2 = [(a[0] + b[0]) / 2 - Math.sin(r) * off, (a[1] + b[1]) / 2 + Math.cos(r) * off];
-  w.text("S-ANNO-TEXT", m[0], m[1], h, text, { ha: 1, rot: ang || undefined });
+/** passes the plan on to the pen, and places the callouts at the end, clear of its lines and of each other */
+class Marked implements Pen {
+  private lines: [P2, P2][] = [];
+  private calls: { a: P2; b: P2; m: MemberSpec; off: number }[] = [];
+  constructor(private w: Pen) {}
+  private keep(layer: string, p: P2, q: P2) {
+    if (CLEAR_OF.has(layer)) this.lines.push([p, q]);
+  }
+  text: Pen["text"] = (...a) => {
+    const [, x, y, h, s, o] = a;
+    // marks beside posts and in tags
+    const x0 = o?.center ? x - tw(s, h) / 2 : x;
+    this.lines.push([
+      [x0, y + (o?.center ? 0 : h / 2)],
+      [x0 + tw(s, h), y + (o?.center ? 0 : h / 2)],
+    ]);
+    this.w.text(...a);
+  };
+  solid: Pen["solid"] = (...a) => this.w.solid(...a);
+  circle: Pen["circle"] = (...a) => this.w.circle(...a);
+  pline: Pen["pline"] = (layer, q, width) => {
+    q.slice(1).forEach((p, i) => this.keep(layer, q[i], p));
+    this.w.pline(layer, q, width);
+  };
+  rect: Pen["rect"] = (layer, x0, y0, x1, y1) => {
+    this.keep(layer, [x0, y0], [x1, y1]);
+    this.keep(layer, [x0, y1], [x1, y0]);
+    this.w.rect(layer, x0, y0, x1, y1);
+  };
+  line: Pen["line"] = (layer, x1, y1, x2, y2) => {
+    this.keep(layer, [x1, y1], [x2, y2]);
+    this.w.line(layer, x1, y1, x2, y2);
+  };
+  /** the callout of a member along a → b (paper): mark and size, `off` clear of the line */
+  callout(m: MemberSpec, a: P2, b: P2, off: number) {
+    this.calls.push({ m, a, b, off });
+  }
+  /**
+   * each callout above its line, reading left to right or bottom to top: at the middle, else as near to it as it
+   * is clear of other members, else under the line; the mark alone where the size does not fit
+   */
+  place() {
+    const h = TAG_H;
+    for (const { m, a, b, off } of this.calls) {
+      const L = len(sub(b, a));
+      let ang = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+      if (ang > 90.01) ang -= 180;
+      if (ang <= -89.99) ang += 180;
+      const u: P2 = [Math.cos((ang * Math.PI) / 180), Math.sin((ang * Math.PI) / 180)];
+      const spot = (text: string) => {
+        const hw = tw(text, h) / 2;
+        const slack = Math.max(0, L / 2 - hw - 0.05);
+        let best: { at: P2; hits: number; hw: number; text: string } | undefined;
+        for (const up of [off, -off - h])
+          for (const f of [0, 0.2, -0.2, 0.4, -0.4, 0.6, -0.6, 0.8, -0.8, 1, -1]) {
+            const s = f * slack;
+            const at: P2 = [(a[0] + b[0]) / 2 + u[0] * s - u[1] * up, (a[1] + b[1]) / 2 + u[1] * s + u[0] * up];
+            const hits = this.lines.filter(([p, q]) => through(p, q, at, u, hw, h)).length;
+            if (!best || hits < best.hits) best = { at, hits, hw, text };
+          }
+        return best!;
+      };
+      const full = `${m.mark}: ${upper(sizeTag(m))}`;
+      const long = tw(full, h) <= 0.9 * L ? spot(full) : undefined;
+      const short = long?.hits === 0 ? undefined : spot(m.mark);
+      const c = long && (!short || long.hits <= short.hits) ? long : short!;
+      const corner = (x: number, y: number): P2 => [c.at[0] + u[0] * x - u[1] * y, c.at[1] + u[1] * x + u[0] * y];
+      this.lines.push([corner(-c.hw, 0), corner(c.hw, h)], [corner(-c.hw, h), corner(c.hw, 0)]);
+      this.w.text("S-ANNO-TEXT", c.at[0], c.at[1], h, c.text, { ha: 1, rot: ang || undefined });
+    }
+  }
 }
 
 /**
@@ -610,7 +705,7 @@ function drawLateral(w: Pen, l: ModelWall, P: Map2, mid: P2, hidden: boolean) {
   if (shear && !hidden) tagBeside(w, P, a, b, mid, 0.3, l.label, "hex", true);
 }
 
-function drawMember(w: Pen, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean) {
+function drawMember(w: Marked, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean) {
   const m = l.m;
   const L = hidden ? "S-HIDN" : undefined;
   const mark = m.mark;
@@ -700,45 +795,51 @@ function drawMember(w: Pen, l: Loc, P: Map2, k: number, mid: P2, hidden: boolean
   if (hidden) w.line("S-HIDN", ...a, ...b);
   else {
     w.pline("S-BEAM", [a, b], 0.035);
-    along(w, a, b, calloutOn(m, len(sub(b, a))), TAG_H, 0.06);
+    w.callout(m, a, b, 0.06);
   }
 }
 
 /** a framing area: outline, the members at their spacing, ridge / hips of a roof, span arrow with the callout */
-function drawArea(w: Pen, l: Loc, P: Map2, hidden: boolean) {
+function drawArea(w: Marked, l: Loc, P: Map2, hidden: boolean) {
   const m = l.m;
   const box = areaBox(m.plan, l.a, l.b);
   const [s0, s1] = box.s;
   const [c0, c1] = box.c;
   const at = (s: number, c: number) => P(...box.at(s, c));
   const J = hidden ? "S-HIDN" : "S-JOIS";
-  const q = areaCorners(box).map((v) => P(...v));
-  q.forEach((v, i) => w.line(J, ...v, ...q[(i + 1) % 4]));
-  if (hidden) return;
   const spacing = ("spacing" in m && typeof m.spacing === "number" ? m.spacing : 24) / 12;
   // members run in the span direction, spaced across it
   let step = spacing;
   while ((c1 - c0) / step > 300) step *= 2;
-  for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
+  if (l.cells) {
+    // a hip roof or one joined to another: the edges of its slopes, then the rafters of each
+    const seen = new Set<string>();
+    for (const x of l.cells)
+      for (const [edge, [a, b]] of [
+        [x.lower, x.lo],
+        [x.upper, x.hi],
+      ] as const) {
+        const id = [a, b]
+          .map((v) => `${v[0].toFixed(1)},${v[1].toFixed(1)}`)
+          .sort()
+          .join();
+        if (seen.has(id) || len(sub([b[0], b[1]], [a[0], a[1]])) < 0.05) continue;
+        seen.add(id);
+        const main = !hidden && (edge === "ridge" || edge === "hip" || edge === "valley");
+        if (main) w.pline("S-BEAM", [P(a[0], a[1]), P(b[0], b[1])], 0.02);
+        else w.line(J, ...P(a[0], a[1]), ...P(b[0], b[1]));
+      }
+    const lines = rafterLines(l.cells, hidden ? 1e6 : step);
+    for (const [a, b] of lines) w.line(J, ...P(a[0], a[1]), ...P(b[0], b[1]));
+  } else {
+    const q = areaCorners(box).map((v) => P(...v));
+    q.forEach((v, i) => w.line(J, ...v, ...q[(i + 1) % 4]));
+    if (!hidden) for (let c = c0 + step; c < c1 - 1e-6; c += step) w.line(J, ...at(s0, c), ...at(s1, c));
+  }
+  if (hidden) return;
   // roof: ridge across the middle of the span, hips from the corners; one slope has neither
   const ridge = ROOF.has(m.kind) && (m.plan?.rise ?? 0) > 0 && m.plan?.roof !== "shed";
-  if (ridge) {
-    const R = "S-BEAM";
-    const sm = (s0 + s1) / 2;
-    const half = (s1 - s0) / 2;
-    const hip = m.plan?.roof === "hip";
-    const ca = hip ? Math.min(c0 + half, (c0 + c1) / 2) : c0;
-    const cb = hip ? Math.max(c1 - half, (c0 + c1) / 2) : c1;
-    w.pline(R, [at(sm, ca), at(sm, cb)], 0.02);
-    if (hip)
-      for (const [s, c, e] of [
-        [s0, c0, ca],
-        [s1, c0, ca],
-        [s0, c1, cb],
-        [s1, c1, cb],
-      ])
-        w.line(R, ...at(s, c), ...at(sm, e));
-  }
+  if (ridge && !l.cells) w.pline("S-BEAM", [at((s0 + s1) / 2, c0), at((s0 + s1) / 2, c1)], 0.02);
   // span arrow through the area, the callout along it; off the middle: a third of the way across
   const cc = c0 + (c1 - c0) * 0.35;
   const [a, b] = [at(s0, cc), at(s1, cc)];
@@ -757,10 +858,7 @@ function drawArea(w: Pen, l: Loc, P: Map2, hidden: boolean) {
     ]);
   head(ea, 1);
   head(eb, -1);
-  // on one slope, clear of the ridge, where it fits
-  const text = calloutOn(m, Lp);
-  const slope = ridge && tw(text, TAG_H) <= 0.45 * Lp;
-  along(w, ea, slope ? at((s0 + s1) / 2, cc) : eb, text, TAG_H, 0.07);
+  w.callout(m, ea, eb, 0.07);
 }
 
 /** the symbols used on the sheet, boxed under the notes (as the engineer's WALL LEGEND); returns the bottom y */

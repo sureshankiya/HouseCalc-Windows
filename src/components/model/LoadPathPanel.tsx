@@ -17,6 +17,8 @@ import { buildModel, type BuildResult } from "@/lib/modelBuilder";
 type Tab = "links" | "gaps" | "takedown" | "connections";
 
 const where = (q: LinkProposal) =>
+  `${extent(q)}${q.link.taper ? `, × ${fmt(q.link.taper[0], 2)} to ${fmt(q.link.taper[1], 2)}` : ""}`;
+const extent = (q: LinkProposal) =>
   q.link.kind === "point"
     ? `point at ${fmt(q.link.x ?? 0, 2)} ft`
     : q.link.x1 !== undefined

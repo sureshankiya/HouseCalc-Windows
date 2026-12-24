@@ -45,6 +45,7 @@ export function useModelTools(project: Project) {
     angle: 90,
     turns: 0,
     opening: { type: "window", width: 4, head: 6.875, sill: 3 },
+    dormer: { roof: "gable", height: 4, rise: 4 },
     known: 20,
     more: [],
   }));
@@ -53,6 +54,8 @@ export function useModelTools(project: Project) {
   const ed = levels.includes(state.levelId) ? state : { ...state, levelId: levels[0] ?? "" };
   /** delete the selected members; set by the 3D view */
   const remove = useRef<() => void>(undefined);
+  /** join the selected roofs, or draw their beams; set by the 3D view */
+  const roofs = useRef<(what: "join" | "beams") => void>(undefined);
   /** on the grid lines (quick) or point by point, as last chosen */
   const place = useRef<"quick" | "draw">(undefined);
   return {
@@ -63,6 +66,7 @@ export function useModelTools(project: Project) {
     ed,
     setEdState,
     remove,
+    roofs,
     place,
     /** pick a tool of the ribbon; it ends when the same one is picked again */
     use(tool: Tool) {

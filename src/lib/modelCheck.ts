@@ -10,6 +10,7 @@ import { lateralGaps } from "./lateralModel";
 import { findLoadPath, instances, type Inst } from "./loadPath";
 import { areaBox, areaCorners } from "./model3d";
 import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
+import { looseRoofs } from "./roof";
 
 export interface Finding {
   kind: "Drawn twice" | "Overlap" | "Joints apart" | "No design" | "Not supported" | "Span" | "Load path" | "Lateral";
@@ -75,10 +76,26 @@ export function drawingSlips(p: Project): Finding[] {
       if (same) say("Drawn twice", `${names} are at the same place (${at(x.a)})`);
       else if (x.shape === "line" && dist(x.a, x.b) > 0 && shared(x, y) > NEAR)
         say("Overlap", `${names} lie over each other for ${fmtFtIn(shared(x, y))}`);
-      else if (x.shape === "area" && sharedArea(x, y) > 1)
-        say("Overlap", `${names} cover the same ${fmt(sharedArea(x, y), 0)} sf`);
+      else if (x.shape === "area" && x.m.plan!.into !== y.id && y.m.plan!.into !== x.id && sharedArea(x, y) > 1) {
+        const roofs = x.m.kind === "rafter" && x.m.plan!.rise && y.m.plan!.rise;
+        say(
+          "Overlap",
+          `${names} cover the same ${fmt(sharedArea(x, y), 0)} sf${roofs ? ". Select both and use Join roofs where one runs into the other" : ""}`,
+        );
+      }
     }
   });
+  for (const r of looseRoofs(p)) {
+    const m = p.members.find((x) => x.id === r.id)!;
+    const main = p.members.find((x) => x.id === m.plan!.into);
+    out.push({
+      kind: "Joints apart",
+      refs: [r],
+      text: main
+        ? `${m.mark} is set to run into ${main.mark}, but its ridge does not reach that roof: check its location, height and pitch`
+        : `${m.mark} is set to run into a roof that is no longer in the model`,
+    });
+  }
   // joints: one entry per plan point, posts and pads apart from the lines. Lines are compared with those of
   // their own kind, height and direction only: a beam run to the face of a post, or two walls at a corner,
   // are inches apart on purpose
@@ -174,8 +191,21 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
         ]
       : [];
   });
+  // connected before the slopes of a hip roof loaded the walls under each of them
+  const taper = path.proposals.filter(
+    (q) =>
+      q.link.taper &&
+      q.status === "exists" &&
+      !p.members.find((x) => x.id === q.receiverId)!.links.some((l) => l.sourceId === q.sourceId && l.taper),
+  );
+  const flat = [...new Set(taper.map((q) => q.sourceId))].map((id) => ({
+    kind: "Load path" as const,
+    refs: [{ id, k: 0 }],
+    text: `${p.members.find((x) => x.id === id)!.mark}: its hips and valleys are not in the load path. Use Connect the load path in Grids & stories, then check the members under this roof`,
+  }));
   return [
     ...drawingSlips(p),
+    ...flat,
     ...half,
     ...[...bare.values()].map((m) => ({
       kind: "Load path" as const,

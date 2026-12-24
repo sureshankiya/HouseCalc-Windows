@@ -8,7 +8,7 @@
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { nextMark } from "@/engine/project/marks";
 import { duplicateMember, newMemberSpec } from "@/engine/project/templates";
-import { instances, MAX_GAP, topAt } from "./loadPath";
+import { instances, MAX_GAP, ONE_SHARE, topAt } from "./loadPath";
 import { areaBox, ijoistDepth } from "./model3d";
 import { cutItems } from "./modelDraw";
 import { deleteLocation, inArea, levelRows, locations, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
@@ -27,17 +27,25 @@ const EDGE = 0.5;
 const MIN = 1;
 
 /** the framing area of a level an opening is drawn over: the selected one, else the only one there */
-export function openingHost(p: Project, levelId: string, a: P2, b: P2, sel?: LocRef): Located {
+export function openingHost(p: Project, levelId: string, a: P2, b: P2, sel?: LocRef, only?: "rafter"): Located {
   const mid: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const rows = levelRows(p);
   const here = locations(p).filter(
-    (l) => AREAS.has(l.m.kind) && inArea(l, mid) && ((sel && sameLoc(l, sel)) || levelOf(l, rows) === levelId),
+    (l) =>
+      (only ? l.m.kind === only : AREAS.has(l.m.kind)) &&
+      inArea(l, mid, only && EDGE) &&
+      ((sel && sameLoc(l, sel)) || levelOf(l, rows) === levelId),
   );
   const mine = here.find((l) => sel && sameLoc(l, sel)) ?? (here.length === 1 ? here[0] : undefined);
   if (mine) return mine;
-  if (!here.length) throw new Error("Draw the opening over the joists or rafters of the work level");
+  if (!here.length)
+    throw new Error(
+      only
+        ? "Draw the front of the dormer over the rafters of the work level"
+        : "Draw the opening over the joists or rafters of the work level",
+    );
   const marks = [...new Set(here.map((l) => l.m.mark))].join(" and ");
-  throw new Error(`${marks} are both here: select the one to cut, then draw the opening`);
+  throw new Error(`${marks} are both here: select the one to cut, then draw ${only ? "the dormer" : "the opening"}`);
 }
 
 /** cut the opening between two corners in one framing area; `refs`: every member made */
@@ -56,6 +64,8 @@ export function cutOpening(
   const roof = m.kind === "rafter" && (pl.rise ?? 0) > 0;
   if (roof && pl.roof === "hip")
     throw new Error(`${m.mark} is a hip roof: draw the slope with the opening as rafters of its own, then cut it`);
+  if (pl.into || p.members.some((x) => x.plan?.into === m.id))
+    throw new Error(`${m.mark} is joined to another roof: draw the headers and trimmers of the opening as beams`);
   if (roof && m.ridge === "board")
     throw new Error(
       `${m.mark} leans on a ridge board, which cannot carry the trimmers of an opening: set the ridge to a beam first`,
@@ -187,7 +197,7 @@ export function cutOpening(
         : { dead: m.dead, live: m.live };
     trimmers.push(
       flush("Trimmer", at(from, sides[0]), at(to, sides[0]), top(from), {
-        area: [{ label: `${m.mark}, one member's share`, trib: r3(m.spacing / 12), ...own }],
+        area: [{ label: `${m.mark}, ${ONE_SHARE}`, trib: r3(m.spacing / 12), ...own }],
         ...(m.kind === "rafter" ? {} : { extra: m.extra }),
         ...(roof ? { pitch: r3(pitch * 12) } : {}),
       }),

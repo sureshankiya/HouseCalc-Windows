@@ -65,7 +65,7 @@ function receivedFrom(p: Project, design: ProjectDesign, id: string): string[] {
     const src = p.members.find((m) => m.id === l.sourceId);
     const r = design.outcomes.get(l.sourceId)?.result?.reactions[l.support];
     out.add(
-      `${src?.mark ?? "?"} reaction ${r?.name ?? l.support + 1}${l.factor !== 1 ? ` × ${l.factor}` : ""} (${l.kind === "line" ? "line load" : "point load"})`,
+      `${src?.mark ?? "?"} reaction ${r?.name ?? l.support + 1}${l.factor !== 1 ? ` × ${l.factor}` : ""}${l.taper ? ` × ${l.taper[0]} to ${l.taper[1]}` : ""} (${l.kind === "line" ? "line load" : "point load"})`,
     );
   }
   const spec = o.spec;

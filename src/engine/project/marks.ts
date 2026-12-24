@@ -16,6 +16,8 @@ export type MarkKey =
   | "ridge"
   | "flush"
   | "dropped"
+  | "hip"
+  | "valley"
   | "wall"
   | "post"
   | "truss"
@@ -61,6 +63,8 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   ridge: "RB-{n}",
   flush: "FB-{n}",
   dropped: "DB-{n}",
+  hip: "HB-{n}",
+  valley: "VB-{n}",
   wall: "{L}W-{n}",
   post: "P-{n}",
   truss: "T-{n}",

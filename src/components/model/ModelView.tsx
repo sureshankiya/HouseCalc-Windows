@@ -60,6 +60,7 @@ import {
 } from "@/lib/modelDraw";
 import { follow } from "@/lib/modelFollow";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
+import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
 import { levelOf } from "@/lib/modelSetup";
 import {
   alongElement,
@@ -238,7 +239,7 @@ export function ModelView({
     () => (frameRun.frame ? frameView(frameRun.frame, design, from) : undefined),
     [frameRun, design, from],
   );
-  const { editing, ed, setEdState, drawer, setDrawer, place, remove: removeRef } = tools;
+  const { editing, ed, setEdState, drawer, setDrawer, place, remove: removeRef, roofs: roofsRef } = tools;
   // drawing starts on the grid alone, without the house shell of the lateral template
   const bare = editing && !project.members.some((x) => x.plan);
   const model = useMemo(() => {
@@ -402,6 +403,12 @@ export function ModelView({
             : step(
                 "Click one corner of the opening over the joists or rafters of the work level.",
                 "Click the opposite corner, or type its size as @4, 3 (Esc: cancel).",
+              ),
+          dormer: elev
+            ? "Dormers are drawn on the plan or in 3D, not in an elevation."
+            : step(
+                "Click one end of the front wall of the dormer, over the rafters of the work level.",
+                "Click its other end (Esc: cancel).",
               ),
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
           sheetMove: !sheet
@@ -588,6 +595,24 @@ export function ModelView({
       onSelect(refs[0].id);
       return;
     }
+    if (ed.tool === "dormer") {
+      if (elev) return;
+      if (pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      pending.current = [];
+      setNPend(0);
+      let made: ReturnType<typeof addDormer> | undefined;
+      const ok = edit((p) => {
+        const on = openingHost(p, ed.levelId, pts[0], pts[1], ed.sel, "rafter");
+        made = addDormer(p, on, pts[0], pts[1], ed.dormer);
+        return made.project;
+      });
+      if (ok && made) roofMade(made.refs, `Dormer ${made.mark} framed: ${made.marks.join(", ")}.`, made.failing);
+      return;
+    }
     if (ed.tool === "sheetMove" || ed.tool === "sheetScale") {
       if (!under || !sheet) return;
       if (pts.length < 2) {
@@ -658,6 +683,37 @@ export function ModelView({
       setEdState((x) => ({ ...x, sel: made[0], more: made.slice(1) }));
       if (made[0].id !== refs[0].id) onSelect(made[0].id);
     }
+  };
+  /** the new roof members selected, and what they are; those that no standard size carries are named */
+  const roofMade = (refs: LocRef[], said: string, failing: string[]) => {
+    const no = failing.length
+      ? `No standard size passes for ${failing.join(", ")}: give the ridge a support in between, or another material. `
+      : "";
+    setEditMsg((x) => `${said} ${no}${x}`.trim());
+    setEdState((x) => ({ ...x, sel: refs[0], more: refs.slice(1) }));
+    onSelect(refs[0].id);
+  };
+  roofsRef.current = (what) => {
+    tools.setEditing(true);
+    setEditMsg("");
+    const ids = [...new Set(selection(ed).map((r) => r.id))];
+    if (what === "join") {
+      let joined: string[] = [];
+      const ok = edit((p) => {
+        const r = joinRoofs(p, ids);
+        joined = r.joined;
+        return r.project;
+      });
+      if (ok)
+        setEditMsg((x) =>
+          `Joined: ${joined.join(", ")}. Roof beams draws and sizes the ridge and valley beams. ${x}`.trim(),
+        );
+      return;
+    }
+    let made: ReturnType<typeof addRoofBeams> | undefined;
+    const rafters = ids.filter((id) => project.members.some((m) => m.id === id && m.kind === "rafter"));
+    const ok = edit((p) => (made = addRoofBeams(p, rafters)).project);
+    if (ok && made) roofMade(made.refs, `${made.marks.join(", ")} drawn and sized.`, made.failing);
   };
   /** a window drawn in the 3D view: replaces the selection, or adds to it */
   const pickBox = (found: LocRef[], add: boolean) => {

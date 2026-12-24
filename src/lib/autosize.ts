@@ -201,13 +201,13 @@ function upstream(p: Project, m: MemberSpec): Project {
   return members.some((x) => LATERAL.has(x.kind)) ? p : { ...p, lateral: undefined, members };
 }
 
-/** the `n` lightest sizes that pass, lightest first */
-export function passingSizes(p: Project, m: MemberSpec, n = 5): SizeOption[] {
+/** the `n` lightest sizes that pass, lightest first; `fits`: sizes to try at all */
+export function passingSizes(p: Project, m: MemberSpec, n = 5, fits?: (m: MemberSpec) => boolean): SizeOption[] {
   const sub = upstream(p, m);
   const out: SizeOption[] = [];
   const done = new Set<string>();
   for (const c of candidates(m).sort((a, b) => a.w - b.w)) {
-    if (c.group && done.has(c.group)) continue;
+    if ((c.group && done.has(c.group)) || fits?.(c.member) === false) continue;
     const r = designProject({ ...sub, members: sub.members.map((x) => (x.id === m.id ? c.member : x)) }).outcomes.get(
       m.id,
     )?.result;

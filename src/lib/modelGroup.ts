@@ -92,8 +92,10 @@ function relink(p: Project, from: Project, map: Map<string, string>): Project {
     members: p.members.map((m) => {
       const src = from.members.find((x) => x.id === back.get(m.id));
       if (!src) return m;
+      const into = m.plan?.into && map.get(m.plan.into);
       return {
         ...m,
+        ...(into ? { plan: { ...m.plan, into } } : {}),
         links: src.links
           .filter((l) => map.has(l.sourceId))
           .map((l) => ({ ...l, id: newId("k"), sourceId: map.get(l.sourceId)! })),

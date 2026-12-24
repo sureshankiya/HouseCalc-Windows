@@ -42,6 +42,7 @@ import {
   type LoadLine,
   asce7Of,
 } from "./common";
+import type { BeamLoad } from "../analysis/beam";
 import { areaWallLoads, type AreaLoad, type WallAbove } from "./distributed";
 import type { MemberReaction, MemberResultBase } from "./types";
 
@@ -131,6 +132,8 @@ export interface WallSegment {
   x2: number;
   /** line load by type, plf (excluding wall self weight) */
   w: LoadVector;
+  /** the same at the heavier end of a segment along which it varies */
+  peak: LoadVector;
 }
 
 export interface StudCheck {
@@ -191,28 +194,49 @@ function present(v: LoadVector, wind: boolean): Partial<Record<LoadType, boolean
   return out;
 }
 
-/** Piecewise-constant line load along the wall from uniform line loads. */
+/** intensity of a line load at x, plf */
+const plfAt = (l: BeamLoad, x: number, length: number) => {
+  const [x1, x2] = [l.x1 ?? 0, l.x2 ?? length];
+  const [w1, w2] = [l.w1 ?? 0, l.kind === "linear" ? (l.w2 ?? 0) : (l.w1 ?? 0)];
+  return x2 > x1 ? w1 + ((w2 - w1) * (x - x1)) / (x2 - x1) : w1;
+};
+
+/** of two loads per foot, by type: the larger downward load, the more negative wind (uplift) */
+const worse = (a: LoadVector, b: LoadVector): LoadVector => {
+  const w = { ...a };
+  for (const t of LOAD_TYPES) w[t] = t === "W" ? Math.min(a[t], b[t]) : Math.max(a[t], b[t]);
+  return w;
+};
+
+/** Piecewise-constant line load along the wall; one that varies in steps of at most 2 ft at its average. */
 function segmentsOf(loads: ReturnType<typeof extraToBeamLoads>["loads"], length: number): WallSegment[] {
   const xs = new Set<number>([0, length]);
   for (const l of loads)
-    if (l.kind !== "point") [l.x1 ?? 0, l.x2 ?? length].forEach((x) => xs.add(Math.min(Math.max(x, 0), length)));
+    if (l.kind !== "point") {
+      const [x1, x2] = [l.x1 ?? 0, l.x2 ?? length];
+      const n = l.kind === "linear" ? Math.max(1, Math.ceil((x2 - x1) / 2)) : 1;
+      for (let i = 0; i <= n; i++) xs.add(Math.min(Math.max(x1 + ((x2 - x1) * i) / n, 0), length));
+    }
   const pts = [...xs].sort((a, b) => a - b).filter((x, i, a) => i === 0 || x - a[i - 1] > 1e-6);
   const segs: WallSegment[] = [];
   for (let i = 1; i < pts.length; i++) {
     const mid = (pts[i - 1] + pts[i]) / 2;
-    const w = zeroLoads();
-    for (const l of loads) {
-      if (l.kind === "point") continue;
-      if (mid >= (l.x1 ?? 0) && mid <= (l.x2 ?? length)) w[l.type] += l.w1 ?? 0;
-    }
-    segs.push({ x1: pts[i - 1], x2: pts[i], w });
+    const here = loads.filter((l) => l.kind !== "point" && mid >= (l.x1 ?? 0) && mid <= (l.x2 ?? length));
+    const at = (x: number) => {
+      const w = zeroLoads();
+      for (const l of here) w[l.type] += plfAt(l, x, length);
+      return w;
+    };
+    segs.push({ x1: pts[i - 1], x2: pts[i], w: at(mid), peak: worse(at(pts[i - 1]), at(pts[i])) });
   }
   // merge equal neighbours
   const out: WallSegment[] = [];
   for (const s of segs) {
     const prev = out[out.length - 1];
-    if (prev && LOAD_TYPES.every((t) => Math.abs(prev.w[t] - s.w[t]) < 1e-6)) prev.x2 = s.x2;
-    else out.push({ ...s, w: { ...s.w } });
+    if (prev && LOAD_TYPES.every((t) => Math.abs(prev.w[t] - s.w[t]) < 1e-6)) {
+      prev.x2 = s.x2;
+      prev.peak = worse(prev.peak, s.peak);
+    } else out.push({ ...s, w: { ...s.w } });
   }
   return out;
 }
@@ -270,11 +294,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
   const hasWind = pWind > 0;
 
   const selfVec = loadVector({ D: selfPlf });
-  const envelope = zeroLoads();
-  // envelope over the segments: largest downward load, most negative wind (uplift)
-  for (const sg of segments)
-    for (const t of LOAD_TYPES)
-      envelope[t] = t === "W" ? Math.min(envelope[t], sg.w[t]) : Math.max(envelope[t], sg.w[t]);
+  const envelope = segments.reduce((a, sg) => worse(a, sg.peak), zeroLoads());
   const basePerFoot = addLoads(envelope, selfVec);
 
   const allPresent = present(
@@ -356,7 +376,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
     const c = studCheck(
       segments.length > 1 ? `Typical stud, ${fmt(sg.x1, 2)}–${fmt(sg.x2, 2)} ft` : "Typical stud",
       1,
-      studLoad(sg.w),
+      studLoad(sg.peak),
       s,
       false,
     );

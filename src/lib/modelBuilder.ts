@@ -1,6 +1,7 @@
 /**
  * Model builder: closes the gravity load path of a placed model.
  *
+ *  - hip roofs and roofs that run into another get their ridge, hip and valley beams;
  *  - every support with nothing below it gets the member that carries it down: a footing right under
  *    a wall, post or column base; a post (point) or bearing wall (line) from the level below under a
  *    beam end or a joist bearing line, then a footing under that in the next pass;
@@ -16,8 +17,20 @@
 import { designProject } from "@/engine/project/design";
 import type { FootingSpec, MemberSpec, PostSpec, Project, WallSpec } from "@/engine/project/schema";
 import { newMemberSpec } from "@/engine/project/templates";
-import { autoLink, findLoadPath, PLAN_TOL, type LoadPathIssue, type P2 } from "./loadPath";
+import {
+  autoLink,
+  findLoadPath,
+  instances,
+  MAX_GAP,
+  PLAN_TOL,
+  topAt,
+  type Inst,
+  type LoadPathIssue,
+  type P2,
+} from "./loadPath";
 import { buildModel3D } from "./model3d";
+import { inArea, toSeg } from "./modelEdit";
+import { closeRoofs } from "./modelRoof";
 
 export const BUILDER_TAG = "Model builder:";
 const VERIFY = "existence, location and size — added by the model builder, not on the drawings";
@@ -47,14 +60,16 @@ export interface BuildResult {
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const FLOORS = new Set<MemberSpec["kind"]>(["joist", "ijoist"]);
+const LINES = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "shearWall", "masonryWall"]);
 const isBuilt = (m: MemberSpec) => m.description.startsWith(BUILDER_TAG);
 const dist = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 type Datum = { id: string; z: number };
 
-function levelFor(datums: Datum[], z: number, fallback: MemberSpec) {
-  const below = datums.filter((d) => d.z <= z - MIN_STORY).sort((a, b) => b.z - a.z)[0];
+function levelFor(datums: Datum[], z: number, fallback: MemberSpec, stands: (d: Datum) => boolean = () => true) {
   const low = [...datums].sort((a, b) => a.z - b.z)[0];
+  const below = datums.filter((d) => d.z <= z - MIN_STORY && (d === low || stands(d))).sort((a, b) => b.z - a.z)[0];
   const d = below ?? low;
   return { z: d && d.z < z ? d.z : 0, levelId: d?.id ?? fallback.levelId };
 }
@@ -64,13 +79,23 @@ function stamp<T extends MemberSpec>(m: T, why: string): T {
 }
 
 /** the members that close one gap (none when something added earlier in this pass already covers it) */
-function close(p: Project, datums: Datum[], g: LoadPathIssue, src: MemberSpec, added: MemberSpec[]): MemberSpec[] {
+function close(
+  p: Project,
+  all: Inst[],
+  datums: Datum[],
+  g: LoadPathIssue,
+  src: MemberSpec,
+  added: MemberSpec[],
+): MemberSpec[] {
   const gap = g.gap!;
   const S = src.structureId;
   const covered = (pt: P2, top: number) =>
     added.some((m) => {
       const pl = m.plan!;
       const t = m.kind === "post" ? pl.z + m.height : m.kind === "wall" ? pl.z + m.plateHeight : pl.z;
+      // beams of different depth that meet at one place: one post, under the deepest
+      if (pl.x2 === undefined && m.kind === "post" && t > top - MAX_GAP && t <= top + 0.1)
+        return dist([pl.x1, pl.y1], pt) <= PLAN_TOL;
       if (Math.abs(t - top) > 0.1) return false;
       if (pl.x2 === undefined) return dist([pl.x1, pl.y1], pt) <= PLAN_TOL;
       const a: P2 = [pl.x1, pl.y1];
@@ -83,8 +108,8 @@ function close(p: Project, datums: Datum[], g: LoadPathIssue, src: MemberSpec, a
   const why = `under ${g.mark} ${g.support}`;
   // light-frame stories above the footing (IBC Table 1809.7 minimum width)
   const stories = Math.min(3, Math.max(1, new Set(datums.filter((d) => d.z >= gap.z - 0.5).map((d) => d.z)).size));
-  if (gap.standing) {
-    // a wall, post or column base with nothing below: the footing goes right under it
+  if (gap.standing && !datums.some((d) => d.z <= gap.z - MIN_STORY)) {
+    // on the lowest level a wall, post or column with nothing below: the footing goes right under it
     if (gap.b) {
       if (covered(gap.a, gap.z) && covered(gap.b, gap.z)) return [];
       const f = newMemberSpec(p, "footing", S, src.levelId) as FootingSpec;
@@ -104,8 +129,16 @@ function close(p: Project, datums: Datum[], g: LoadPathIssue, src: MemberSpec, a
       ),
     ];
   }
-  // a beam end or a joist bearing line: a post or bearing wall from the level below
-  const lv = levelFor(datums, gap.z, src);
+  // a beam end or a joist bearing line, or a base on an upper floor: a post or bearing wall from the level below that
+  // has a floor, beam or wall there to stand on (a ceiling is not one), else from the lowest level
+  const mid: P2 = gap.b ? [(gap.a[0] + gap.b[0]) / 2, (gap.a[1] + gap.b[1]) / 2] : gap.a;
+  const lv = levelFor(datums, gap.z, src, (d) =>
+    all.some(
+      (i) =>
+        (FLOORS.has(i.m.kind) ? inArea(i, mid, PLAN_TOL) : LINES.has(i.m.kind) && toSeg(mid, i.a, i.b) <= PLAN_TOL) &&
+        Math.abs(topAt(i, mid) - d.z) < MIN_STORY,
+    ),
+  );
   const H = r3(gap.z - lv.z);
   if (H < 0.5) return [];
   if (gap.b) {
@@ -244,8 +277,12 @@ function size(p: Project): { project: Project; unsized: string[] } {
 
 /** close the load path of the whole model (see the module note) */
 export function buildModel(p0: Project, maxPasses = 6): BuildResult {
-  let p = p0;
-  const added: string[] = [];
+  const roof = closeRoofs(p0);
+  let p = roof.project;
+  const added = roof.ids.map((id) => {
+    const m = p.members.find((x) => x.id === id)!;
+    return `${m.mark} — ${m.description.charAt(0).toLowerCase()}${m.description.slice(1)}`;
+  });
   const packs: string[] = [];
   let links = 0;
   let left: LoadPathIssue[] = [];
@@ -263,9 +300,10 @@ export function buildModel(p0: Project, maxPasses = 6): BuildResult {
     left = lp.issues.filter((g) => !g.gap || g.gap.misfit);
     const datums = buildModel3D(p, design)?.datums ?? [];
     const made: MemberSpec[] = [];
-    for (const g of lp.issues.filter((x) => x.gap && !x.gap.misfit)) {
+    const all = instances(p, design);
+    for (const g of lp.issues.filter((x) => x.gap && !x.gap.misfit).sort((x, y) => x.gap!.z - y.gap!.z)) {
       const src = p.members.find((m) => m.id === g.memberId)!;
-      for (const m of close({ ...p, members: [...p.members, ...made] }, datums, g, src, made)) {
+      for (const m of close({ ...p, members: [...p.members, ...made] }, all, datums, g, src, made)) {
         made.push(m);
         added.push(`${m.mark} — ${m.description.slice(BUILDER_TAG.length + 1)}`);
       }

@@ -25,6 +25,7 @@ import { hostOf } from "./loadPath";
 import { ownMark } from "./modelDraw";
 import { areaBox, areaCorners } from "./model3d";
 import { locations, toSeg, type Located, type LocRef } from "./modelEdit";
+import { cellArea, eaveLength, roofShapes, type RoofCell } from "./roof";
 
 type Line = LateralSpec["lines"][number];
 type WeightItem = LateralSpec["stories"][number]["items"][number];
@@ -99,13 +100,21 @@ interface Area extends Located {
   ext: number;
   width: number;
   dir: Dir;
+  /** the slopes of a hip roof or one joined to another: what is under the other roof is not there twice */
+  cells?: RoofCell[];
 }
-const areasOf = (p: Project, structureId: string | undefined): Area[] =>
+const areasOf = (p: Project, structureId: string | undefined, roofs = roofShapes(p)): Area[] =>
   locations(p)
     .filter((l) => (ROOFS.has(l.m.kind) || FLOORS.has(l.m.kind)) && l.m.structureId === structureId)
     .map((l) => {
       const { s, c, u } = areaBox(l.m.plan, l.a, l.b);
-      return { ...l, dir: Math.abs(u[0]) >= Math.abs(u[1]) ? "X" : "Y", ext: s[1] - s[0], width: c[1] - c[0] };
+      return {
+        ...l,
+        dir: Math.abs(u[0]) >= Math.abs(u[1]) ? "X" : "Y",
+        ext: s[1] - s[0],
+        width: c[1] - c[0],
+        cells: roofs.get(`${l.id}#${l.k}`)?.cells,
+      };
     });
 
 /** slope (in 12) and rise of a drawn roof area */
@@ -129,11 +138,13 @@ function areaItems(p: Project, areas: Area[], pitch: number, top: boolean): Weig
   const first = (kind: "roof" | "ceiling") => p.assemblies.find((a) => a.kind === kind)?.id;
   let living = 0;
   for (const a of areas) {
-    const plan = a.ext * a.width;
+    const plan = a.cells ? cellArea(a.cells) : a.ext * a.width;
     const eave = "overhang" in a.m ? a.m.overhang : 0;
     // a hip has eaves on its ends too, a single slope at its low side only
     const form = a.m.plan!.roof;
-    const roof = (a.ext + (form === "shed" ? 1 : 2) * eave) * (a.width + (form === "hip" ? 2 * eave : 0));
+    const roof = a.cells
+      ? plan + eave * eaveLength(a.cells) + (form === "hip" ? 4 * eave ** 2 : 0)
+      : (a.ext + (form === "shed" ? 1 : 2) * eave) * a.width;
     const add = (kind: "Roof" | "Ceiling" | "Floor", ref: { assemblyId?: string; psf?: number; basis?: string }) => {
       const as = assembly(ref.assemblyId);
       if (!as && !(ref.psf && ref.psf > 0)) return;

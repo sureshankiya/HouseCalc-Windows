@@ -8,10 +8,11 @@
 import { fmtFtIn } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { lateralFromModel, ownShearWalls, takeLateral } from "./lateralModel";
-import { autoLink } from "./loadPath";
+import { autoLink, placedLinks, unlinked } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
 import { addPacks } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
+import { followRoofs } from "./modelRoof";
 
 /** every location as a member of its own, id "<id>#<k>", so each is checked */
 const byLocation = (p: Project): Project => ({
@@ -39,26 +40,14 @@ const locK = (c: LengthCheck) => Number(c.id.slice(c.id.lastIndexOf("#") + 1));
 const fieldOf = (c: LengthCheck) => (c.field === "spans" ? "span" : c.field);
 const count = (m: MemberSpec) => 1 + (m.plan?.also?.length ?? 0);
 
-const placedLinks = (p: Project) => {
-  const on = new Set(p.members.filter((m) => m.plan).map((m) => m.id));
-  return (m: MemberSpec) => (on.has(m.id) ? m.links.filter((l) => on.has(l.sourceId)) : []);
-};
-const unlinked = (p: Project): Project => {
-  const placed = placedLinks(p);
-  return {
-    ...p,
-    members: p.members.map((m) => {
-      const drop = new Set(placed(m));
-      return drop.size ? ({ ...m, links: m.links.filter((l) => !drop.has(l)) } as MemberSpec) : m;
-    }),
-  };
-};
 const linkKeys = (p: Project) => {
   const placed = placedLinks(p);
   const r = (v?: number) => (v === undefined ? "" : v.toFixed(1));
   return p.members
     .flatMap((m) =>
-      placed(m).map((l) => [m.id, l.sourceId, l.support, l.kind, l.factor, r(l.x), r(l.x1), r(l.x2)].join("|")),
+      placed(m).map((l) =>
+        [m.id, l.sourceId, l.support, l.kind, l.factor, r(l.x), r(l.x1), r(l.x2), l.taper?.map(r)].join("|"),
+      ),
     )
     .sort()
     .join();
@@ -168,11 +157,14 @@ function settle(before: Project, after: Project, sizesOnly = false): { project: 
 
 const shearWalls = (p: Project) => p.members.filter((m) => m.kind === "shearWall" && m.plan).length;
 
+/** projects brought along already */
+const followed = new WeakSet<Project>();
 /** the lateral model brought along; the links between the members are as they were */
 function withLateral(r: { project: Project; notes: string[] }): { project: Project; notes: string[] } {
   const l = lateralFromModel(r.project);
   const v = connected.get(r.project);
   if (v !== undefined) connected.set(l.project, v);
+  followed.add(l.project);
   return { project: l.project, notes: [...r.notes, ...l.notes] };
 }
 
@@ -182,8 +174,9 @@ function withLateral(r: { project: Project; notes: string[] }): { project: Proje
  */
 export function follow(before: Project, edited: Project): { project: Project; notes: string[] } {
   if (edited === before) return { project: edited, notes: [] };
+  const roofed = followRoofs(before, edited);
   const first = !edited.lateral?.enabled && shearWalls(edited) > 0 && !shearWalls(before);
-  const after = first ? takeLateral(edited) : edited;
+  const after = first ? takeLateral(roofed) : roofed;
   const r = settle(before, after.lateral?.fromModel ? ownShearWalls(after) : after);
   if (first) r.notes.unshift("wind and seismic analysis on, from the drawn walls, floors and roof");
   if (!isConnected(before)) return withLateral(r);
@@ -191,7 +184,12 @@ export function follow(before: Project, edited: Project): { project: Project; no
   const had = new Map(r.project.members.map((m) => [m.id, m.kind === "wall" ? m.packs.length : 0]));
   for (const m of project.members)
     if (m.kind === "wall" && m.packs.length > had.get(m.id)!)
-      r.notes.push(`${m.mark} ${m.packs.slice(had.get(m.id)).map((k) => `${k.label} at ${fmtFtIn(k.x)}`)}`);
+      r.notes.push(
+        `${m.mark} ${m.packs
+          .slice(had.get(m.id))
+          .map((k) => `${k.label} at ${fmtFtIn(k.x)}`)
+          .join(", ")}`,
+      );
   return withLateral({ ...r, project });
 }
 
@@ -201,7 +199,15 @@ export function follow(before: Project, edited: Project): { project: Project; no
  */
 export function followSizes(before: Project, after: Project): Project {
   if (after === before || !after.members.some((m) => m.plan)) return after;
-  if (after.lateral?.fromModel && ownShearWalls(after) !== after) return follow(before, after).project;
+  if (followed.has(after)) return after;
+  const was = new Map(before.members.map((m) => [m.id, m]));
+  // what a roof carries and rests on changes with its slopes
+  const roof = after.members.some((m) => {
+    const o = was.get(m.id);
+    if (m.kind !== "rafter" || o?.kind !== "rafter") return false;
+    return m.plan !== o.plan || (!!m.plan && (m.rise !== o.rise || m.size !== o.size));
+  });
+  if (roof || (after.lateral?.fromModel && ownShearWalls(after) !== after)) return follow(before, after).project;
   const project = after.members === before.members ? after : settle(before, after, true).project;
   return withLateral({ project, notes: [] }).project;
 }
