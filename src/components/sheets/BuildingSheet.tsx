@@ -299,8 +299,7 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
             Torsional irregularity Type {torWorst.type} in the rigid-diaphragm model. Table 12.3-1 applies Type 1a / 1b
             only where the diaphragms are rigid or semirigid
             {flexible ? "; the shear walls are designed with the flexible-diaphragm distribution" : ""}. Where the
-            diaphragms are idealized as rigid, apply the referenced sections (amplification A_x, §12.8.4.3) — EOR to
-            confirm.
+            diaphragms are idealized as rigid, the referenced sections apply (amplification A_x, §12.8.4.3).
           </Flag>
         </TextRow>
       ) : null}

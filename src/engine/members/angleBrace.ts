@@ -225,7 +225,7 @@ export function designAngleBrace(ctx: DesignContext, i: AngleBraceInput): AngleB
       "Seismic brace force from the lateral line; system-specific requirements of AISC 341 (if applicable) not checked",
     );
   flags.push(
-    "Whitmore width taken from the bolt group; confirm it fits within the gusset outline. Gusset compression (buckling) not checked — tension-only brace",
+    "Whitmore width taken from the bolt group; it shall fit within the gusset outline. Gusset compression (buckling) not checked — tension-only brace",
   );
   const cy = getCycle(ctx.cycleId);
   const boltTxt = b.group === "A307" ? "A307" : `${b.group === "A" ? "A325" : "A490"}-${b.threads}`;

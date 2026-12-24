@@ -666,6 +666,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
       ? snowLoads({
           edition: m.cycle.asce7,
           pg: cr.snow.pg,
+          pgSource: cr.snow.pgSource,
           Ce: cr.snow.Ce,
           Ct: cr.snow.Ct,
           Is: cr.snow.Is,

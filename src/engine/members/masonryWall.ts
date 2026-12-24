@@ -834,7 +834,7 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       );
       if (cmu && ["D", "E", "F"].includes(w.seismic.SDC))
         flags.push(
-          "Special reinforced masonry shear walls (SDC D–F): confirm the shear-wall classification and TMS 402 §7.3.2.6 detailing (in-plane shear amplification is not applied here)",
+          "Special reinforced masonry shear walls (SDC D–F): classification and detailing shall be per TMS 402 §7.3.2.6 (in-plane shear amplification is not applied here)",
         );
     }
   }
@@ -884,7 +884,7 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
       ),
     );
   if (!cmu && w.vertical.layout === "center")
-    flags.push("Concrete wall reinforced at the center line: confirm cover from both faces (ACI 318 20.5.1.3)");
+    flags.push("Concrete wall reinforced at the center line: cover shall be kept from both faces (ACI 318 20.5.1.3)");
 
   // ---------------- reactions (per foot at the base)
   const base = addLoads(lineTop, loadVector({ D: self.w * Htot }));

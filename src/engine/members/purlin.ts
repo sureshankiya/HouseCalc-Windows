@@ -465,7 +465,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     );
   if (u.roof === "standingSeam")
     flags.push("Standing-seam roof without a base test (I6.3): purlins braced only at the sag rods");
-  if (continuous && !lap) flags.push("Continuous spans with no lap entered: confirm the splice develops continuity");
+  if (continuous && !lap) flags.push("Continuous spans with no lap entered: the splice shall develop continuity");
   if (nested.length)
     flags.push(
       `Nested (lapped) zones: ${nested.map(([a, b]) => `${fmt(Math.max(0, a), 2)} to ${fmt(Math.min(total, b), 2)} ft`).join(", ")} — moment strength × 2 only within these lengths`,
