@@ -5,7 +5,6 @@
  */
 
 import { Fragment, useMemo } from "react";
-import type React from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
 import {
@@ -37,30 +36,13 @@ import { Plot } from "../report/diagrams";
 import { DC } from "../report/diagramColors";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
 
-const CHUNK = 14;
-/** long tables in page-sized pieces (a table row block cannot break across a page) */
-function Chunked(props: {
-  head: React.ReactNode[];
-  rows: React.ReactNode[][];
-  align?: Array<"left" | "right" | "center">;
-}) {
-  const parts: React.ReactNode[][][] = [];
-  for (let i = 0; i < props.rows.length; i += CHUNK) parts.push(props.rows.slice(i, i + CHUNK));
-  return (
-    <>
-      {parts.map((rows, i) => (
-        <DataTable key={i} head={props.head} rows={rows} align={props.align} small />
-      ))}
-    </>
-  );
-}
-
 /** the wind, seismic and soil tables of the frame, with OK / FAIL */
 function CheckTables({ tables }: { tables: LateralTable[] }) {
   return tables.map((t) => (
     <Fragment key={t.title}>
       <SectionHead title={t.title} />
-      <Chunked
+      <DataTable
+        small
         head={t.head}
         align={t.align}
         rows={t.rows.map((q) => [
@@ -423,10 +405,11 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
 
       <SectionHead title="Load combinations" />
-      <Chunked head={["Combination", "Reference"]} rows={r.combos.map((c) => [c.label, `ASCE 7 ${c.ref}`])} />
+      <DataTable small head={["Combination", "Reference"]} rows={r.combos.map((c) => [c.label, `ASCE 7 ${c.ref}`])} />
 
       <SectionHead title="Beam forces — 3D frame (ASD envelope)" />
-      <Chunked
+      <DataTable
+        small
         head={["Beam", "Span (ft)", "M max + (lb-ft)", "M min − (lb-ft)", "|V| max (lb)", "Δ max (in)"]}
         align={["left", "right", "right", "right", "right", "right"]}
         rows={beamRows}
@@ -434,7 +417,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       {postRows.length ? (
         <>
           <SectionHead title="Post and column axial loads — 3D frame" />
-          <Chunked
+          <DataTable
+            small
             head={["Post / column", "P max compression (lb)", "Combination"]}
             align={["left", "right", "left"]}
             rows={postRows}
@@ -454,14 +438,14 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Figure
         n={3}
         title="Bending moment, ASD envelope (kip-ft)"
-        note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labeled"
+        note="Drawn in each beam's vertical plane: sagging (+) below the beam, hogging (−) above; maximum labeled where there is room, all values in the table above"
       >
         <MomentFigure r={r} />
       </Figure>
       <Figure
         n={4}
         title="Shear force, ASD envelope (kips)"
-        note="Drawn in each beam's vertical plane, positive up; maximum |V| labeled"
+        note="Drawn in each beam's vertical plane, positive up; maximum |V| labeled where there is room, all values in the table above"
       >
         <ShearFigure r={r} />
       </Figure>
@@ -477,7 +461,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         Same gravity ASD combinations, no live-load patterning in either. Difference = (frame − design) / design.{" "}
         {within} of {r.compare.length} quantities agree within 5%; {higher.length} are higher in the frame.
       </TextRow>
-      <Chunked
+      <DataTable
+        small
         head={["Member", "Quantity", "Member design", "3D frame", "Difference", "Frame combination"]}
         align={["left", "left", "right", "right", "right", "left"]}
         rows={r.compare.map((c) => {
@@ -495,7 +480,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       />
 
       <SectionHead title="Support reactions — footings" />
-      <Chunked
+      <DataTable
+        small
         head={[
           "Footing",
           "D (lb)",
@@ -519,7 +505,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         ])}
       />
       <SectionHead title="Support reactions — by node (vertical, up +)" />
-      <Chunked
+      <DataTable
+        small
         head={[
           "Node",
           "Support",
@@ -542,7 +529,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
             loads, gravity on a shear wall), so the bearing is a support of the frame and is not connected (no double
             counting). Gap: nothing found below in the plan geometry.
           </TextRow>
-          <Chunked
+          <DataTable
+            small
             head={[
               "Member",
               "Reason",
@@ -575,7 +563,8 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         that check depends on (moment for bending, shear for shear, axial load for posts). D/C &gt; 1.00 means the
         member must be re-designed for the frame forces.
       </TextRow>
-      <Chunked
+      <DataTable
+        small
         head={["Member", "Size", "Governing check", "D/C design", "Frame / design", "D/C frame", "Result"]}
         align={["left", "left", "left", "right", "right", "right", "center"]}
         rows={finals.map((f) => [
@@ -682,41 +671,48 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         pass={higher.length ? null : true}
       />
       <TextRow italic>
-        Where the frame is higher the load path in the member design (links) differs from the plan geometry: review the
-        links and locations of those members before issue.
+        {m.project.info.issue === "check"
+          ? "Where the frame is higher the load path in the member design (links) differs from the plan geometry: review the links and locations of those members before issue."
+          : "Where the frame force is higher than the member design, the D/C with the frame force applies."}
       </TextRow>
 
-      <SectionHead title="Analysis input — nodes" />
-      <TextRow>
-        Global axes: X, Y in plan, Z up; coordinates in ft. Restraints: UX UY RZ at every node (frame braced by the
-        diaphragms and shear walls); UZ added at supports.
-      </TextRow>
-      <Chunked
-        head={["Node", "X (ft)", "Y (ft)", "Z (ft)", "Restraints", "Support"]}
-        align={["right", "right", "right", "right", "left", "left"]}
-        rows={nodeRows}
-      />
-      <SectionHead title="Analysis input — elements and section properties" />
-      <TextRow>
-        A: area; Iz: major-axis moment of inertia (studs: the stud group over the pier tributary width); E: modulus of
-        elasticity; end releases: My, Mz released (pinned) at the end listed.
-      </TextRow>
-      <Chunked
-        head={[
-          "Element",
-          "Member",
-          "Type",
-          "Node i",
-          "Node j",
-          "L (ft)",
-          "A (in²)",
-          "Iz (in⁴)",
-          "E (ksi)",
-          "Pinned end",
-        ]}
-        align={["right", "left", "left", "right", "right", "right", "right", "right", "right", "center"]}
-        rows={elRows}
-      />
+      {m.project.info.report?.frameInput ? (
+        <>
+          <SectionHead title="Analysis input — nodes" />
+          <TextRow>
+            Global axes: X, Y in plan, Z up; coordinates in ft. Restraints: UX UY RZ at every node (frame braced by the
+            diaphragms and shear walls); UZ added at supports.
+          </TextRow>
+          <DataTable
+            small
+            head={["Node", "X (ft)", "Y (ft)", "Z (ft)", "Restraints", "Support"]}
+            align={["right", "right", "right", "right", "left", "left"]}
+            rows={nodeRows}
+          />
+          <SectionHead title="Analysis input — elements and section properties" />
+          <TextRow>
+            A: area; Iz: major-axis moment of inertia (studs: the stud group over the pier tributary width); E: modulus
+            of elasticity; end releases: My, Mz released (pinned) at the end listed.
+          </TextRow>
+          <DataTable
+            small
+            head={[
+              "Element",
+              "Member",
+              "Type",
+              "Node i",
+              "Node j",
+              "L (ft)",
+              "A (in²)",
+              "Iz (in⁴)",
+              "E (ksi)",
+              "Pinned end",
+            ]}
+            align={["right", "left", "left", "right", "right", "right", "right", "right", "right", "center"]}
+            rows={elRows}
+          />
+        </>
+      ) : null}
     </Sheet>
   );
 }

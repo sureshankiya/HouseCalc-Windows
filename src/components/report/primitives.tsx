@@ -32,6 +32,8 @@ export const IssueContext = createContext<{ final: boolean }>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
 /** {{sheet:…}} / {{page:…}} cross-reference resolver for user text */
 export const RefsContext = createContext<(s: string) => string>((s) => s);
+/** typical report: the other members this calculation sheet covers */
+export const CoversContext = createContext("");
 /** page numbers are being laid out (PDF): the contents list has a page column, filled once the pages are known */
 export const PagedContext = createContext(false);
 /** member notes by result id and the note box colour (project settings) */
@@ -357,17 +359,35 @@ export function SummaryTable({ rows, title }: { rows: SummaryRow[]; title?: Reac
   );
 }
 
+/** member marks (2SW-10) do not break at their hyphen */
+const MARKS = /(\b\d?[A-Z]{1,4}-\d+\b)/;
+const whole = (c: React.ReactNode) =>
+  typeof c === "string" && MARKS.test(c)
+    ? c.split(MARKS).map((s, i) =>
+        i % 2 ? (
+          <span key={i} className="whitespace-nowrap">
+            {s}
+          </span>
+        ) : (
+          s
+        ),
+      )
+    : c;
+
 export function DataTable({
   head,
   rows,
   caption,
   small,
   align,
+  widths,
 }: {
   head: React.ReactNode[];
   rows: React.ReactNode[][];
   caption?: React.ReactNode;
   small?: boolean;
+  /** column widths, % */
+  widths?: number[];
   /** per-column alignment; numbers read best right-aligned */
   align?: Array<"left" | "right" | "center">;
 }) {
@@ -384,6 +404,13 @@ export function DataTable({
     <tr className="avoid-break">
       <td colSpan={2} className="px-1 pb-1.5">
         <table className={`w-full border-collapse ${wide ? "text-[7pt]" : small ? "text-[8pt]" : "text-[8.5pt]"}`}>
+          {widths ? (
+            <colgroup>
+              {widths.map((w, i) => (
+                <col key={i} style={{ width: `${w}%` }} />
+              ))}
+            </colgroup>
+          ) : null}
           <thead>
             {caption ? (
               <tr>
@@ -409,9 +436,9 @@ export function DataTable({
                   <td
                     key={j}
                     // marks, sizes and values stay on one line; a table of many columns needs the breaks to fit the page
-                    className={`${RULE} ${px} py-[1.5px] ${cls(j)} ${r.length <= 8 && typeof c === "string" && c.length <= 14 ? "whitespace-nowrap" : ""}`}
+                    className={`${RULE} ${px} py-[1.5px] ${cls(j)} ${typeof c === "string" && (r.length <= 8 ? c.length <= 14 : j === 0 && c.length <= 8) ? "whitespace-nowrap" : ""}`}
                   >
-                    <Expr inline>{c}</Expr>
+                    <Expr inline>{whole(c)}</Expr>
                   </td>
                 ))}
               </tr>
@@ -424,6 +451,7 @@ export function DataTable({
 }
 
 export function SheetTitle({ title, subtitle }: { title: string; subtitle?: React.ReactNode }) {
+  const covers = useContext(CoversContext);
   return (
     <>
       <tr className="avoid-break">
@@ -435,6 +463,13 @@ export function SheetTitle({ title, subtitle }: { title: string; subtitle?: Reac
         <tr className="avoid-break">
           <td colSpan={2} className="px-1 pb-1 text-[8.5pt]">
             {subtitle}
+          </td>
+        </tr>
+      ) : null}
+      {covers ? (
+        <tr className="avoid-break">
+          <td colSpan={2} className="px-1 pb-1">
+            <div className="border border-black px-2 py-1 text-[8.5pt]">{covers}</div>
           </td>
         </tr>
       ) : null}

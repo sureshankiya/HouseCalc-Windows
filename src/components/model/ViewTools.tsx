@@ -63,6 +63,20 @@ export function Triad({ svg }: { svg: RefObject<SVGSVGElement | null> }) {
   );
 }
 
+/** what the colors of the model stand for */
+export function KeyLegend({ items }: { items: [name: string, color: string][] }) {
+  return (
+    <div className="pointer-events-none absolute bottom-2 right-2 space-y-0.5 rounded border border-border bg-white/95 p-1.5 text-[10px]">
+      {items.map(([name, color]) => (
+        <div key={name} className="flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 border border-neutral-400" style={{ background: color }} />
+          {name}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** contour scale of the results */
 export function Legend({ title, colors, ticks }: { title: string; colors: string[]; ticks: string[] }) {
   return (

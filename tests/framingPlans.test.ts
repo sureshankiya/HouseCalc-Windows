@@ -116,10 +116,12 @@ describe("framing plans from the 3D model", () => {
     ]);
   });
 
-  it("adds the plans to the permit set only when asked, and exports them as DXF and SVG", () => {
+  it("adds the plans to the permit set, unless the engineer has plan sheets of their own; DXF and SVG", () => {
     const p = drawn();
     const d = designProject(p);
-    expect(planPermitSet(p, d).plans).toEqual([]);
+    expect(planPermitSet(p, d).plans).toHaveLength(3);
+    expect(planPermitSet({ ...p, framingPlans: false }, d).plans).toEqual([]);
+    expect(planPermitSet({ ...p, drawingIndex: [{ number: "S-1", title: "SITE PLAN" }] }, d).plans).toEqual([]);
     const on = { ...p, framingPlans: true };
     const set = planPermitSet(on, d);
     expect(set.planNumbers).toEqual(["S-1", "S-2", "S-3"]);

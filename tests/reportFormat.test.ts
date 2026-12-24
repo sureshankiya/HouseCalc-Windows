@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Expr } from "@/components/report/math";
 import { buildPackage, refResolver } from "@/components/report/package";
-import { ReportPackage } from "@/components/report/ReportPackage";
+import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
 import { designProject } from "@/engine/project/design";
 import { applyMarkdown, exampleProject, projectSchema, projectToMarkdown } from "@/engine/project";
 import { reportFileName } from "@/lib/exportLayout";
@@ -80,6 +80,26 @@ describe("report formats", () => {
     expect(reportFileName(p, "pdf")).toMatch(/-calculations\.pdf$/);
     p.info.report = { ...p.info.report, format: "summary" };
     expect(reportFileName(p, "pdf")).toMatch(/-summary\.pdf$/);
+  });
+  it("typical: one sheet per design, printed for the member with the highest D/C, every member listed once", () => {
+    const typical = buildPackage(p, design, "typical").filter((e) => e.kind === "member");
+    const covered = typical.flatMap((e) => e.memberIds ?? [e.memberId!]);
+    expect(typical.length).toBeLessThan(full.filter((e) => e.kind === "member").length);
+    expect([...covered].sort()).toEqual(p.members.map((m) => m.id).sort());
+    const dc = (id: string) => design.outcomes.get(id)!.result!;
+    for (const e of typical.filter((x) => x.memberIds)) {
+      expect(e.memberIds![0]).toBe(e.memberId);
+      const top = dc(e.memberId!);
+      for (const id of e.memberIds!.slice(1)) {
+        expect(dc(id).kind).toBe(top.kind);
+        if (dc(id).pass === top.pass) expect(dc(id).governing.ratio).toBeLessThanOrEqual(top.governing.ratio);
+        else expect(top.pass).toBe(false);
+      }
+    }
+    const e = typical.find((x) => x.memberIds)!;
+    const html = renderToStaticMarkup(createElement(SheetView, { project: p, design, entries: typical, entry: e }));
+    expect(html).toContain("Typical calculation, also for");
+    expect(refResolver(p, typical)(`{{sheet:${dc(e.memberIds![1]).mark}}}`)).toBe(e.label);
   });
   it("steel beam diagrams match the check values", () => {
     const r = [...design.outcomes.values()].map((o) => o.result).find((x) => x?.kind === "steelBeam");

@@ -34,14 +34,63 @@ const TYPE_NAME: Record<LoadType, string> = {
   E: "Seismic",
 };
 
-export function LoadLines({ lines, title = "Applied loading" }: { lines: LoadLine[]; title?: string }) {
+/** "325.2 plf from 0.00 ft to 3.00 ft", "214 lb at 3.00 ft" → where it acts */
+const PLACED = /^-?[\d.,]+ (?:plf|lb) ((?:from|at) .+)$/;
+/** more placed loads than this print as one table: a row per source and position, a column per load type */
+const TABLE_FROM = 12;
+
+function LoadTable({ lines }: { lines: LoadLine[] }) {
+  const types = LOAD_TYPES.filter((t) => lines.some((l) => l.type === t));
+  const rows = new Map<string, LoadLine[]>();
+  for (const l of lines) {
+    const k = [l.label, l.verify, l.unit, l.expr.match(PLACED)![1]].join("|");
+    rows.set(k, [...(rows.get(k) ?? []), l]);
+  }
+  const seen = new Set<string>();
+  return (
+    <DataTable
+      caption="Loads by source and position, unfactored"
+      head={["Source", "Position", "Unit", ...types]}
+      align={["left", "left", "left", ...types.map(() => "right" as const)]}
+      small
+      rows={[...rows.values()].map((g) => {
+        const l = g[0];
+        const first = !seen.has(l.label);
+        seen.add(l.label);
+        return [
+          first ? rich(l.label) : "",
+          <>
+            {l.expr.match(PLACED)![1]}
+            {l.verify ? <Flag> (override — VERIFY)</Flag> : null}
+          </>,
+          l.unit === "plf" ? "lb/ft" : l.unit,
+          ...types.map((t) => {
+            const v = g.filter((x) => x.type === t);
+            return v.length
+              ? fmt(
+                  v.reduce((s, x) => s + x.value, 0),
+                  l.unit === "plf" ? 1 : 0,
+                )
+              : "—";
+          }),
+        ];
+      })}
+    />
+  );
+}
+
+export function LoadLines({ lines: all, title = "Applied loading" }: { lines: LoadLine[]; title?: string }) {
+  const placed = all.filter((l) => PLACED.test(l.expr));
+  const table = placed.length > TABLE_FROM;
+  const lines = table ? all.filter((l) => !placed.includes(l)) : all;
   // the load types of one source follow each other: its name prints once, and they stay on one page
   const sameAsNext = (i: number) =>
     !!lines[i + 1] && lines[i]?.label === lines[i + 1].label && lines[i].verify === lines[i + 1].verify;
   return (
     <>
       <SectionHead title={title} />
-      {lines.length === 0 ? <TextRow italic>No applied loads.</TextRow> : null}
+      {all.length === 0 ? <TextRow italic>No applied loads.</TextRow> : null}
+      {table ? <LoadTable lines={placed} /> : null}
       {lines.map((l, i) => (
         <TR
           key={i}

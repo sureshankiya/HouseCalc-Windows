@@ -136,7 +136,16 @@ function BearingPlateRows({ sc }: { sc: StudCheck }) {
   );
 }
 
-function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: string }) {
+const packRatio = (p: StudCheck) => Math.max(p.col.axialGov.axial, p.col.governing.ratio, p.bearing.ratio);
+
+/** packs of the same number of studs, the one with the highest D/C first: it prints in full, the others in a table */
+function governingPacks(packs: StudCheck[]): StudCheck[][] {
+  const by = new Map<number, StudCheck[]>();
+  for (const p of packs) by.set(p.n, [...(by.get(p.n) ?? []), p]);
+  return [...by.values()].map((g) => g.sort((a, b) => packRatio(b) - packRatio(a)));
+}
+
+function StudBlock({ r, sc, title, same = [] }: { r: WallResult; sc: StudCheck; title: string; same?: StudCheck[] }) {
   const col = sc.col;
   return (
     <>
@@ -177,6 +186,23 @@ function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: stri
       ) : null}
       <SubHead title="Bearing on the plate — NDS 3.10.2" />
       <BearingPlateRows sc={sc} />
+      {same.length ? (
+        <DataTable
+          caption={`Other (${sc.n})-stud packs — same studs, length and bracing; the calculation above governs`}
+          head={["Pack", "At (ft)", "Axial P (lb)", "fc / Fc'", "Combined (Eq. 3.9-3)", "Bearing fc⊥ / Fc⊥'", "Result"]}
+          align={["left", "right", "right", "right", "right", "right", "left"]}
+          small
+          rows={same.map((p) => [
+            p.label,
+            p.x === undefined ? "—" : f2(p.x),
+            f0(p.col.axialGov.P),
+            f3(p.col.axialGov.axial),
+            p.col.governing.fb > 0 ? f3(p.col.governing.interaction) : "—",
+            f3(p.bearing.ratio),
+            <Status key="s" pass={packRatio(p) <= 1} />,
+          ])}
+        />
+      ) : null}
     </>
   );
 }
@@ -293,20 +319,22 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
         title="Reactions delivered at the base (unfactored, by load type)"
       />
       <StudBlock r={r} sc={r.typical} title={`${r.typical.label} — ${r.typical.mat.label}`} />
-      {r.packs.map((p) => (
+      {governingPacks(r.packs).map(([p, ...same]) => (
         <StudBlock
           key={p.label}
           r={r}
           sc={p}
           title={`${p.label} — (${p.n}) ${r.input.size} stud pack, ${p.mat.label}`}
+          same={same}
         />
       ))}
-      {r.kings.map((p) => (
+      {governingPacks(r.kings).map(([p, ...same]) => (
         <StudBlock
           key={p.label}
           r={r}
           sc={p}
           title={`${p.label} — ${r.interior ? "lateral load" : "wind"} from half the opening`}
+          same={same}
         />
       ))}
       {r.headers.map((h) => {

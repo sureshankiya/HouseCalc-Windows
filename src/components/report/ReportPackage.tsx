@@ -1,5 +1,6 @@
 /** Renders the house report (all sheets in order) or a single sheet from the package list. */
 
+import { markRanges } from "@/engine/core/fmt";
 import type { Project, ProjectDesign } from "@/engine/project";
 import {
   HoldownFootingSheet,
@@ -54,7 +55,17 @@ import {
   TransferSheet,
   UpliftSheet,
 } from "../sheets/Phase3Sheets";
-import { Flag, IssueContext, NotesContext, PagedContext, RefsContext, Sheet, SheetTitle, TextRow } from "./primitives";
+import {
+  CoversContext,
+  Flag,
+  IssueContext,
+  NotesContext,
+  PagedContext,
+  RefsContext,
+  Sheet,
+  SheetTitle,
+  TextRow,
+} from "./primitives";
 import { packageChecks, refResolver, type SheetEntry } from "./package";
 import { footers, titleFields } from "../sheets/common";
 
@@ -121,6 +132,13 @@ export function SheetView({
   );
 }
 
+/** typical report: which members the sheet stands for */
+function coversText(design: ProjectDesign, e: SheetEntry): string {
+  if (e.kind !== "member" || !e.memberIds) return "";
+  const marks = e.memberIds.slice(1).map((id) => design.outcomes.get(id)!.spec.mark);
+  return `Typical calculation, also for ${markRanges(marks).join(", ")}: same section and material, each designed for its own spans and loads, with no higher D/C than this one (summary of member checks).`;
+}
+
 function SheetBody({
   project,
   design,
@@ -142,7 +160,9 @@ function SheetBody({
           color: project.info.report?.noteColor || "#000",
         }}
       >
-        <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+        <CoversContext.Provider value={coversText(design, entry)}>
+          <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+        </CoversContext.Provider>
       </NotesContext.Provider>
     </IssueContext.Provider>
   );

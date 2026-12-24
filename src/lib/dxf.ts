@@ -91,7 +91,15 @@ export const dxfText = (s: string) =>
       (c) => CAD_SYMBOLS[c] ?? `\\U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`,
     );
 
-/** what the sheet drawings draw with: the DXF writer, or the SVG preview (SvgPen) */
+/** the same text where it is not CAD that reads it (preview, PDF) */
+export const plotted = (s: string) =>
+  dxfText(s)
+    .replace(/%%c/gi, "Ø")
+    .replace(/%%d/gi, "°")
+    .replace(/%%p/gi, "±")
+    .replace(/\\U\+([0-9A-F]{4})/g, (_, x) => String.fromCharCode(parseInt(x, 16)));
+
+/** what the sheet drawings draw with: the DXF writer, the SVG preview (SvgPen) or the PDF (PdfPen) */
 export interface Pen {
   text(
     layer: string,
@@ -385,7 +393,7 @@ export interface SheetInfo {
  * ARCH D sheet, inches, in the engineer's S0 format: four columns of boxed panels with a title
  * bar, the drawing index at the top of the last column, title block in a strip on the right.
  */
-const SH = { w: 36, h: 24, m: 0.5, tb: 2, cols: 4, gutter: 0.15, gap: 0.12 };
+export const SH = { w: 36, h: 24, m: 0.5, tb: 2, cols: 4, gutter: 0.15, gap: 0.12 };
 const TOP = SH.h - SH.m - 0.25;
 const BOTTOM = SH.m + 0.25;
 const X0 = SH.m + 0.25;
@@ -396,7 +404,7 @@ const T_MIN = 3 / 32;
 
 interface Row {
   h: number;
-  draw(w: Writer, x: number, top: number): void;
+  draw(w: Pen, x: number, top: number): void;
 }
 interface Block {
   title: string;
@@ -482,7 +490,7 @@ function blocks(g: GeneralNotesSheet, t: number): Block[] {
       ? [
           {
             h: ls + 0.5 * t,
-            draw: (w: Writer, x: number, top: number) => {
+            draw: (w: Pen, x: number, top: number) => {
               w.text(S, x + CW / 2, top - (ls + 0.5 * t) / 2, t, p.caption!, { center: true });
               w.line(S, x, top - ls - 0.5 * t, x + CW, top - ls - 0.5 * t);
             },
@@ -640,7 +648,7 @@ export function generalNotesDxf(g: GeneralNotesSheet, info: SheetInfo): string {
   return dxfFile(w);
 }
 
-/** draws the general notes sheet(s) from x offset 0; returns the number of sheets used */
+/** the panels of the notes in columns, and the sheets they take */
 function notesLayout(g: GeneralNotesSheet): { t: number; segs: Segment[]; sheets: number } {
   const count = (segs: Segment[]) => Math.max(...segs.map((s) => s.sheet)) + 1;
   // the largest lettering that takes no more sheets than the smallest does
@@ -654,7 +662,8 @@ function notesLayout(g: GeneralNotesSheet): { t: number; segs: Segment[]; sheets
   return { t, segs, sheets };
 }
 
-function drawNotesSheets(w: Writer, g: GeneralNotesSheet, info: SheetInfo): number {
+/** draws the general notes sheet(s) from x offset 0; returns the number of sheets used */
+function drawNotesSheets(w: Pen, g: GeneralNotesSheet, info: SheetInfo): number {
   const { t, segs, sheets } = notesLayout(g);
   const hb = 2.4 * t;
   for (let k = 0; k < sheets; k++) titleBlock(w, k * (SH.w + 2), info, k ? `${g.sheetNo}.${k}` : g.sheetNo);
@@ -873,7 +882,7 @@ function extent(ps: Prim[]): [number, number, number, number] {
  * line. Up to three marks are named in the title (as in "HOLDOWN (HD1) AT F1 FOOTING"); a longer
  * list goes under the line, after the scale.
  */
-function titleStrip(w: Writer, d: Detail, num: number, scale: string, cx: number, cy: number, bw: number) {
+function titleStrip(w: Pen, d: Detail, num: number, scale: string, cx: number, cy: number, bw: number) {
   const S = "S-ANNO-SYMB";
   const r = 0.15;
   const bx = cx + bw - 0.4;
@@ -915,7 +924,7 @@ interface Template {
 }
 
 /** one of the engineer's library details, fitted to the area, with the calculated notes swapped in */
-function drawTemplate(w: Writer, tpl: NonNullable<Detail["tpl"]>, x: number, y: number, aw: number, ah: number) {
+function drawTemplate(w: Pen, tpl: NonNullable<Detail["tpl"]>, x: number, y: number, aw: number, ah: number) {
   const t = (TEMPLATES as unknown as Record<string, Template>)[tpl.id];
   if (!t) throw new Error(`Detail template ${tpl.id} is missing`);
   const k = Math.min(aw / t.w, ah / t.h);
@@ -1033,7 +1042,7 @@ function drawTemplate(w: Writer, tpl: NonNullable<Detail["tpl"]>, x: number, y: 
  * plain concrete outline with solid bar dots, soil-block patches at grade, slanted capital
  * callouts on both sides with arrow leaders, "*" footnotes, circled number and large title.
  */
-function drawDetail(w: Writer, d: Detail, num: number, cx: number, cy: number, bw: number, bh: number) {
+function drawDetail(w: Pen, d: Detail, num: number, cx: number, cy: number, bw: number, bh: number) {
   const T = "S-ANNO-TEXT";
   const NOTE = { style: "HC-NOTE" };
   const band = GRID.band;
@@ -1313,7 +1322,7 @@ export function planDetailSheets(details: Detail[]): DetailSheet[] {
 }
 
 /** draws the planned details sheets, sheet k at x offset (first + k) sheets, numbered numbers[k] */
-function drawDetailSheets(w: Writer, sheets: DetailSheet[], info: SheetInfo, numbers: string[], first = 0) {
+function drawDetailSheets(w: Pen, sheets: DetailSheet[], info: SheetInfo, numbers: string[], first = 0) {
   sheets.forEach((sh, k) => {
     const ox = (first + k) * (SH.w + 2);
     const bw = (DX1 - X0) / sh.cols;
@@ -1462,7 +1471,7 @@ const SCHD = 1 / 8;
  * The schedule tables packed on ARCH D sheets, each at the first place it fits, column by column; a table taller than
  * the space left goes on in the next column
  */
-function drawScheduleSheets(w: Writer, tables: DxfTable[], info: SheetInfo, numbers: string[] | undefined, first = 0) {
+function drawScheduleSheets(w: Pen, tables: DxfTable[], info: SheetInfo, numbers: string[] | undefined, first = 0) {
   const width = DX1 - X0;
   const height = TOP - BOTTOM - 0.3;
   const GAP = 0.45;
@@ -1549,11 +1558,74 @@ export function permitSetDxf(p: Project, d: ProjectDesign, tables: DxfTable[], i
   return dxfFile(w);
 }
 
+export type PermitSet = ReturnType<typeof planPermitSet>;
+
+/** the plans and sections of the 3D model are in the set unless the engineer lists plan sheets of their own */
+export const plansInSet = (p: Project) => p.framingPlans ?? !p.drawingIndex?.length;
+
+/** the sheets of the set in the order they are drawn, without the engineer's own plan sheets */
+export function setSheets(set: PermitSet): { number: string; title: string; failing: string[] }[] {
+  const { sheetNo } = set.notes;
+  const title = set.sheets.find((s) => s.kind === "notes")!.title;
+  const row = (number: string, title: string, failing: string[] = []) => ({ number, title, failing });
+  return [
+    ...Array.from({ length: notesLayout(set.notes).sheets }, (_, k) =>
+      k ? row(`${sheetNo}.${k}`, `${title} (CONT.)`) : row(sheetNo, title),
+    ),
+    ...set.plans.map((s, i) => row(set.planNumbers[i], s.title, s.failing)),
+    ...set.details.map((s, i) => row(set.detailNumbers[i], s.title)),
+    ...set.scheduleNumbers.map((n) => row(n, "STRUCTURAL SCHEDULES")),
+  ];
+}
+
+/** draws sheet k of setSheets at the origin */
+export function drawSetSheet(w: Pen, set: PermitSet, info: SheetInfo, k: number) {
+  const notes = notesLayout(set.notes).sheets;
+  if (k < notes) return void drawNotesSheets(new OneSheet(w, k), set.notes, info);
+  k -= notes;
+  if (k < set.plans.length)
+    return drawModelSheets(w, [set.plans[k]], info, [set.planNumbers[k]], { refs: set.refs, cuts: set.cuts });
+  k -= set.plans.length;
+  if (k < set.details.length) return drawDetailSheets(w, [set.details[k]], info, [set.detailNumbers[k]]);
+  drawScheduleSheets(new OneSheet(w, k - set.details.length), set.tables, info, set.scheduleNumbers);
+}
+
+/** passes on what falls on sheet k of sheets drawn side by side, moved to the origin */
+class OneSheet implements Pen {
+  private ox: number;
+  constructor(
+    private pen: Pen,
+    k: number,
+  ) {
+    this.ox = k * (SH.w + 2);
+  }
+  private on = (x: number) => x > this.ox - 1 && x < this.ox + SH.w + 1;
+  private at = (p: Array<[number, number]>) => p.map(([x, y]): [number, number] => [x - this.ox, y]);
+  text(...[layer, x, y, h, s, o]: Parameters<Pen["text"]>) {
+    if (this.on(x)) this.pen.text(layer, x - this.ox, y, h, s, o);
+  }
+  solid(layer: string, p: Array<[number, number]>) {
+    if (this.on(p[0][0])) this.pen.solid(layer, this.at(p));
+  }
+  pline(layer: string, pts: Array<[number, number]>, width: number) {
+    if (this.on(pts[0][0])) this.pen.pline(layer, this.at(pts), width);
+  }
+  circle(layer: string, x: number, y: number, r: number) {
+    if (this.on(x)) this.pen.circle(layer, x - this.ox, y, r);
+  }
+  rect(layer: string, x0: number, y0: number, x1: number, y1: number) {
+    if (this.on(x0)) this.pen.rect(layer, x0 - this.ox, y0, x1 - this.ox, y1);
+  }
+  line(layer: string, x1: number, y1: number, x2: number, y2: number) {
+    if (this.on(x1)) this.pen.line(layer, x1 - this.ox, y1, x2 - this.ox, y2);
+  }
+}
+
 /** sheet numbers, drawing index and detail references of the set (shared by the single-sheet exports) */
 export function planPermitSet(p: Project, d: ProjectDesign, tables: DxfTable[] = []) {
   const details = planDetailSheets(projectDetails(p, d));
   const titles = details.map((s) => s.title);
-  const plans0 = p.framingPlans ? modelSheets(p, d) : [];
+  const plans0 = plansInSet(p) ? modelSheets(p, d) : [];
   const planTitles = plans0.map((s) => s.title);
   // detail numbers do not depend on the schedules (they come last), so the references are known first
   const numbersOf = (sheets: SetSheet[], kind: SetSheet["kind"]) =>
@@ -1660,8 +1732,20 @@ export function framingPlansDxf(p: Project, d: ProjectDesign, info: SheetInfo): 
 
 /* ---------------------------------------------------------------- SVG preview */
 
-const SVG_DASH: Record<string, string> = { HIDDEN: "0.12 0.06", CENTER: "0.5 0.125 0.25 0.125" };
-const SVG_GREY = new Set(["S-GRID", "S-JOIS", "S-HIDN", "S-WALL-PATT", "S-DETL-HATC", "S-DETL-HIDN", "S-SECT-BYND"]);
+const DASHES: Record<string, number[]> = { HIDDEN: [0.12, 0.06], CENTER: [0.5, 0.125, 0.25, 0.125] };
+/** dash pattern of a layer's linetype, paper inches; undefined: continuous */
+export const dashOf = (layer: string): number[] | undefined =>
+  DASHES[LAYERS.find((l) => l[0] === layer)?.[2] ?? "CONTINUOUS"];
+/** layers drawn light: hatching, joists, grids, hidden and far lines */
+export const LIGHT = new Set([
+  "S-GRID",
+  "S-JOIS",
+  "S-HIDN",
+  "S-WALL-PATT",
+  "S-DETL-HATC",
+  "S-DETL-HIDN",
+  "S-SECT-BYND",
+]);
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const f3 = (v: number) => v.toFixed(3);
 
@@ -1671,9 +1755,9 @@ export class SvgPen implements Pen {
   constructor(private H = SH.h) {}
   private Y = (y: number) => f3(this.H - y);
   private stroke(layer: string, width = 0.01) {
-    const lt = LAYERS.find((l) => l[0] === layer)?.[2] ?? "CONTINUOUS";
-    const dash = SVG_DASH[lt] ? ` stroke-dasharray="${SVG_DASH[lt]}"` : "";
-    return `stroke="${SVG_GREY.has(layer) ? "#777" : "#000"}" stroke-width="${f3(width)}" fill="none"${dash}`;
+    const d = dashOf(layer);
+    const dash = d ? ` stroke-dasharray="${d.join(" ")}"` : "";
+    return `stroke="${LIGHT.has(layer) ? "#777" : "#000"}" stroke-width="${f3(width)}" fill="none"${dash}`;
   }
   text(
     _layer: string,
@@ -1686,10 +1770,11 @@ export class SvgPen implements Pen {
     const anchor = o.center || o.ha === 1 || o.ha === 4 ? "middle" : o.right || o.ha === 2 ? "end" : "start";
     const base = o.center || o.ha === 4 ? ' dominant-baseline="central"' : "";
     const rot = o.rot ? ` transform="rotate(${f3(-o.rot)} ${f3(x)} ${this.Y(y)})"` : "";
+    const t = plotted(s);
     // Arial as wide as it plots
-    const wide = o.style === "HC-TITLE" ? ` textLength="${f3(arialWidth(s, h))}" lengthAdjust="spacingAndGlyphs"` : "";
+    const wide = ` textLength="${f3(arialWidth(t, h))}" lengthAdjust="spacingAndGlyphs"`;
     this.out.push(
-      `<text x="${f3(x)}" y="${this.Y(y)}" font-size="${f3(h * 1.38)}" text-anchor="${anchor}"${base}${rot}${wide}>${esc(s.replace(/\s+/g, " "))}</text>`,
+      `<text x="${f3(x)}" y="${this.Y(y)}" font-size="${f3(h * 1.38)}" text-anchor="${anchor}"${base}${rot}${wide}>${esc(t)}</text>`,
     );
   }
   solid(_layer: string, p: Array<[number, number]>) {
@@ -1714,7 +1799,7 @@ export class SvgPen implements Pen {
     this.out.push(`<line x1="${f3(x1)}" y1="${this.Y(y1)}" x2="${f3(x2)}" y2="${this.Y(y2)}" ${this.stroke(layer)}/>`);
   }
   svg() {
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 ${SH.w} ${this.H}" font-family="Arial Narrow, Arial, Helvetica, sans-serif"><rect width="${SH.w}" height="${this.H}" fill="#fff"/>${this.out.join("")}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 ${SH.w} ${this.H}" font-family="Arial, Liberation Sans, Helvetica, sans-serif"><rect width="${SH.w}" height="${this.H}" fill="#fff"/>${this.out.join("")}</svg>`;
   }
 }
 
@@ -1722,5 +1807,12 @@ export class SvgPen implements Pen {
 export function planSheetSvg(sheet: ModelSheet, info: SheetInfo, number: string, on?: OnSheets): string {
   const pen = new SvgPen();
   drawModelSheets(pen, [sheet], info, [number], on);
+  return pen.svg();
+}
+
+/** sheet k of the set (setSheets) as SVG */
+export function setSheetSvg(set: PermitSet, info: SheetInfo, k: number): string {
+  const pen = new SvgPen();
+  drawSetSheet(pen, set, info, k);
   return pen.svg();
 }

@@ -2,6 +2,7 @@
 
 import { CYCLE_LIST, getCycle } from "@/engine/core/codes";
 import { takeLateral } from "@/lib/lateralModel";
+import { describe } from "@/lib/framingPlans";
 import { follow } from "@/lib/modelFollow";
 import { geocodeAddress, usgsSeismic, type SeismicLookup } from "@/lib/usgs";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
@@ -1070,7 +1071,7 @@ export function MembersPanel({
   const q = query.trim().toLowerCase();
   const shown = p.members.filter((m) => {
     const o = design.outcomes.get(m.id);
-    if (open && o?.result?.pass) return false;
+    if (open && (!o || o.result?.pass)) return false;
     return !q || `${m.mark} ${m.kind} ${o?.result?.title ?? ""} ${o?.result?.callout ?? ""}`.toLowerCase().includes(q);
   });
   return (
@@ -1103,7 +1104,8 @@ export function MembersPanel({
             <ul className="ml-1.5 border-l border-border pl-1.5">
               {list.map((m) => {
                 const o = design.outcomes.get(m.id);
-                const state = o?.error ? "ERR" : o?.result?.pass ? "PASS" : "FAIL";
+                // no outcome yet: the design is still running
+                const state = !o ? undefined : o.error || !o.result ? "ERR" : o.result.pass ? "PASS" : "FAIL";
                 return (
                   <li
                     key={m.id}
@@ -1115,7 +1117,8 @@ export function MembersPanel({
                       onClick={() => onSelect(m.id)}
                       title={o?.error ?? o?.result?.callout}
                     >
-                      <b>{m.mark}</b> <span className="text-muted-foreground">{o?.result?.callout ?? m.kind}</span>
+                      <b>{m.mark}</b>{" "}
+                      <span className="text-muted-foreground">{o?.result?.callout ?? describe(m).toLowerCase()}</span>
                     </button>
                     <span className="hidden gap-1 group-focus-within:flex group-hover:flex">
                       <button type="button" title="Duplicate" onClick={() => onDuplicate(m)}>
@@ -1128,7 +1131,7 @@ export function MembersPanel({
                     <span className="tabular-nums text-muted-foreground">
                       {o?.result ? fmt(o.result.governing.ratio, 2) : ""}
                     </span>
-                    <Badge state={state} />
+                    {state ? <Badge state={state} /> : <span className="text-muted-foreground">…</span>}
                   </li>
                 );
               })}

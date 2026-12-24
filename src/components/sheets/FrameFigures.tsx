@@ -29,6 +29,8 @@ interface Prim {
   halo?: boolean;
   /** text anchor point offset in screen px */
   dy?: number;
+  /** labels with the larger value are placed first; one that finds no room is left out */
+  rank?: number;
   /** drawing order key (larger = nearer = later); default from the points */
   depth?: number;
 }
@@ -76,10 +78,11 @@ export const COL = {
 export const dcColor = (r: number) => (r > 1 ? STATUS.fail : r > 0.9 ? STATUS.warn : STATUS.pass);
 
 const W = 720;
-const FONT = 7;
+const FONT = 8.5;
 const MARK = 9; // member marks on the 3D model figures
 
-function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: number; sort?: boolean }) {
+/** 370 high at most: two figures share a page */
+function Iso({ prims, height = 370, sort = false }: { prims: Prim[]; height?: number; sort?: boolean }) {
   const all = prims.flatMap((p) => p.pts.map(proj));
   if (!all.length) return null;
   const x0 = Math.min(...all.map((p) => p[0]));
@@ -93,26 +96,32 @@ function Iso({ prims, height = 480, sort = false }: { prims: Prim[]; height?: nu
   const sx = (p: [number, number]) => `${((p[0] - x0) * s + left).toFixed(1)},${((p[1] - y0) * s + pad).toFixed(1)}`;
   // labels, on top of the lines: each clear of the ones before it, moved up or down by whole lines
   const taken: { x: number; y: number; hw: number }[] = [];
-  const clear = (x: number, y: number, text: string, size: number) => {
+  const clear = (x: number, y: number, text: string, size: number, must: boolean) => {
     const hw = text.length * size * 0.3;
     const free = (yy: number) => taken.every((t) => Math.abs(t.y - yy) >= size || Math.abs(t.x - x) >= t.hw + hw);
-    const k = [0, 1, -1, 2, -2, 3, -3].find((n) => free(y + n * (size + 1))) ?? 0;
+    const k = [0, 1, -1, 2, -2, 3, -3].find((n) => free(y + n * (size + 1))) ?? (must ? 0 : undefined);
+    if (k === undefined) return undefined;
     taken.push({ x, y: y + k * (size + 1), hw });
     return y + k * (size + 1);
   };
   const drawn = sort ? [...prims].sort((a, b) => (a.depth ?? depthOf(a.pts)) - (b.depth ?? depthOf(b.pts))) : prims;
-  const list = [...drawn.filter((p) => !p.text), ...drawn.filter((p) => p.text)];
+  const list = [
+    ...drawn.filter((p) => !p.text),
+    ...drawn.filter((p) => p.text).sort((a, b) => (a.rank === b.rank ? 0 : (b.rank ?? 1e12) - (a.rank ?? 1e12))),
+  ];
   return (
     <svg viewBox={`0 0 ${W} ${H.toFixed(0)}`} width="100%" style={{ display: "block" }}>
       {list.map((p, i) => {
         if (p.text) {
           const [x, y0] = sx(proj(p.pts[0])).split(",").map(Number);
           const size = p.halo ? MARK : FONT;
+          const y = clear(x, y0 + (p.dy ?? -2), p.text, size, p.rank === undefined);
+          if (y === undefined) return null;
           return (
             <text
               key={i}
               x={x}
-              y={clear(x, y0 + (p.dy ?? -2), p.text, size)}
+              y={y}
               fontSize={size}
               textAnchor="middle"
               fontFamily="Arial"
@@ -526,7 +535,11 @@ export function AnalyticalFigure({ r, p }: { r: FrameResult; p: Project }) {
   }
   for (const o of md.objs)
     if ((o.role === "beam" || o.role === "post" || o.role === "footing") && o.inst.k === 0)
-      prims.push({ pts: [objMid(o)], text: o.inst.m.mark });
+      prims.push({
+        pts: [objMid(o)],
+        text: o.inst.m.mark,
+        rank: o.inst.m.kind === "beam" && o.inst.m.role === "header" ? 0 : o.L,
+      });
   return <Iso prims={prims} height={520} />;
 }
 
@@ -573,7 +586,7 @@ export function DeflectedFigure({ r, combo, scale }: { r: FrameResult; combo: Fr
     });
     prims.push({ pts, stroke: COL.deformed, w: 1.1 });
   });
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** the beams with their results; the strip footings have figures of their own */
@@ -599,9 +612,9 @@ export function PressureFigure({ r }: { r: FrameResult }) {
     });
     prims.push({ pts: [at(0, 0), at(last, 0)], stroke: DC.concrete, w: 2 });
     const j = s.q.reduce((b, q, i) => (q > s.q[b] ? i : b), 0);
-    prims.push({ pts: [at(j, s.q[j])], text: `${s.mark} ${Math.round(s.q[j])}`, dy: 8 });
+    prims.push({ pts: [at(j, s.q[j])], text: `${s.mark} ${Math.round(s.q[j])}`, dy: 8, rank: s.q[j] });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** Figure: bending moment (ASD envelope) on the beams, drawn in their vertical plane, sagging below */
@@ -630,9 +643,15 @@ export function MomentFigure({ r }: { r: FrameResult }) {
       });
     }
     const j = e.Mmax.reduce((b, v, i) => (v > e.Mmax[b] ? i : b), 0);
-    if (e.Mmax[j] > 1) prims.push({ pts: [at(e.x[j], e.Mmax[j])], text: `${o.inst.m.mark} ${k1(e.Mmax[j])}`, dy: 8 });
+    if (e.Mmax[j] > 50)
+      prims.push({
+        pts: [at(e.x[j], e.Mmax[j])],
+        text: `${o.inst.m.mark} ${k1(e.Mmax[j])}`,
+        dy: 8,
+        rank: e.Mmax[j],
+      });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** Figure: shear force (ASD envelope) on the beams, drawn in their vertical plane; maximum |V| labelled */
@@ -658,12 +677,12 @@ export function ShearFigure({ r }: { r: FrameResult }) {
     }
     const abs = x.map((_, j) => Math.max(Math.abs(e.Vmax[j]), Math.abs(e.Vmin[j])));
     const j = abs.reduce((b, v, i) => (v > abs[b] ? i : b), 0);
-    if (abs[j] > 1) {
+    if (abs[j] > 50) {
       const v = Math.abs(e.Vmax[j]) >= Math.abs(e.Vmin[j]) ? e.Vmax[j] : e.Vmin[j];
-      prims.push({ pts: [at(x[j], v)], text: `${o.inst.m.mark} ${k1(abs[j])}`, dy: v > 0 ? -2 : 8 });
+      prims.push({ pts: [at(x[j], v)], text: `${o.inst.m.mark} ${k1(abs[j])}`, dy: v > 0 ? -2 : 8, rank: abs[j] });
     }
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** maximum compression of each vertical element over the combinations, lb */
@@ -702,9 +721,9 @@ export function AxialFigure({ r }: { r: FrameResult }) {
     });
     // label the posts and the more heavily loaded piers
     if (md.info[k].role === "post" || v.P >= 0.4 * Pref)
-      prims.push({ pts: [[(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2]], text: k1(v.P), dy: 3 });
+      prims.push({ pts: [[(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2]], text: k1(v.P), dy: 3, rank: v.P });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** Figure: footing reactions (max down ASD), kips, at each footing */
@@ -730,9 +749,9 @@ export function ReactionFigure({ r }: { r: FrameResult }) {
       nodes.reduce((s, n) => s + n.y, 0) / nodes.length,
       Math.min(...nodes.map((n) => n.z)) - 1.2,
     ];
-    prims.push({ pts: [c], text: `${f.mark} ${k1(f.all.max)} k`, dy: 8 });
+    prims.push({ pts: [c], text: `${f.mark} ${k1(f.all.max)} k`, dy: 8, rank: f.all.max });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** Figure: one lateral case, strength level: the shear walls that take it, the force along each and its chord forces */
@@ -771,7 +790,7 @@ export function OverturningFigure({ r, id }: { r: FrameResult; id: LateralCase }
       halo: true,
     });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** Figure: members coloured by their final D/C with the frame forces (beams, posts), D/C labelled */
@@ -796,9 +815,14 @@ export function RatioFigure({ r, dc }: { r: FrameResult; dc: Map<string, number>
   for (const o of md.objs) {
     const v = dc.get(o.inst.m.id);
     if (v === undefined || o.inst.k !== 0 || (o.role !== "beam" && o.role !== "post")) continue;
-    prims.push({ pts: [objMid(o)], text: `${o.inst.m.mark} ${v.toFixed(2)}`, color: v > 1 ? dcColor(v) : "#000" });
+    prims.push({
+      pts: [objMid(o)],
+      text: `${o.inst.m.mark} ${v.toFixed(2)}`,
+      color: v > 1 ? dcColor(v) : "#000",
+      rank: v,
+    });
   }
-  return <Iso prims={prims} height={500} />;
+  return <Iso prims={prims} />;
 }
 
 /** the D/C colour bands, for the figure note */

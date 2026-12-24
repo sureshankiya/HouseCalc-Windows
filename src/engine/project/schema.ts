@@ -1811,8 +1811,13 @@ export const projectSchema = z.object({
         hideClient: z.boolean().optional(),
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
-        /** full = every calculation sheet (default); summary = short report, one result card per member */
-        format: z.enum(["full", "summary"]).optional(),
+        /**
+         * full = every calculation sheet (default); typical = one calculation sheet per design, for its member
+         * with the highest D/C; summary = short report, one result card per member
+         */
+        format: z.enum(["full", "typical", "summary"]).optional(),
+        /** 3D frame analysis sheet: list every node and element of the analysis input */
+        frameInput: z.boolean().optional(),
         /** member note box colour (CSS colour; absent = black) */
         noteColor: z.string().optional(),
       })

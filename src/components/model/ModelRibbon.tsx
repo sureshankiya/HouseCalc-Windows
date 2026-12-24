@@ -82,8 +82,14 @@ export function ModelRibbon({
   const { ed, editing, drawer, setDrawer } = tools;
   const on = (t: Tool) => editing && ed.tool === t;
   const drawing = on("draw") || on("quick");
-  const panel = (k: "grids" | "underlay" | "path" | "check", Icon: LucideIcon, label: string, title: string) => (
-    <Command
+  const panel = (
+    k: "grids" | "underlay" | "path" | "check",
+    Icon: LucideIcon,
+    label: string,
+    title: string,
+    Button = Command,
+  ) => (
+    <Button
       icon={Icon}
       label={label}
       title={title}
@@ -207,9 +213,17 @@ export function ModelRibbon({
         </Stack>
       </RibbonGroup>
       <RibbonGroup name="4 · Check">
-        {panel("check", ShieldCheck, "Check model", "Members without support, overlaps, gaps and lengths that differ")}
-        {panel("path", Workflow, "Load path", "What carries what, down to the footings")}
-        {sizing}
+        <Stack>
+          {panel(
+            "check",
+            ShieldCheck,
+            "Check model",
+            "Members without support, overlaps, gaps and lengths that differ",
+            SmallCommand,
+          )}
+          {panel("path", Workflow, "Load path", "What carries what, down to the footings", SmallCommand)}
+          {sizing}
+        </Stack>
       </RibbonGroup>
       <RibbonGroup name="Show">
         <Stack>

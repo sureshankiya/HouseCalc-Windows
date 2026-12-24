@@ -10,7 +10,7 @@ import { inputChecks } from "@/lib/inputChecks";
 import { BEAMS, POSTS, STANDING } from "@/lib/kinds";
 import { findLoadPath, type RawHit } from "@/lib/loadPath";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
-import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
+import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
 import { onLine } from "@/engine/project/skew";
 
@@ -38,7 +38,7 @@ export interface SheetEntry {
   /** contents line */
   title: string;
   memberId?: string;
-  /** summary report: the members on a results sheet */
+  /** the members on a results sheet (summary report) or covered by a typical calculation (the governing one first) */
   memberIds?: string[];
   group?: string;
   sheetNo: number;
@@ -164,6 +164,33 @@ function summaryPackage(p: Project): SheetEntry[] {
   return out.map((s, i) => ({ ...s, sheetNo: i + 1, label: String(i + 1) }));
 }
 
+/** members of one design: same kind and callout but for their lengths (a wall also by its lateral load) */
+const designKey = (r: AnyResult) =>
+  [
+    r.kind,
+    r.title,
+    r.kind === "handCalc" ? r.id : "",
+    r.kind === "wall" ? (r.wind ? "wind" : "") : "",
+    (r.kind === "connector" ? r.callout.replace(/ at .*$/, "") : r.callout).replace(/[\d.]+(′-[\d/-]+[″"]| ft\b)/g, ""),
+  ].join("|");
+
+/** typical report: the members covered by each calculation sheet, by the id of the one that governs */
+export function typicalGroups(p: Project, design: ProjectDesign): Map<string, string[]> {
+  const groups = new Map<string, AnyResult[]>();
+  for (const m of p.members) {
+    const r = design.outcomes.get(m.id)?.result;
+    if (r) groups.set(designKey(r), [...(groups.get(designKey(r)) ?? []), r]);
+  }
+  return new Map(
+    [...groups.values()].map((g) => {
+      const top = g.reduce((a, b) =>
+        a.pass !== b.pass ? (a.pass ? b : a) : b.governing.ratio > a.governing.ratio ? b : a,
+      );
+      return [top.id, [top.id, ...g.filter((r) => r !== top).map((r) => r.id)]];
+    }),
+  );
+}
+
 export function buildPackage(p: Project, design: ProjectDesign, format: ReportFormat = "full"): SheetEntry[] {
   if (format === "summary") return summaryPackage(p);
   const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
@@ -192,18 +219,22 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       section: "Building lateral analysis",
       title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
     });
+  const typical = format === "typical" ? typicalGroups(p, design) : undefined;
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
       const o = design.outcomes.get(m.id);
+      const covers = typical?.get(m.id);
+      if (typical && o?.result && !covers) continue;
       const title = o?.result
         ? `${m.mark} — ${o.result.title}: ${o.result.callout}`
         : `${m.mark} — ${o?.error ? "ERROR" : "not designed"}`;
       out.push({
         key: `m-${m.id}`,
         kind: "member",
-        section: `${m.mark} — ${o?.result?.title ?? m.kind}`,
+        section: `${m.mark} — ${o?.result?.title ?? m.kind}${covers && covers.length > 1 ? ` (typical of ${covers.length})` : ""}`,
         title,
         memberId: m.id,
+        ...(covers && covers.length > 1 ? { memberIds: covers } : {}),
         group: g.title,
       });
     }

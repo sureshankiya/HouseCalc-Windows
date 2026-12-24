@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  BookCopy,
   BookText,
   Box,
   Briefcase,
@@ -43,7 +44,13 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
 import { hillsideHouseProject } from "@/lib/hillsideHouse";
 import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
-import { buildPackage, frameAvailable, modelAvailable, validationItems } from "@/components/report/package";
+import {
+  buildPackage,
+  frameAvailable,
+  modelAvailable,
+  validationItems,
+  type ReportFormat,
+} from "@/components/report/package";
 import { MemberEditor } from "@/components/editors/MemberEditor";
 import {
   AssembliesPanel,
@@ -459,17 +466,19 @@ function Index() {
   }
 
   /** one of the drawing-set DXFs; all three share the set's sheet numbers, drawing index and detail references */
-  async function exportSet(what: "set" | "notes" | "details") {
+  async function exportSet(what: "set" | "notes" | "details", kind: "pdf" | "dxf" = "dxf") {
     if (printBlocked() || exporting) return;
     const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
-    let name = `${base}-permit-set.dxf`;
+    let name = `${base}-permit-set.${kind}`;
+    if (what === "set") setMessage({ tone: "info", text: `Preparing ${name}…` });
     try {
       const dxf = await import("@/lib/dxf");
       const tables = await dxf.scheduleTables(deferred, design, entries);
       const set = dxf.planPermitSet(deferred, design, tables);
       const file = (no: string) => no.replace(/[^\w.-]+/g, "");
-      let text: string;
-      if (what === "notes") {
+      let text: string | Uint8Array;
+      if (kind === "pdf") text = await (await import("@/lib/drawingsPdf")).drawingsPdf(set, info);
+      else if (what === "notes") {
         name = `${base}-${file(set.notes.sheetNo)}-general-notes.dxf`;
         text = dxf.generalNotesDxf(set.notes, info);
       } else if (what === "details") {
@@ -482,13 +491,13 @@ function Index() {
           set.detailNumbers[0],
         );
       } else text = dxf.permitSetDxf(deferred, design, tables, info);
-      const saved = saveMessage(name, await saveFile(name, text, "application/dxf"));
+      const saved = saveMessage(name, await saveFile(name, text, `application/${kind}`));
       setMessage(
         what === "set"
           ? {
               ...saved,
-              text: `${saved.text} Sheets: ${set.sheets
-                .filter((x) => x.kind !== "plan")
+              text: `${saved.text} Sheets: ${dxf
+                .setSheets(set)
                 .map((x) => x.number)
                 .join(", ")}.`,
             }
@@ -540,18 +549,21 @@ function Index() {
     setTimeout(() => window.print(), 150);
   }
 
-  const setFormat = (f: "full" | "summary") => {
+  const setFormat = (f: ReportFormat) => {
     set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, format: f } } }));
     setMode("package");
   };
   const views: [Mode, string][] = [
     ["model", "3D model"],
     ["sheet", "Calculation sheet"],
-    ["package", `${format === "summary" ? "Summary report" : "Full package"} (${reportEntries.length})`],
+    [
+      "package",
+      `${{ full: "Full package", typical: "Typical package", summary: "Summary report" }[format]} (${reportEntries.length})`,
+    ],
     ["plans", "Drawings"],
   ];
-  const panelCommand = (k: Panel, icon: LucideIcon, label: string) => (
-    <Command
+  const panelCommand = (k: Panel, icon: LucideIcon, label: string, Button = Command) => (
+    <Button
       icon={icon}
       label={label}
       title={PANEL_NAME[k]}
@@ -727,7 +739,7 @@ function Index() {
                   },
                 }}
                 extra={panelCommand("wizard", Home, "House wizard")}
-                sizing={panelCommand("sizing", Ruler, "Size failing")}
+                sizing={panelCommand("sizing", Ruler, "Size failing", SmallCommand)}
                 hasMembers={project.members.some((m) => m.plan)}
                 properties={{ on: docks.right, toggle: () => toggle("right") }}
                 members={{
@@ -792,6 +804,13 @@ function Index() {
                   onClick={() => setFormat("full")}
                 />
                 <Command
+                  icon={BookCopy}
+                  label="Typical"
+                  title="One step-by-step calculation per design: members of the same section and material share the sheet of the one with the highest D/C"
+                  on={format === "typical"}
+                  onClick={() => setFormat("typical")}
+                />
+                <Command
                   icon={FileText}
                   label="Summary"
                   title="Short report: criteria, member summary, one result card per member, schedules"
@@ -835,6 +854,17 @@ function Index() {
                     onChange={(v) => set((p) => ({ ...p, buildingReport: v }))}
                   />
                 </Stack>
+                <Stack>
+                  <CheckCommand
+                    label="Frame input listing"
+                    title="With the 3D frame analysis: list every node and element with its properties, as in a frame program's output"
+                    disabled={!project.frameReport || !frameAvailable(project)}
+                    checked={!!project.info.report?.frameInput}
+                    onChange={(v) =>
+                      set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, frameInput: v } } }))
+                    }
+                  />
+                </Stack>
               </RibbonGroup>
               <RibbonGroup name="Output">
                 <Command
@@ -864,6 +894,12 @@ function Index() {
           ) : (
             <>
               <RibbonGroup name="Permit set">
+                <Command
+                  icon={FileText}
+                  label="Permit set (PDF)"
+                  title="The drawing set as a PDF, ARCH D (36 x 24) at full size: the same sheets as the DXF"
+                  onClick={() => void exportSet("set", "pdf")}
+                />
                 <Command
                   icon={Files}
                   label="Permit set (DXF)"
@@ -1115,9 +1151,9 @@ function Index() {
             </button>
           </div>
           <main
-            className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
+            className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" || mode === "plans" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
           >
-            <div className={`report-preview ${mode === "model" ? "h-full" : ""}`}>
+            <div className={`report-preview ${mode === "model" || mode === "plans" ? "h-full" : ""}`}>
               {mode === "model" ? (
                 <ModelView
                   key={openNo}
@@ -1141,7 +1177,8 @@ function Index() {
                   design={design}
                   info={info}
                   onProject={set}
-                  onExport={() => void exportPlans()}
+                  entries={entries}
+                  onExport={(kind) => void exportSet("set", kind)}
                 />
               ) : mode === "package" ? (
                 <ReportPackage project={deferred} design={design} entries={reportEntries} />

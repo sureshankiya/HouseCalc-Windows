@@ -19,7 +19,7 @@ import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
-import { IconButton, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
+import { IconButton, KeyLegend, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
 import { CASE_NAME, type CaseId } from "@/lib/frameLateral";
 import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
@@ -943,11 +943,12 @@ export function ModelView({
         labelObjs.push({ o, el: d, pri: cls.includes("border-blue-600") ? 0 : force ? 1 : 2 });
       };
       /** grid bubbles and level datums: always drawn, never decluttered */
-      const tagAt = (text: string, at: T.Vector3, cls: string) => {
+      const tagAt = (text: string, at: T.Vector3, cls: string, anchor = 0.5) => {
         const d = document.createElement("div");
         d.textContent = text;
         d.className = cls;
         const o = new CSS2DObject(d);
+        o.center.set(anchor, 0.5);
         o.position.copy(at);
         scene.add(o);
         labelObjs.push({ o, el: d, pri: -1 });
@@ -1245,17 +1246,31 @@ export function ModelView({
             );
         }
         const dmat = new THREE.LineDashedMaterial({ color: 0x9ca3af, dashSize: R * 0.03, gapSize: R * 0.015 });
+        // levels of several buildings: one label to a height, close heights labelled at different corners
+        const heights = new Map<number, string[]>();
+        for (const d of [...model.datums].sort((p, q) => p.z - q.z))
+          heights.set(d.z, [...(heights.get(d.z) ?? []), d.name]);
+        const corners = [
+          { at: [max[0] + 4, min[1] - 4], to: [min[0] - 4, min[1] - 4], anchor: 0.5, z: -Infinity },
+          { at: [max[0] + 4, max[1] + 4], to: [max[0] + 4, min[1] - 4], anchor: 1, z: -Infinity },
+          { at: [min[0] - 4, min[1] - 4], to: [max[0] + 4, min[1] - 4], anchor: 0, z: -Infinity },
+        ];
         // from above they lie on one another
-        for (const d of planOnly ? [] : model.datums) {
-          const a = elev ? v3(...elev.a, d.z) : v3(min[0] - 4, min[1] - 4, d.z);
-          const b = elev ? v3(...elev.b, d.z) : v3(max[0] + 4, min[1] - 4, d.z);
+        for (const d of planOnly ? [] : [...heights].map(([z, names]) => ({ z, name: names.join(", ") }))) {
+          const c =
+            corners.find((x) => d.z - x.z >= R * 0.08) ?? corners.reduce((x, y) => (d.z - y.z > d.z - x.z ? y : x));
+          c.z = d.z;
+          const [a, b] = elev
+            ? [v3(...elev.a, d.z), v3(...elev.b, d.z)]
+            : [v3(c.to[0], c.to[1], d.z), v3(c.at[0], c.at[1], d.z)];
           const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), dmat);
           line.computeLineDistances();
           scene.add(line);
           tagAt(
             `▽ ${d.name}  EL ${fmtFtIn(d.z)}`,
-            b,
+            elev && c !== corners[0] ? a : b,
             "whitespace-nowrap border-b border-black bg-white/80 px-1 text-[10px] leading-tight text-black",
+            elev ? 0.5 : c.anchor,
           );
         }
       }
@@ -2857,6 +2872,19 @@ export function ModelView({
             ) : null}
           </div>
         ) : null}
+        {mode === "physical" && !bw ? (
+          <KeyLegend
+            items={
+              colorBy === "type"
+                ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => [GROUP_NAME[k], hex(TYPE_COLOR[k])])
+                : colorBy === "check"
+                  ? (["PASS", "FAIL", "ERR"] as const).map((k) => [k, hex(STATE_COLOR[k])])
+                  : (Object.keys(MAT) as Mat[])
+                      .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
+                      .map((k) => [MAT_NAME[k], hex(MAT[k].color)])
+            }
+          />
+        ) : null}
         {mode === "results" && result === "util" ? (
           <Legend
             title="Utilization (D/C)"
@@ -2888,40 +2916,7 @@ export function ModelView({
 
       <div className="flex shrink-0 items-center gap-4 border-t border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 flex-1 items-center gap-4 overflow-x-auto whitespace-nowrap">
-          {mode === "physical" ? (
-            <>
-              {bw
-                ? null
-                : colorBy === "type"
-                  ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => (
-                      <span key={k} className="flex items-center gap-1">
-                        <span
-                          className="inline-block h-3 w-3 border border-neutral-400"
-                          style={{ background: hex(TYPE_COLOR[k]) }}
-                        />
-                        {GROUP_NAME[k]}
-                      </span>
-                    ))
-                  : colorBy === "check"
-                    ? (["PASS", "FAIL", "ERR"] as const).map((k) => (
-                        <span key={k} className="flex items-center gap-1">
-                          <span className="inline-block h-3 w-3" style={{ background: hex(STATE_COLOR[k]) }} />
-                          {k}
-                        </span>
-                      ))
-                    : (Object.keys(MAT) as Mat[])
-                        .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
-                        .map((k) => (
-                          <span key={k} className="flex items-center gap-1">
-                            <span
-                              className="inline-block h-3 w-3 border border-neutral-400"
-                              style={{ background: hex(MAT[k].color) }}
-                            />
-                            {MAT_NAME[k]}
-                          </span>
-                        ))}
-            </>
-          ) : mode === "analytical" ? (
+          {mode === "physical" ? null : mode === "analytical" ? (
             <>
               <span>
                 {model.nodes.length} nodes · {model.members.reduce((s, m) => s + m.analytical.lines.length, 0)}{" "}

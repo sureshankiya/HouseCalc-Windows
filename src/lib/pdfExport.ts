@@ -67,7 +67,7 @@ interface Band {
   y1: number;
 }
 
-function bytesOf(dataUrl: string): Uint8Array {
+export function bytesOf(dataUrl: string): Uint8Array {
   const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -323,11 +323,11 @@ function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; 
   return { head, pages };
 }
 
-/** pages of a sheet; one that spills a few lines over is set with tighter rows where that saves the page */
+/** pages of a sheet; a short one that spills a few lines over is set with tighter rows where that saves the page */
 function fit(sheet: HTMLElement): ReturnType<typeof paginate> {
   const pag = paginate(sheet);
   const last = pag.pages[pag.pages.length - 1].band;
-  if (pag.pages.length < 2 || last.y1 - last.y0 > BODY_H_PX * 0.2) return pag;
+  if (pag.pages.length < 2 || pag.pages.length > 6 || last.y1 - last.y0 > BODY_H_PX * 0.2) return pag;
   sheet.classList.add("tight");
   const tight = paginate(sheet);
   if (tight.pages.length < pag.pages.length) return tight;

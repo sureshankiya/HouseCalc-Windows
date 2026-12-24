@@ -1320,6 +1320,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             "Max. load, ASD",
             "Calculation",
           ]}
+          widths={[5, 10, 12, 13, 22, 18, 10, 10]}
           small
           rows={joints.map((j) => [
             j.mark,

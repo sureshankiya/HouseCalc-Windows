@@ -313,7 +313,7 @@ export function StudWallElevation({
   packs: Array<{ x: number; studs: number; label?: string }>;
   sheathing: "both" | "one" | "none";
 }) {
-  const shownL = Math.min(length, 24);
+  const shownL = Math.min(length, 60);
   const sc = Math.min(380 / (shownL * 12), 140 / (plateHeight * 12));
   const x0 = 50;
   const yTop = 10;

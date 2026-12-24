@@ -450,7 +450,13 @@ export function hillsideHouseProject(): Project {
   s.p = lateralFromModel(takeLateral(s.p)).project;
   ties(s, [rafter, truss]);
   s.p = createConnectors(s.p, connectionSchedule(s.p, designProject(s.p)));
-  return { ...s.p, frameReport: true, footingSprings: true, buildingReport: true };
+  return {
+    ...s.p,
+    info: { ...s.p.info, report: { ...s.p.info.report, format: "typical" } },
+    frameReport: true,
+    footingSprings: true,
+    buildingReport: true,
+  };
 }
 
 /** diaphragms, anchorage and ties that are not at the end of a drawn member */
