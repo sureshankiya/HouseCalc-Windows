@@ -48,7 +48,8 @@ export function ModelTables({
         ? materialTable(materials.rows)
         : tables[shown === "geometry" || shown === "materials" ? "members" : shown];
   const download = () => {
-    const url = URL.createObjectURL(new Blob([csv(t.head, t.rows)], { type: "text/csv" }));
+    // the mark at the start tells Excel the file is UTF-8 (foot and inch marks)
+    const url = URL.createObjectURL(new Blob(["\ufeff", csv(t.head, t.rows)], { type: "text/csv" }));
     const a = document.createElement("a");
     a.href = url;
     a.download = `model-${shown}${shown === "forces" ? `-${along?.label}` : ""}.csv`;
