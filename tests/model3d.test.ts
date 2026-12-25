@@ -85,10 +85,10 @@ describe("3D model of a house-wizard building", () => {
     const p = houseWizard(newProject("W"), o);
     const m = buildModel3D(p, designProject(p))!;
     const byLabel = (l: string) => m.members.find((x) => x.label === l)!;
-    // every member with geometry is placed; diaphragms, transfers and connectors are not drawn
-    expect(p.members.filter((x) => !x.plan).every((x) => ["diaphragm", "transfer", "connector"].includes(x.kind))).toBe(
-      true,
-    );
+    // every member with geometry is placed; diaphragms, transfers, connectors and uplift paths are not drawn
+    expect(
+      p.members.filter((x) => !x.plan).every((x) => ["diaphragm", "transfer", "connector", "uplift"].includes(x.kind)),
+    ).toBe(true);
     const ij = p.members.find((x) => x.kind === "ijoist")!;
     const upper = p.members.find((x) => x.kind === "wall" && x.levelId === "L2")!;
     // second story bears on the subfloor: plate + I-joist depth + 3/4 in.
@@ -141,9 +141,14 @@ describe("3D model: hip roof, steel, masonry, retaining wall, drawing aids, tabl
   const m = buildModel3D(p, designProject(p))!;
   const get = (l: string) => m.members.find((x) => x.label === l)!;
 
-  it("frames a hip roof: commons, jacks, four hips, ridge and four sheathing planes", () => {
+  it("frames a hip roof: commons, jacks, four hips, ridge and sheathing in four planes", () => {
     const r = m.members.find((x) => x.kind === "rafter")!;
-    expect(r.panels).toHaveLength(4);
+    const plane = ({ pts: [a, b, c] }: (typeof r.panels)[number]) => {
+      const [u, v] = [b, c].map((q) => q.map((x, i) => x - a[i]));
+      const [nx, ny, nz] = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      return `${(nx / nz).toFixed(3)}, ${(ny / nz).toFixed(3)}`;
+    };
+    expect(new Set(r.panels.map(plane)).size).toBe(4);
     const hips = r.physical.filter((s) => Math.abs(s.b[0] - s.a[0]) > 0.1 && Math.abs(s.b[1] - s.a[1]) > 0.1);
     expect(hips).toHaveLength(4);
     // ridge from 16 ft to 32 ft along the 48 ft length (half the 32 ft span in from each end)
@@ -151,7 +156,8 @@ describe("3D model: hip roof, steel, masonry, retaining wall, drawing aids, tabl
     const ridge = r.physical
       .filter((s) => Math.abs(s.a[1] - 16) < 0.01 && Math.abs(s.b[1] - 16) < 0.01)
       .sort((a, b) => b.d - a.d)[0];
-    expect([Math.min(ridge.a[0], ridge.b[0]), Math.max(ridge.a[0], ridge.b[0])]).toEqual([16, 32]);
+    expect(Math.min(ridge.a[0], ridge.b[0])).toBeCloseTo(16, 6);
+    expect(Math.max(ridge.a[0], ridge.b[0])).toBeCloseTo(32, 6);
     expect(r.tag).toMatch(/@ 24" o\.c\./);
   });
 

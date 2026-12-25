@@ -84,7 +84,7 @@ export const TABLES: Record<string, TableMeta> = {
     id: "scl-generic",
     title: "Structural composite lumber — LVL 2.0E, PSL 2.2E, LSL 1.55E",
     source: "Manufacturer literature / ICC-ES ESR (Weyerhaeuser TJ-9000 values used as defaults)",
-    edition: "current catalogue",
+    edition: "current catalog",
     status: "unverified",
     note: "Manufacturer-specific. Replace with the specified product's ESR values.",
   },
@@ -92,7 +92,7 @@ export const TABLES: Record<string, TableMeta> = {
     id: "tji-4000",
     title: "TJI® joist design properties",
     source: "Weyerhaeuser TJ-4000 / ICC-ES ESR-1153 (ported from JoistCalc)",
-    edition: "current catalogue",
+    edition: "current catalog",
     status: "unverified",
     note: "Confirm series / depth values against the current TJ-4000 specifier's guide.",
   },
@@ -143,8 +143,8 @@ export const TABLES: Record<string, TableMeta> = {
   hardware: {
     id: "hardware",
     title: "Connector hardware allowable loads",
-    source: "Manufacturer catalogue / ICC-ES reports (project hardware list)",
-    edition: "current catalogue",
+    source: "Manufacturer catalog / ICC-ES reports (project hardware list)",
+    edition: "current catalog",
     status: "unverified",
     note: "Each item prints VERIFY until marked checked in the project hardware list.",
   },
@@ -189,6 +189,20 @@ export const TABLES: Record<string, TableMeta> = {
     source: "ASCE 7 Figure 30.3-1",
     edition: "ASCE 7-16 / 7-22",
     status: "unverified",
+  },
+  "asce7-30.3-2": {
+    id: "asce7-30.3-2",
+    title:
+      "External pressure coefficients GCp — gable, hip and single-slope roofs and overhangs, components and cladding",
+    source: "ASCE 7 Figures 30.3-2A to 30.3-2I (7-16) / 30.3-2A to 30.3-2G (7-22), 30.3-5A and 30.3-5B",
+    edition: "ASCE 7-16 / 7-22",
+    status: "corroborated",
+    note: "Roof curves above 7° reproduce the pressures printed in 2021 and 2024 IRC Table R301.2.1(1) within 3 %. ASCE 7-16 overhang curves read from the figures and checked at θ = 14° and 23°; the overhang curve up to 7° is read from the figure only. Single-slope curves and zones are those of ASCE 7-02 Figures 6-14A and 6-14B, unchanged in later wind guides and examples.",
+    checked: {
+      against:
+        "2021 and 2024 IRC Table R301.2.1(1); ASCE 7-16 wind guide example, θ = 14° (gable overhang and single slope)",
+      on: "2026-12-25",
+    },
   },
   "asce7-26.10-1": {
     id: "asce7-26.10-1",

@@ -242,7 +242,7 @@ export function snowLoads(i: SnowInput): SnowResult {
   if (unbalanced.applies) cands.push([unbalanced.leeward, "Unbalanced, leeward side"]);
   const gov = cands.reduce((a, b) => (b[0] > a[0] ? b : a));
   if (!is716 && i.pg > 0 && !i.pgSource?.trim())
-    flags.push("ASCE 7-22: confirm pg (risk-targeted, ASCE Hazard Tool) and Ct from Table 7.3-2");
+    flags.push("ASCE 7-22: pg shall be the risk-targeted value (ASCE Hazard Tool), with Ct from Table 7.3-2");
   if (!is716 && unbalanced.surcharge && i.W2 === undefined)
     flags.push(`ASCE 7-22 winter wind parameter W2 not entered — ${W2_DEFAULT} used — VERIFY (Fig. 7.6-1)`);
 

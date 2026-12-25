@@ -16,6 +16,8 @@ export type MarkKey =
   | "ridge"
   | "flush"
   | "dropped"
+  | "hip"
+  | "valley"
   | "wall"
   | "post"
   | "truss"
@@ -49,7 +51,12 @@ export type MarkKey =
   | "crawlSpace"
   | "beamBearing"
   | "angleBrace"
-  | "connection";
+  | "connection"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade"
+  | "stair";
 
 export const DEFAULT_MARKS: Record<MarkKey, string> = {
   joist: "FJ-{n}",
@@ -61,6 +68,8 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   ridge: "RB-{n}",
   flush: "FB-{n}",
   dropped: "DB-{n}",
+  hip: "HB-{n}",
+  valley: "VB-{n}",
   wall: "{L}W-{n}",
   post: "P-{n}",
   truss: "T-{n}",
@@ -95,6 +104,11 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   beamBearing: "BB-{n}",
   angleBrace: "BR-{n}",
   connection: "CX-{n}",
+  concreteBeam: "CB-{n}",
+  concreteColumn: "CC-{n}",
+  concreteSlab: "S-{n}",
+  slabOnGrade: "SG-{n}",
+  stair: "STAIR-{n}",
 };
 
 export const markKeyOf = (m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string }): MarkKey =>

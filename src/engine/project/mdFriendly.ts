@@ -110,7 +110,7 @@ export function inUnit(raw: string, want: Unit): { v: number; from?: string } | 
   if (!q) return undefined;
   if (!q.u) return { v: q.v };
   const u = UNIT[q.u];
-  if (!u) return { error: `unit "${q.u}" not recognised (expected ${want})` };
+  if (!u) return { error: `unit "${q.u}" not recognized (expected ${want})` };
   if (u.to === want || u.to === "none" || want === "none") return { v: q.v * u.f, from: q.u };
   if (u.to === "in" && want === "ft") return { v: q.v / 12, from: q.u };
   if (u.to === "ft" && want === "in") return { v: q.v * 12, from: q.u };
@@ -466,6 +466,7 @@ export const PROJECT_FIELDS: Field[] = [
   textField("criteria.soil.source", ["soil source", "soil report", "geotechnical report", "soils report", "geotech"]),
   numField("criteria.soil.density", "pcf", ["soil density", "soil unit weight"]),
   numField("criteria.soil.frostDepth", "in", ["frost depth"]),
+  numField("criteria.soil.ks", "none", ["modulus of subgrade reaction", "subgrade modulus", "ks", "k_s"]),
   textField("criteria.soil.compaction", ["compaction", "fill compaction"]),
   numField("criteria.concrete.fc", "psi", ["f'c", "fc", "concrete strength", "concrete", "concrete f'c"]),
   {
@@ -496,6 +497,7 @@ export const schemaKind = (k: NewMemberKind | string) =>
     floorDiaphragm: "diaphragm",
     cmuWall: "masonryWall",
     concreteWall: "masonryWall",
+    partition: "wall",
   })[k] ?? k;
 
 const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
@@ -506,6 +508,10 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/floor diaphragm/i, "floorDiaphragm"],
   [/shear transfer/i, "transfer"],
   [/uplift/i, "uplift"],
+  [/slab[- ]on[- ](grade|ground)/i, "slabOnGrade"],
+  [/(concrete|rcc?|structural|one-way) slab/i, "concreteSlab"],
+  [/(concrete|rcc?) (beam|girder)/i, "concreteBeam"],
+  [/(concrete|rcc?) (column|pier)/i, "concreteColumn"],
   [/bearing\s*plate/i, "beamBearing"],
   [/base\s*plate/i, "basePlate"],
   [/hold-?down footing/i, "holdownFooting"],
@@ -514,11 +520,13 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/crawl\s*space|crawl vent/i, "crawlSpace"],
   [/concrete lintel|foundation (?:wall )?lintel|opening lintel|lintel in/i, "lintel"],
   [/guard/i, "guardPost"],
+  [/stair|stringer/i, "stair"],
   [/purlin/i, "purlin"],
   [/(?:cfs|metal stud|steel stud) opening|opening framing/i, "cfsOpening"],
   [/cold.?formed|cfs|metal stud/i, "cfsWall"],
   [/cmu|masonry|block wall/i, "cmuWall"],
   [/concrete wall|stem wall/i, "concreteWall"],
+  [/partition|non-?bearing/i, "partition"],
   [/tie.?in|dowel|adhesive anchor/i, "tieIn"],
   [/wood truss|truss design/i, "woodTruss"],
   [/steel truss/i, "steelTruss"],
@@ -551,6 +559,7 @@ export function kindFromText(text: string, keys: NewMemberKind[]): NewMemberKind
 }
 
 const MARK_KINDS: Array<[string, NewMemberKind]> = [
+  ["STAIR", "stair"],
   ["STR", "steelTruss"],
   ["SSW", "shearPanel"],
   ["HSS", "steelColumn"],
@@ -573,6 +582,9 @@ const MARK_KINDS: Array<[string, NewMemberKind]> = [
   ["BP", "basePlate"],
   ["BB", "beamBearing"],
   ["CW", "cmuWall"],
+  ["CB", "concreteBeam"],
+  ["CC", "concreteColumn"],
+  ["SG", "slabOnGrade"],
   ["HF", "holdownFooting"],
   ["TI", "tieIn"],
   ["RW", "retainingWall"],
@@ -590,6 +602,7 @@ const MARK_KINDS: Array<[string, NewMemberKind]> = [
   ["W", "wall"],
   ["P", "post"],
   ["F", "footing"],
+  ["S", "concreteSlab"],
 ];
 
 /** member kind from the mark's prefix (FJ-1 → joist, 2W-3 → wall, PF-2 → pad) */
@@ -599,7 +612,7 @@ export function kindFromMark(mark: string): NewMemberKind | undefined {
   return MARK_KINDS.find(([k]) => p === k)?.[1] ?? MARK_KINDS.find(([k]) => p.startsWith(k) && k.length > 1)?.[1];
 }
 
-export const looksLikeMark = (s: string) => /^\d?[A-Z]{1,4}-?\d+[A-Z]?(?:-[A-Z0-9]+)?$/i.test(s.trim());
+export const looksLikeMark = (s: string) => /^\d?[A-Z]{1,5}-?\d+[A-Z]?(?:-[A-Z0-9]+)?$/i.test(s.trim());
 
 interface MemberCtx {
   /** schema kind */
@@ -692,7 +705,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "grade (Sel Str, No.1 & Btr, No.1, No.2, No.3, Stud)",
     to: (raw) => {
       const g = gradeOf(raw) ?? (/^stud$/i.test(raw.trim()) ? "Stud" : undefined);
-      return g ? one("grade", g) : { ok: false, error: `grade "${raw}" not recognised` };
+      return g ? one("grade", g) : { ok: false, error: `grade "${raw}" not recognized` };
     },
   },
   {
@@ -701,7 +714,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material ((3) 1-3/4 x 11-7/8 LVL; 4x12 DF-L No.1; 5-1/8 x 12 24F-V4 glulam; (2) 2x12)",
     to: (raw) => {
       const m = woodMaterial(raw);
-      return m ? one("material", m) : { ok: false, error: `"${raw}" — wood size not recognised` };
+      return m ? one("material", m) : { ok: false, error: `"${raw}" — wood size not recognized` };
     },
   },
   {
@@ -710,7 +723,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material.species (sawn)",
     to: (raw) => {
       const s = speciesOf(raw);
-      return s ? one("material.species", s) : { ok: false, error: `species "${raw}" not recognised` };
+      return s ? one("material.species", s) : { ok: false, error: `species "${raw}" not recognized` };
     },
   },
   {
@@ -719,7 +732,7 @@ export const MEMBER_FIELDS: MemberField[] = [
     doc: "material.grade (sawn)",
     to: (raw) => {
       const g = gradeOf(raw);
-      return g ? one("material.grade", g) : { ok: false, error: `grade "${raw}" not recognised` };
+      return g ? one("material.grade", g) : { ok: false, error: `grade "${raw}" not recognized` };
     },
   },
   {
@@ -742,7 +755,7 @@ export const MEMBER_FIELDS: MemberField[] = [
         );
       return m
         ? one("shape", m[1].toUpperCase().replace(/^HSS/, "HSS").replace(/X/g, "x"))
-        : { ok: false, error: `steel shape "${raw}" not recognised` };
+        : { ok: false, error: `steel shape "${raw}" not recognized` };
     },
   },
   {
@@ -968,7 +981,7 @@ export const MEMBER_FIELDS: MemberField[] = [
   {
     labels: ["role", "type", "beam type"],
     kinds: ["beam"],
-    doc: "role (beam, header, ridge, flush, dropped)",
+    doc: "role (beam, header, ridge, purlin, flush, dropped)",
     to: (raw) => {
       const r = /flush/i.test(raw)
         ? "flush"
@@ -978,10 +991,14 @@ export const MEMBER_FIELDS: MemberField[] = [
             ? "header"
             : /ridge/i.test(raw)
               ? "ridge"
-              : /beam/i.test(raw)
-                ? "beam"
-                : undefined;
-      return r ? one("role", r) : { ok: false, error: `"${raw}" — expected beam, header, ridge, flush or dropped` };
+              : /purlin/i.test(raw)
+                ? "purlin"
+                : /beam/i.test(raw)
+                  ? "beam"
+                  : undefined;
+      return r
+        ? one("role", r)
+        : { ok: false, error: `"${raw}" — expected beam, header, ridge, purlin, flush or dropped` };
     },
   },
   {
@@ -1011,6 +1028,15 @@ export const MEMBER_FIELDS: MemberField[] = [
     to: (raw) => {
       const n = num(raw, "ft");
       return typeof n === "number" ? one("overhang", n) : n;
+    },
+  },
+  {
+    labels: ["supports", "purlin at", "purlins at", "knee wall at", "supports under the rafters"],
+    kinds: ["rafter"],
+    doc: "supports (ft, horizontal from the plate: 7, 12)",
+    to: (raw) => {
+      const v = list(raw, "ft");
+      return Array.isArray(v) ? one("supports", v) : v;
     },
   },
   {

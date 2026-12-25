@@ -5,11 +5,20 @@ import { padenDriveProject } from "@/engine/project/padenDrive";
 import type { JoistSpec, MemberSpec, PostSpec, Project, WallSpec } from "@/engine/project/schema";
 import { projectSchema } from "@/engine/project/schema";
 import { findLoadPath, takedown } from "@/lib/loadPath";
-import { buildModel3D } from "@/lib/model3d";
+import { areaBox, buildModel3D } from "@/lib/model3d";
 import { addPacks } from "@/lib/modelBuilder";
 import { checkModel, drawingSlips } from "@/lib/modelCheck";
 import { addOpening, alignToGrid, drawOn, moveJoint, type DrawSettings } from "@/lib/modelDraw";
-import { gridsFromSpacings, levelRows, locations, setLevelElevation, type LocRef, type P2 } from "@/lib/modelEdit";
+import {
+  gridsFromSpacings,
+  levelRows,
+  locations,
+  moveLocation,
+  removeMember,
+  setLevelElevation,
+  type LocRef,
+  type P2,
+} from "@/lib/modelEdit";
 import { follow } from "@/lib/modelFollow";
 import { generateFrame, rotateGroup } from "@/lib/modelGroup";
 import {
@@ -65,10 +74,15 @@ const blank = (): Project => {
 const wall = (p: Project) => p.members.find((m): m is WallSpec => m.kind === "wall")!;
 const walled = edit(blank(), (p) => drawOn(p, "wall", [{ a: [0, 0], b: [14, 0] }], at("L1", 0)).project);
 /** a beam at mid-length of two bearing walls */
-const beamOnWalls = [
+const packed = [
   (q: Project) => drawOn(q, "wall", [{ a: [0, 12], b: [14, 12] }], { ...at("L1", 0), marks: "new" }).project,
   (q: Project) => drawOn(q, "beam", [{ a: [7, 0], b: [7, 12] }], at("RF", 10)).project,
 ].reduce(edit, walled);
+/** the same without the stud packs drawing the beam put under it */
+const beamOnWalls: Project = {
+  ...packed,
+  members: packed.members.map((m) => (m.kind === "wall" ? { ...m, packs: [] } : m)),
+};
 
 describe("grid lines one at a time", () => {
   it("moves a line with everything drawn on it, and the design follows", () => {
@@ -153,7 +167,7 @@ describe("rotate", () => {
     expect(down(frame).length).toBeGreaterThan(0);
     expect(down(r)).toEqual(down(frame));
   });
-  it("copies about a point at equal angles; areas turn by quarters only", () => {
+  it("copies about a point at equal angles; areas turn with their span", () => {
     const beam = refs(frame, "beam").slice(0, 1);
     const r = rotateGroup(frame, beam, [0, 0], 30, 2, "new");
     const a = locations(r.project).find((l) => l.id === r.refs[0].id)!;
@@ -161,7 +175,14 @@ describe("rotate", () => {
     const angle = (l: { a: P2; b: P2 }) => (Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI;
     expect(angle(a) - angle(o)).toBeCloseTo(60, 1);
     expect(r.project.members.length).toBe(frame.members.length + 2);
-    expect(() => rotateGroup(frame, refs(frame, "joist"), [0, 0], 45, 0, "new")).toThrow(/90/);
+    const turned = rotateGroup(frame, refs(frame, "joist"), [0, 0], 30, 0, "new").project;
+    const [j, was] = [turned, frame].map((p) => locations(p).find((l) => l.m.kind === "joist")!);
+    expect([j.m.plan!.angle, j.m.plan!.dir]).toEqual([30, was.m.plan!.dir]);
+    const size = (l: typeof j) => {
+      const { s, c } = areaBox(l.m.plan, l.a, l.b);
+      return [s[1] - s[0], c[1] - c[0]].map((v) => Math.round(v * 100) / 100);
+    };
+    expect(size(j)).toEqual(size(was));
     expect(() => rotateGroup(frame, beam, [0, 0], 0, 1, "new")).toThrow(/angle/);
   });
 });
@@ -189,6 +210,13 @@ describe("align, openings, stud packs", () => {
     expect(() => put(5, 3)).toThrow(/W1 is there/);
     expect(() => put(8, 14)).toThrow(/at most/);
     expect(() => put(8.5, 2, 9.9)).toThrow(/too high/);
+  });
+  it("drawing a beam onto stud walls puts studs under its ends, and they go with it", () => {
+    const packs = (p: Project) => p.members.flatMap((m) => (m.kind === "wall" ? [m.packs.map((k) => k.x)] : []));
+    expect(packs(packed)).toEqual([[7], [7]]);
+    expect([...designProject(packed).outcomes.values()].filter((o) => o.error)).toEqual([]);
+    expect(packs(edit(packed, (p) => moveLocation(p, refs(p, "beam")[0], [3, 0, 0])))).toEqual([[10], [10]]);
+    expect(packs(edit(packed, (p) => removeMember(p, refs(p, "beam")[0].id)))).toEqual([[], []]);
   });
   it("puts a stud pack under the beam on the chosen wall only", () => {
     const p = beamOnWalls;

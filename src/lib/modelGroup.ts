@@ -19,6 +19,7 @@ import {
   moveLocation,
   setLocation,
   shapeOfMember,
+  turned,
   type LocRef,
   type P2,
 } from "./modelEdit";
@@ -30,6 +31,21 @@ const r3 = (v: number) => Math.round(v * 1000) / 1000;
 export const sameLoc = (a: LocRef, b: LocRef) => a.id === b.id && a.k === b.k;
 
 // ---------------------------------------------------------------- selection
+
+/** the places of the members of a named group */
+export function groupRefs(p: Project, name: string): LocRef[] {
+  const ids = new Set(p.groups?.find((g) => g.name === name)?.ids);
+  return locations(p)
+    .filter((l) => ids.has(l.id))
+    .map(({ id, k }) => ({ id, k }));
+}
+
+/** name the members as a group, in place of the one of that name; without members the group goes */
+export function setGroup(p: Project, name: string, ids: string[]): Project {
+  const groups = (p.groups ?? []).filter((g) => g.name !== name);
+  if (ids.length) groups.push({ name, ids });
+  return { ...p, groups: groups.length ? groups : undefined };
+}
 
 export type SelectRule = "all" | "kind" | "level" | "section" | "mark" | "failing";
 
@@ -84,15 +100,17 @@ export const deleteGroup = (p: Project, refs: LocRef[]): Project =>
   [...refs].sort((a, b) => b.k - a.k).reduce((q, r) => deleteLocation(q, r), p);
 
 /** links inside the copied group follow the copies; loads from members outside it are not repeated */
-function relink(p: Project, from: Project, map: Map<string, string>): Project {
+export function relink(p: Project, from: Project, map: Map<string, string>): Project {
   const back = new Map([...map].map(([a, b]) => [b, a]));
   return {
     ...p,
     members: p.members.map((m) => {
       const src = from.members.find((x) => x.id === back.get(m.id));
       if (!src) return m;
+      const into = m.plan?.into && map.get(m.plan.into);
       return {
         ...m,
+        ...(into ? { plan: { ...m.plan, into } } : {}),
         links: src.links
           .filter((l) => map.has(l.sourceId))
           .map((l) => ({ ...l, id: newId("k"), sourceId: map.get(l.sourceId)! })),
@@ -171,7 +189,7 @@ export function mirrorGroup(
 
 /**
  * Turn the selection about a point by deg (counter-clockwise on plan): moved (copies 0), or copied at
- * equal angles. Framing areas stay square to the grid, so they turn by 90 degrees only.
+ * equal angles.
  */
 export function rotateGroup(
   p: Project,
@@ -184,8 +202,6 @@ export function rotateGroup(
   if (!Number.isFinite(deg) || Math.abs(deg % 360) < 0.01) throw new Error("Rotate: enter an angle other than 0");
   if (!Number.isInteger(copies) || copies < 0 || copies > 100) throw new Error("Rotate: 0 to 100 copies");
   const areas = new Set(refs.filter((r) => shapeOfMember(p, r.id) === "area").map((r) => r.id));
-  if (areas.size && Math.abs(deg / 90 - Math.round(deg / 90)) > 1e-6)
-    throw new Error("Framing areas turn by 90, 180 or 270 degrees: their sides stay parallel to X and Y");
   const markOf = (id: string) => p.members.find((m) => m.id === id)!.mark;
   let q = p;
   let last = refs;
@@ -201,26 +217,53 @@ export function rotateGroup(
       const l = locations(p).find((x) => sameLoc(x, r))!;
       q = setLocation(q, made.refs[n], turn(l.a), turn(l.b), l.z);
     });
-    // a quarter turn swaps the span direction, which all locations of a mark share
-    if (Math.round((deg * (i || 1)) / 90) % 2)
-      for (const id of areas) {
-        const n = refs.findIndex((r) => r.id === id);
-        const to = q.members.find((m) => m.id === made.refs[n].id)!;
-        if (!to.plan?.dir) continue;
-        const mine = made.refs.filter((r) => r.id === to.id).length;
-        if (mine !== 1 + (to.plan.also?.length ?? 0))
-          throw new Error(
-            `The span of ${markOf(id)} turns too: use new marks, or give this location its own mark first`,
-          );
-        const dir = to.plan.dir === "X" ? "Y" : "X";
-        q = {
-          ...q,
-          members: q.members.map((m) => (m === to ? ({ ...m, plan: { ...m.plan!, dir } } as MemberSpec) : m)),
-        };
-      }
+    // the span direction and the angle are shared by all locations of a mark
+    for (const id of areas) {
+      const n = refs.findIndex((r) => r.id === id);
+      const to = q.members.find((m) => m.id === made.refs[n].id)!;
+      const pl = to.plan!;
+      const next = turned(pl, (pl.angle ?? 0) + deg * (i || 1));
+      if (next.dir === pl.dir && (next.angle ?? 0) === (pl.angle ?? 0)) continue;
+      const mine = made.refs.filter((r) => r.id === to.id).length;
+      if (mine !== 1 + (pl.also?.length ?? 0))
+        throw new Error(`The span of ${markOf(id)} turns too: use new marks, or give this location its own mark first`);
+      q = { ...q, members: q.members.map((m) => (m === to ? ({ ...m, plan: { ...pl, ...next } } as MemberSpec) : m)) };
+    }
     last = made.refs;
   }
   return { project: q, refs: last };
+}
+
+/** copies of the selected beams, walls and strip footings beside them, d ft apart, on the side of the point */
+export function offsetGroup(
+  p: Project,
+  refs: LocRef[],
+  side: P2,
+  d: number,
+  count: number,
+  mode: "typical" | "new",
+): { project: Project; refs: LocRef[] } {
+  if (!(d >= 0.25)) throw new Error("Offset: a distance of at least 3 in.");
+  const lines = locations(p).filter((l) => refs.some((r) => sameLoc(l, r)) && shapeOfMember(p, l.id) === "line");
+  if (!lines.length) throw new Error("Select beams, walls or strip footings: posts and framing areas are copied");
+  // members that go the same way are copied together, so that new marks keep the load path among them
+  const ways = new Map<string, { n: P2; refs: LocRef[] }>();
+  for (const { id, k, a, b } of lines) {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const left: P2 = [(a[1] - b[1]) / L, (b[0] - a[0]) / L];
+    const on = (side[0] - a[0]) * left[0] + (side[1] - a[1]) * left[1] >= 0 ? 1 : -1;
+    const n: P2 = [on * left[0], on * left[1]];
+    const key = n.map((v) => v.toFixed(3)).join();
+    ways.set(key, { n, refs: [...(ways.get(key)?.refs ?? []), { id, k }] });
+  }
+  let q = p;
+  const made: LocRef[] = [];
+  for (const w of ways.values()) {
+    const r = copyGroup(q, w.refs, [w.n[0] * d, w.n[1] * d, 0], count, mode);
+    q = r.project;
+    made.push(...r.refs);
+  }
+  return { project: q, refs: made };
 }
 
 /** give one member's section (or loads) to other members of the same kind; the number changed */
@@ -246,7 +289,8 @@ export function matchMembers(
 /**
  * Copy everything placed on one level to other levels, at the same height above each datum.
  * "new": members with their own marks and the load path among them; "typical": more locations of the
- * same marks. Shear walls are left out: each belongs to a wall line of its own story.
+ * same marks. Shear walls get marks of their own; with a lateral model entered by hand they are left out, each
+ * belongs to a wall line of its own story there (taken from the model, the copy gets its line too).
  */
 export function replicateStory(
   p: Project,
@@ -258,8 +302,9 @@ export function replicateStory(
   const rows = levelRows(p, inferred);
   const from = rows.find((r) => r.id === fromId);
   const src = p.members.filter((m) => m.levelId === fromId && m.plan);
-  const skipped = src.filter((m) => m.kind === "shearWall" || m.kind === "shearPanel").map((m) => m.mark);
-  const set = src.filter((m) => m.kind !== "shearWall" && m.kind !== "shearPanel");
+  const byHand = (m: MemberSpec) => m.kind === "shearPanel" || (m.kind === "shearWall" && !p.lateral?.fromModel);
+  const skipped = src.filter(byHand).map((m) => m.mark);
+  const set = src.filter((m) => !byHand(m));
   /** a typical member may stand on other stories too: only the locations of this one are copied */
   const here = (m: MemberSpec, z: number) => Math.abs(z - m.plan!.z) < (from?.height ?? 10) / 2;
   let q = p;
@@ -271,7 +316,7 @@ export function replicateStory(
     const map = new Map<string, string>();
     for (const m of set) {
       const lift = (z: number) => Math.round((z + dz) * 1000) / 1000;
-      if (mode === "typical") {
+      if (mode === "typical" && m.kind !== "shearWall") {
         for (const l of locations(p).filter((x) => x.id === m.id && here(m, x.z))) {
           q = addLocation(q, m.id, l.a, m.plan!.x2 === undefined ? undefined : l.b, lift(l.z));
           added++;
@@ -314,6 +359,15 @@ export interface FrameGrid {
   pads: boolean;
 }
 
+/** levels from story heights, bottom up: Foundation at 0, Level 2 …, Roof */
+export const storyLevels = (heights: number[]) =>
+  [0, ...heights].map((_, i) => ({
+    id: newId("lv"),
+    name: i === 0 ? "Foundation" : i === heights.length ? "Roof" : `Level ${i + 1}`,
+    number: i + 1,
+    elevation: heights.slice(0, i).reduce((a, h) => a + h, 0),
+  }));
+
 /**
  * A regular frame on a grid: columns at every grid point, beams on the grid lines of every floor and
  * the roof, joists spanning the shorter bay direction on top of the beams, pads below; load path linked.
@@ -333,12 +387,7 @@ export function generateFrame(p0: Project, g: FrameGrid): Project {
   // members not on plan keep their structure and levels
   const used = p0.members.length > 0;
   const st = used ? { id: newId("st"), name: "Frame", levels: [] } : p0.structures[0];
-  const level = Z.map((z, i) => ({
-    id: newId("lv"),
-    name: i === 0 ? "Foundation" : i === Z.length - 1 ? "Roof" : `Level ${i + 1}`,
-    number: i + 1,
-    elevation: z,
-  }));
+  const level = storyLevels(g.heights);
   let p: Project = {
     ...p0,
     grids: gridsFromSpacings(g.xs, g.ys),

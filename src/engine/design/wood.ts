@@ -9,7 +9,7 @@
  *  - Deflection — NDS 3.5 with long-term creep K_cr (3.5.2); limits per IBC Table 1604.3,
  *               cantilevers checked with ℓ = 2 × cantilever length
  * Every ASD combination of ASCE 7 §2.4 is evaluated with its own C_D (NDS Table 2.3.2);
- * floor and roof live loads are pattern-loaded on continuous members (ASCE 7 §4.3.3).
+ * floor and roof live loads (ASCE 7 §4.3.3) and snow (§7.5) are pattern-loaded on continuous members.
  */
 
 import {
@@ -102,8 +102,20 @@ export interface WoodBeamInput {
   cdOverride?: number;
   /** manual C_r override (flagged on the sheet) */
   crOverride?: number;
+  /** false: no partial snow load, a single span across the ridge of a gable roof (ASCE 7 §7.5.1) */
+  partialSnow?: boolean;
   /** sawn lumber braced per the NDS 4.4.1.2 approximate rules → C_L = 1.0 (bracing noted on the sheet) */
   rule441?: boolean;
+  /**
+   * cos θ of a sloped beam, analysed on its horizontal projection: vertical loads and reactions, M and V as of the
+   * level beam (V ≥ the shear across the slope); self weight and the vertical deflection grow by 1 / cos θ
+   */
+  cosSlope?: number;
+  /**
+   * the part of the section that carries, in: the depth left under the notches of a stair stringer, a tread laid
+   * flat; the size factors and the self weight stay those of the full piece
+   */
+  section?: { b: number; d: number };
   /** S_DS for the ASCE 7 §2.4.5 seismic combinations, when E acts on the member */
   SDS?: number;
   nds: "NDS-2018" | "NDS-2024";
@@ -239,6 +251,8 @@ export interface WoodBeamResult {
     Vmin: number[];
     /** total deflection for the governing deflection set, in (down +) */
     defl: number[];
+    /** the largest upward deflection, where pattern loads make it another curve */
+    deflMin?: number[];
     comboLabel: string;
     deflLabel: string;
     patterned: boolean;
@@ -445,14 +459,19 @@ export function governingCheck(checks: Check[]): Check {
 }
 
 export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
-  const mat = resolveWood(input.material, input.nds);
+  const full = resolveWood(input.material, input.nds);
+  const net = input.section;
+  const mat = net
+    ? { ...full, ...net, A: net.b * net.d, S: (net.b * net.d ** 2) / 6, I: (net.b * net.d ** 3) / 12 }
+    : full;
   const assumptions: AssumptionEntry[] = [];
   const g = input.geometry;
   const total = memberLength(g);
 
+  const cos = input.cosSlope ?? 1;
   const loads: BeamLoad[] = [...input.loads];
   if (input.includeSelfWeight)
-    loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: mat.selfWeight, label: "Self weight" });
+    loads.push({ type: "D", kind: "udl", x1: 0, x2: total, w1: mat.selfWeight / cos, label: "Self weight" });
 
   // service factors
   const wet = input.conditions.wetService;
@@ -482,7 +501,7 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
   const Eprime = mat.E * CM.E * Ct * CiE;
   const EminPrime = mat.EminStab * CM.E * Ct * CiE;
 
-  const analysis = analyseBeam(g, Eprime * mat.I, loads);
+  const analysis = analyseBeam(g, Eprime * mat.I * cos, loads, input.partialSnow === false ? ["L", "Lr"] : undefined);
   const present: Partial<Record<LoadType, boolean>> = {};
   for (const t of LOAD_TYPES)
     present[t] = loads.some(
@@ -995,10 +1014,11 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
     Vmax.push(VLmax[i], VRmax[i]);
     Vmin.push(VLmin[i], VRmin[i]);
   }
+  const patterned = Object.keys(analysis.patterns).length > 0;
+  const deflUp = Denv.max.map((dd, i) => input.Kcr * dd + deflGov.up[i]);
   const defl = Denv.max.map((dd, i) => {
     const a = input.Kcr * dd + deflGov.down[i];
-    const b = input.Kcr * dd + deflGov.up[i];
-    return Math.abs(a) >= Math.abs(b) ? a : b;
+    return patterned || Math.abs(a) >= Math.abs(deflUp[i]) ? a : deflUp[i];
   });
 
   // simple-span, full-UDL members get closed-form expressions on the sheet
@@ -1074,9 +1094,10 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
       Vmax,
       Vmin,
       defl,
+      ...(patterned ? { deflMin: deflUp } : {}),
       comboLabel: gc.label,
       deflLabel: `${fmt(input.Kcr, 2)}D${deflGov.set.label === "—" ? "" : ` + ${deflGov.set.label}`}`,
-      patterned: Object.keys(analysis.patterns).length > 0,
+      patterned,
     },
     simpleUDL,
     wTotalUDL: wTotalUDL !== undefined ? r3(wTotalUDL) : undefined,

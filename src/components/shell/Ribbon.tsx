@@ -30,9 +30,22 @@ export function RibbonTabs<K extends string>({
   );
 }
 
-export function RibbonGroup({ name, children }: { name: string; children: ReactNode }) {
+export function RibbonGroup({
+  name,
+  children,
+  extra,
+}: {
+  name: string;
+  children: ReactNode;
+  /** its commands are elsewhere on the screen too: left out where the ribbon would not fit */
+  extra?: boolean;
+}) {
   return (
-    <div role="group" aria-label={name} className="flex shrink-0 flex-col border-r border-border px-2 last:border-r-0">
+    <div
+      role="group"
+      aria-label={name}
+      className={`shrink-0 flex-col border-r border-border px-1.5 last:border-r-0 ${extra ? "hidden min-[1540px]:flex" : "flex"}`}
+    >
       <div className="flex flex-1 items-stretch gap-0.5">{children}</div>
       <div className="pt-0.5 text-center text-[10px] leading-none text-muted-foreground">{name}</div>
     </div>
@@ -58,7 +71,7 @@ export function Command({ icon: Icon, label, title, onClick, disabled, on }: Com
       disabled={disabled}
       aria-pressed={on}
       onClick={onClick}
-      className={`flex w-[68px] flex-col items-center justify-start gap-1 rounded px-1 pt-1.5 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? "bg-primary/12 text-primary ring-1 ring-primary/40" : "hover:bg-muted"}`}
+      className={`flex w-[58px] flex-col items-center justify-start gap-1 rounded px-0.5 pt-1.5 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? "bg-primary/12 text-primary ring-1 ring-primary/40" : "hover:bg-muted"}`}
     >
       <Icon className="h-5 w-5 shrink-0" strokeWidth={1.6} aria-hidden />
       <span className="text-center">{label}</span>

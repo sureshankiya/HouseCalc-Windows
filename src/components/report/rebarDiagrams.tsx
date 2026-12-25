@@ -283,7 +283,7 @@ export function WallRebar({
         y={Y(depths[0])}
         tx={X(Ls) + 22}
         ty={Y(0) + 2}
-        label={`${vertical.size} @ ${inch(s)} o.c. vertical${vertical.layout === "each-face" ? " each face" : vertical.layout === "center" ? " centred" : ""}`}
+        label={`${vertical.size} @ ${inch(s)} o.c. vertical${vertical.layout === "each-face" ? " each face" : vertical.layout === "center" ? " centered" : ""}`}
       />
       <Leader
         x={X(Ls - 3)}

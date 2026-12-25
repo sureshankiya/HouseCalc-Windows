@@ -4,9 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Expr } from "@/components/report/math";
 import { buildPackage, refResolver } from "@/components/report/package";
-import { ReportPackage } from "@/components/report/ReportPackage";
+import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
 import { designProject } from "@/engine/project/design";
-import { exampleProject } from "@/engine/project";
+import { applyMarkdown, exampleProject, projectSchema, projectToMarkdown } from "@/engine/project";
 import { reportFileName } from "@/lib/exportLayout";
 
 const html = (s: string) => renderToStaticMarkup(createElement(Expr, null, s));
@@ -21,7 +21,7 @@ describe("expression typesetting", () => {
   });
   it("leaves what a stacked fraction would change as written", () => {
     // two factors, a pair of values, a juxtaposed denominator, prose
-    for (const s of ["φ_v = 1.00 / Ω_v = 1.50", "0.43 / 0.49", "x = a / b c", "Utilisation = live load / total load"])
+    for (const s of ["φ_v = 1.00 / Ω_v = 1.50", "0.43 / 0.49", "x = a / b c", "Utilization = live load / total load"])
       expect(fracs(s), s).toBe(0);
   });
   it("prints every character of the engine text", () => {
@@ -50,6 +50,28 @@ describe("report formats", () => {
     for (const o of design.outcomes.values()) expect(out).toContain(`${o.result!.mark} — ${o.result!.title}`);
     expect(out).toContain("detailed calculations are in the full report");
   });
+  it("the firm and logo print in every title block; the logo stays out of the input sheet", () => {
+    const logo = "data:image/png;base64,iVBORw0KGgo=";
+    const q = projectSchema.parse({ ...p, info: { ...p.info, firm: "Sample Engineering", logo } });
+    const out = renderToStaticMarkup(createElement(ReportPackage, { project: q, design, entries: summary }));
+    expect(out.match(/<image /g)).toHaveLength(summary.length);
+    expect(out.match(/Sample Engineering/g)!.length).toBeGreaterThanOrEqual(summary.length);
+    const md = projectToMarkdown(q);
+    expect(md).not.toContain(logo);
+    const back = applyMarkdown(q, md, { mode: "fill" });
+    expect(back.ok && back.project.info.logo).toBe(logo);
+    expect(projectSchema.safeParse({ ...p, info: { ...p.info, logo: "https://example.com/a.png" } }).success).toBe(
+      false,
+    );
+  });
+  it("the contents list has a page cell for every sheet only where the pages are known", () => {
+    const cells = (pages?: Record<string, number>) =>
+      renderToStaticMarkup(createElement(ReportPackage, { project: p, design, entries: summary, pages })).match(
+        /data-page-of=/g,
+      )?.length ?? 0;
+    expect(cells({})).toBe(summary.length);
+    expect(cells()).toBe(0);
+  });
   it("a mark reference resolves to its results sheet", () => {
     const e = summary.find((x) => x.memberIds?.includes(p.members[0].id))!;
     expect(refResolver(p, summary)(`{{sheet:${p.members[0].mark}}}`)).toBe(e.label);
@@ -58,6 +80,26 @@ describe("report formats", () => {
     expect(reportFileName(p, "pdf")).toMatch(/-calculations\.pdf$/);
     p.info.report = { ...p.info.report, format: "summary" };
     expect(reportFileName(p, "pdf")).toMatch(/-summary\.pdf$/);
+  });
+  it("typical: one sheet per design, printed for the member with the highest D/C, every member listed once", () => {
+    const typical = buildPackage(p, design, "typical").filter((e) => e.kind === "member");
+    const covered = typical.flatMap((e) => e.memberIds ?? [e.memberId!]);
+    expect(typical.length).toBeLessThan(full.filter((e) => e.kind === "member").length);
+    expect([...covered].sort()).toEqual(p.members.map((m) => m.id).sort());
+    const dc = (id: string) => design.outcomes.get(id)!.result!;
+    for (const e of typical.filter((x) => x.memberIds)) {
+      expect(e.memberIds![0]).toBe(e.memberId);
+      const top = dc(e.memberId!);
+      for (const id of e.memberIds!.slice(1)) {
+        expect(dc(id).kind).toBe(top.kind);
+        if (dc(id).pass === top.pass) expect(dc(id).governing.ratio).toBeLessThanOrEqual(top.governing.ratio);
+        else expect(top.pass).toBe(false);
+      }
+    }
+    const e = typical.find((x) => x.memberIds)!;
+    const html = renderToStaticMarkup(createElement(SheetView, { project: p, design, entries: typical, entry: e }));
+    expect(html).toContain("Typical calculation, also for");
+    expect(refResolver(p, typical)(`{{sheet:${dc(e.memberIds![1]).mark}}}`)).toBe(e.label);
   });
   it("steel beam diagrams match the check values", () => {
     const r = [...design.outcomes.values()].map((o) => o.result).find((x) => x?.kind === "steelBeam");

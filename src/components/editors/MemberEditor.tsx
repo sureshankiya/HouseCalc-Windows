@@ -3,7 +3,7 @@
 import { SCREW_D, SSMA_T } from "@/engine/design/cfs";
 import { Fragment, type ReactNode } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
-import { fmt, fmtInFraction } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
 import type { ExtraLoad } from "@/engine/members/common";
 import { NAILS } from "@/engine/design/dowel";
 import { GLULAM, SCL } from "@/engine/data/engineered";
@@ -12,6 +12,7 @@ import { GRADES_BY_SPECIES, TIMBER_GRADES, type Grade, type Species } from "@/en
 import { DIMENSION_SIZES, GLULAM_WIDTHS, PSL_WIDTHS, SAWN_SIZES, SCL_DEPTHS } from "@/engine/data/sections";
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS } from "@/engine/loads/live";
+import { MONO_WIND_AT, monoWindAt, ROOF_WIND_AT, roofWindOf, type RoofWindAt } from "@/engine/loads/wind";
 import {
   supportCount,
   supportLabels,
@@ -52,6 +53,11 @@ import {
   type HandCalcSpec,
   type AngleBraceSpec,
   type ConnectionSpec,
+  type ConcreteBeamSpec,
+  type ConcreteColumnSpec,
+  type ConcreteSlabSpec,
+  type SlabOnGradeSpec,
+  type StairSpec,
 } from "@/engine/project";
 import { ANGLE_NAMES, C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
@@ -63,7 +69,12 @@ import { DIAPHRAGM_ROWS } from "@/engine/data/diaphragm";
 import { SHEATHING, edgeSpacings, panel1532Shear } from "@/engine/data/sdpws";
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { BARS } from "@/engine/design/concrete";
+import { along, onLine } from "@/engine/project/skew";
 import { newId } from "@/engine/project/templates";
+import { flight, STAIR_LIMITS } from "@/engine/members/stair";
+import { withRise } from "@/lib/stairs";
+import { AREAS, BEAMS, ON_GRADE, POSTS, ROOF, STANDING } from "@/lib/kinds";
+import { areaBox } from "@/lib/model3d";
 import {
   AddButton,
   Check,
@@ -375,6 +386,44 @@ function DeflField({
   );
 }
 
+/** Wind on a rafter or truss: by zone from the project wind speed, or typed (the children) */
+function RoofWindField({
+  value: at,
+  mono,
+  onChange,
+  children,
+}: {
+  value: RoofWindAt | undefined;
+  /** a roof of one slope */
+  mono?: boolean;
+  onChange: (v: RoofWindAt | undefined) => void;
+  children: ReactNode;
+}) {
+  const value = at && mono ? monoWindAt(at) : at;
+  return (
+    <>
+      <Field
+        label="Roof wind, uplift and downward (ASCE 7 Ch. 30)"
+        hint={
+          value
+            ? `From the project wind speed, exposure and roof height; the sheet lists each zone${mono ? ". For an open porch or carport type the pressure (ASCE 7 open-building provisions)" : ""}`
+            : undefined
+        }
+      >
+        <Select
+          value={value ?? "typed"}
+          options={[
+            ...Object.entries(mono ? MONO_WIND_AT : ROOF_WIND_AT).map(([value, label]) => ({ value, label })),
+            { value: "typed", label: "Type the pressure" },
+          ]}
+          onChange={(v) => onChange(v === "typed" ? undefined : (v as RoofWindAt))}
+        />
+      </Field>
+      {value ? null : children}
+    </>
+  );
+}
+
 type Extra = Omit<ExtraLoad, "source">;
 
 const DRIFT_DEFAULT: NonNullable<Extra["drift"]> = {
@@ -436,9 +485,12 @@ function ExtraLoadsEditor({
           {e.kind === "drift" ? (
             <DriftFields e={e} set={(patch) => set(i, patch)} />
           ) : e.kind === "line" ? (
-            <Grid cols={3}>
+            <Grid cols={2}>
               <Field label="w (plf)">
                 <NumberInput value={e.w ?? 0} onChange={(v) => set(i, { w: v ?? 0 })} />
+              </Field>
+              <Field label="w at the end (blank = the same)">
+                <NumberInput value={e.w2} allowEmpty onChange={(v) => set(i, { w2: v })} />
               </Field>
               <Field label="from x (ft)">
                 <NumberInput value={e.x1} allowEmpty min={0} onChange={(v) => set(i, { x1: v })} />
@@ -524,13 +576,27 @@ const LINE_SOURCES = new Set<MemberSpec["kind"]>([
   "rafter",
   "truss",
   "woodTruss",
+  "steelTruss",
+  "concreteSlab",
+  "purlin",
   "wall",
   "cfsWall",
   "masonryWall",
   "shearWall",
   "ledger",
+  "stair",
 ]);
-const LINE_RECEIVERS = new Set<MemberSpec["kind"]>(["beam", "steelBeam", "wall", "cfsWall", "masonryWall"]);
+const LINE_RECEIVERS = new Set<MemberSpec["kind"]>([
+  "beam",
+  "steelBeam",
+  "concreteBeam",
+  "wall",
+  "cfsWall",
+  "masonryWall",
+  "retainingWall",
+  "ledger",
+  "lintel",
+]);
 
 function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: (links: LinkedLoad[]) => void }) {
   const sources = p.members.filter((x) => x.id !== m.id && supportCount(x) > 0);
@@ -551,7 +617,7 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
                     value: s.id,
                     label: `${s.mark} (${s.kind === "beam" ? s.role : s.kind})`,
                   }))}
-                  onChange={(v) => set(i, { sourceId: v, support: 0 })}
+                  onChange={(v) => set(i, { sourceId: v, support: 0, taper: undefined })}
                 />
               </div>
               <SmallButton
@@ -584,6 +650,19 @@ function LinksEditor({ p, m, onChange }: { p: Project; m: MemberSpec; onChange: 
                 <NumberInput value={l.factor} min={0.01} onChange={(v) => set(i, { factor: v ?? 1 })} />
               </Field>
             </Grid>
+            {l.taper ? (
+              <Grid>
+                {([0, 1] as const).map((k) => (
+                  <Field key={k} label={`Part of the reaction at the ${k ? "end" : "start"}`}>
+                    <NumberInput
+                      value={l.taper![k]}
+                      min={0}
+                      onChange={(v) => set(i, { taper: k ? [l.taper![0], v ?? 0] : [v ?? 0, l.taper![1]] })}
+                    />
+                  </Field>
+                ))}
+              </Grid>
+            ) : null}
             {l.kind === "point" ? (
               <Field label="At x (ft)">
                 <NumberInput value={l.x ?? 0} min={0} onChange={(v) => set(i, { x: v ?? 0 })} />
@@ -648,6 +727,11 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
       label: `${p.structures.length > 1 ? `${s.name} — ` : ""}${l.name}`,
     })),
   );
+  const said = [
+    m.status === "new" ? "" : m.status === "existing" ? "Existing" : "Existing — modified",
+    m.description,
+    m.notes ? "sheet note" : "",
+  ].filter(Boolean);
   return (
     <>
       <Grid>
@@ -665,47 +749,6 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           />
         </Field>
       </Grid>
-      <Field label="Description">
-        <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
-      </Field>
-      <Field label="Sheet note (printed in a box at the result)">
-        <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
-      </Field>
-      <Grid>
-        <Field label="Status">
-          <Select
-            value={m.status}
-            options={[
-              { value: "new", label: "New" },
-              { value: "existing", label: "Existing (re-check)" },
-              { value: "modified", label: "Existing — modified" },
-            ]}
-            onChange={(v) => upd({ status: v })}
-          />
-        </Field>
-        {m.status !== "new" ? (
-          <div>
-            <Check checked={!!m.fieldVerified} onChange={(v) => upd({ fieldVerified: v })} label="Field verified" />
-            <Check
-              checked={!!m.ungraded}
-              onChange={(v) => upd({ ungraded: v || undefined })}
-              label="No grade stamp (grade assumed)"
-            />
-          </div>
-        ) : (
-          <span />
-        )}
-      </Grid>
-      {m.status !== "new" ? (
-        <Field label="Existing condition note">
-          <TextInput
-            value={m.existingNote ?? ""}
-            onChange={(v) => upd({ existingNote: v })}
-            placeholder="e.g. per site visit 2026-09-30"
-          />
-        </Field>
-      ) : null}
-      <PlanLocation m={m} upd={upd} />
       {m.pendingInputs?.length ? (
         <div className="space-y-1 rounded-md border border-destructive/60 p-2 text-xs">
           <div className="font-semibold text-destructive">Required input — not on the drawings (prints VERIFY)</div>
@@ -728,6 +771,54 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
           </ul>
         </div>
       ) : null}
+      <details className="rounded-md border border-border px-3 py-2">
+        <summary className="cursor-pointer truncate text-xs text-muted-foreground">
+          Description, status, location{said.length ? `: ${said.join(" · ")}` : ""}
+        </summary>
+        <div className="mt-3 space-y-3">
+          <Field label="Description">
+            <TextInput value={m.description} onChange={(v) => upd({ description: v })} placeholder="Location / notes" />
+          </Field>
+          <Field label="Sheet note (printed in a box at the result)">
+            <TextInput value={m.notes ?? ""} onChange={(v) => upd({ notes: v || undefined })} />
+          </Field>
+          <Grid>
+            <Field label="Status">
+              <Select
+                value={m.status}
+                options={[
+                  { value: "new", label: "New" },
+                  { value: "existing", label: "Existing (re-check)" },
+                  { value: "modified", label: "Existing — modified" },
+                ]}
+                onChange={(v) => upd({ status: v })}
+              />
+            </Field>
+            {m.status !== "new" ? (
+              <div>
+                <Check checked={!!m.fieldVerified} onChange={(v) => upd({ fieldVerified: v })} label="Field verified" />
+                <Check
+                  checked={!!m.ungraded}
+                  onChange={(v) => upd({ ungraded: v || undefined })}
+                  label="No grade stamp (grade assumed)"
+                />
+              </div>
+            ) : (
+              <span />
+            )}
+          </Grid>
+          {m.status !== "new" ? (
+            <Field label="Existing condition note">
+              <TextInput
+                value={m.existingNote ?? ""}
+                onChange={(v) => upd({ existingNote: v })}
+                placeholder="e.g. per site visit 2026-09-30"
+              />
+            </Field>
+          ) : null}
+          <PlanLocation p={p} m={m} upd={upd} />
+        </div>
+      </details>
     </>
   );
 }
@@ -843,7 +934,13 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
           <Section title="Roof geometry">
             <Grid cols={3}>
               <Field label="Pitch (in 12)">
-                <NumberInput value={m.rise} min={0.5} max={24} onChange={(v) => upd({ rise: v ?? m.rise })} />
+                <NumberInput
+                  value={m.rise}
+                  min={0.5}
+                  max={24}
+                  late={!!m.plan}
+                  onChange={(v) => upd({ rise: v ?? m.rise })}
+                />
               </Field>
               <Field label="Run (ft)">
                 <NumberInput value={m.run} min={1} step="0.25" onChange={(v) => upd({ run: v ?? m.run })} />
@@ -882,6 +979,30 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
             <Field label="Bottom-edge bracing at overhang (ft)">
               <NumberInput value={m.luBottom} min={0} onChange={(v) => upd({ luBottom: v ?? 0 })} />
             </Field>
+            <Grid cols={3}>
+              {[0, 1].map((i) => (
+                <Field key={i} label={`Purlin or wall ${i + 1}, from the plate (ft)`}>
+                  <NumberInput
+                    value={m.supports?.[i]}
+                    allowEmpty
+                    late
+                    min={0.5}
+                    max={m.run - 0.5}
+                    onChange={(v) => {
+                      const at = [m.supports?.[0], m.supports?.[1]];
+                      at[i] = v;
+                      const on = at.filter((x) => x !== undefined);
+                      upd({ supports: on.length ? on : undefined });
+                    }}
+                  />
+                </Field>
+              ))}
+              {m.supports?.length ? (
+                <Field label="Seat on it (in, empty: 1.5)">
+                  <NumberInput value={m.supportSeat} allowEmpty min={0.5} onChange={(v) => upd({ supportSeat: v })} />
+                </Field>
+              ) : null}
+            </Grid>
             <Check checked={m.gable} onChange={(v) => upd({ gable: v })} label="Hip or gable roof (unbalanced snow)" />
             <Check
               checked={m.rule441}
@@ -893,12 +1014,14 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
             <DeadField p={p} value={m.dead} kinds={["roof"]} roof onChange={(v) => upd({ dead: v })} />
             <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load" />
             <Check checked={m.snow} onChange={(v) => upd({ snow: v })} label="Snow (site p_g)" />
-            <Field
-              label="C&C wind pressure normal to roof (psf, − = uplift)"
-              hint="Strength level; blank = not checked"
-            >
-              <NumberInput value={m.windPressure} allowEmpty onChange={(v) => upd({ windPressure: v })} />
-            </Field>
+            <RoofWindField value={m.windRoof} mono={!m.gable} onChange={(v) => upd({ windRoof: v })}>
+              <Field
+                label="C&C wind pressure normal to roof (psf, − = uplift)"
+                hint="Strength level; blank = not checked"
+              >
+                <NumberInput value={m.windPressure} allowEmpty onChange={(v) => upd({ windPressure: v })} />
+              </Field>
+            </RoofWindField>
             <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as typeof m.deflection })} />
             <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />
           </Section>
@@ -1138,6 +1261,21 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
     case "connection":
       body = <ConnectionEditor p={p} m={m} upd={upd as Upd<ConnectionSpec>} />;
       break;
+    case "concreteBeam":
+      body = <ConcreteBeamEditor p={p} m={m} upd={upd as Upd<ConcreteBeamSpec>} />;
+      break;
+    case "concreteSlab":
+      body = <ConcreteSlabEditor p={p} m={m} upd={upd as Upd<ConcreteSlabSpec>} />;
+      break;
+    case "concreteColumn":
+      body = <ConcreteColumnEditor p={p} m={m} upd={upd as Upd<ConcreteColumnSpec>} />;
+      break;
+    case "stair":
+      body = <StairEditor p={p} m={m} upd={upd as Upd<StairSpec>} />;
+      break;
+    case "slabOnGrade":
+      body = <SlabOnGradeEditor p={p} m={m} upd={upd as Upd<SlabOnGradeSpec>} />;
+      break;
   }
   return (
     <>
@@ -1152,7 +1290,22 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
   );
 }
 
-function MaterialEditor({ m, upd }: { m: BeamSpec; upd: Upd<BeamSpec> }) {
+type WoodMaterial = BeamSpec["material"];
+const BEAM_START: Record<WoodMaterial["kind"], WoodMaterial> = {
+  sawn: { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 },
+  glulam: { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 },
+  scl: { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
+};
+function MaterialEditor({
+  m,
+  upd,
+  start = BEAM_START,
+}: {
+  m: { material: WoodMaterial };
+  upd: (patch: { material: WoodMaterial }) => void;
+  /** the size another material starts with; only these are offered */
+  start?: Partial<typeof BEAM_START>;
+}) {
   const mat = m.material;
   return (
     <>
@@ -1163,17 +1316,8 @@ function MaterialEditor({ m, upd }: { m: BeamSpec; upd: Upd<BeamSpec> }) {
             { value: "sawn", label: "Sawn lumber / built-up plies" },
             { value: "glulam", label: "Glued laminated timber" },
             { value: "scl", label: "Structural composite lumber (LVL / PSL / LSL)" },
-          ]}
-          onChange={(v) =>
-            upd({
-              material:
-                v === "sawn"
-                  ? { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 }
-                  : v === "glulam"
-                    ? { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 }
-                    : { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
-            })
-          }
+          ].filter((x) => x.value in start || x.value === mat.kind)}
+          onChange={(v) => upd({ material: start[v as WoodMaterial["kind"]] ?? mat })}
         />
       </Field>
       {mat.kind === "sawn" ? (
@@ -1276,6 +1420,9 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
               { value: "beam", label: "Beam" },
               { value: "header", label: "Header" },
               { value: "ridge", label: "Ridge beam" },
+              { value: "hip", label: "Hip beam" },
+              { value: "valley", label: "Valley beam" },
+              { value: "purlin", label: "Purlin beam (under rafters)" },
               { value: "flush", label: "Flush beam" },
               { value: "dropped", label: "Dropped beam" },
             ]}
@@ -1293,6 +1440,9 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
           </Field>
           <Field label="Bottom-edge unbraced length (ft)">
             <NumberInput value={m.luBottom} min={0} onChange={(v) => upd({ luBottom: v ?? 0 })} />
+          </Field>
+          <Field label="Slope, rise in 12 (blank = level)" hint="Up from end 1 to end 2; the spans are horizontal">
+            <NumberInput value={m.pitch} allowEmpty min={0} onChange={(v) => upd({ pitch: v || undefined })} />
           </Field>
         </Grid>
       </Section>
@@ -1716,75 +1866,103 @@ function WallEditor({ p, m, upd }: { p: Project; m: WallSpec; upd: Upd<WallSpec>
           </Field>
         ) : null}
         <DeadField p={p} value={m.self} kinds={["wall"]} onChange={(v) => upd({ self: v })} label="Wall self weight" />
+        <Check
+          label="Non-bearing wall (partition): own weight and the 5 psf interior lateral load"
+          checked={!!m.nonBearing}
+          onChange={(v) =>
+            upd(
+              v
+                ? { nonBearing: true, area: [], walls: [], extra: [], links: [], packs: [], wind: { mode: "none" } }
+                : { nonBearing: undefined },
+            )
+          }
+        />
       </Section>
-      <Section title="Out-of-plane wind (C&C)">
-        <Grid>
-          <Field label="Wind">
-            <Select
-              value={m.wind.mode}
-              options={[
-                { value: "computed", label: "Computed — ASCE 7 Ch. 30" },
-                { value: "entered", label: "Enter pressure" },
-                { value: "none", label: "None (interior wall)" },
-              ]}
-              onChange={(v) => upd({ wind: { ...m.wind, mode: v } })}
-            />
-          </Field>
-          {m.wind.mode === "computed" ? (
-            <Field label="Zone">
-              <Select
-                value={String(m.wind.zone ?? 4)}
-                options={[
-                  { value: "4", label: "Zone 4 (interior)" },
-                  { value: "5", label: "Zone 5 (corner)" },
-                ]}
-                onChange={(v) => upd({ wind: { ...m.wind, zone: v === "5" ? 5 : 4 } })}
-              />
+      {m.nonBearing ? null : (
+        <>
+          <Section title="Out-of-plane wind (C&C)">
+            <Grid>
+              <Field label="Wind">
+                <Select
+                  value={m.wind.mode}
+                  options={[
+                    { value: "computed", label: "Computed — ASCE 7 Ch. 30" },
+                    { value: "entered", label: "Enter pressure" },
+                    { value: "none", label: "None (interior wall)" },
+                  ]}
+                  onChange={(v) => upd({ wind: { ...m.wind, mode: v } })}
+                />
+              </Field>
+              {m.wind.mode === "computed" ? (
+                <Field label="Zone">
+                  <Select
+                    value={String(m.wind.zone ?? 4)}
+                    options={[
+                      { value: "4", label: "Zone 4 (interior)" },
+                      { value: "5", label: "Zone 5 (corner)" },
+                    ]}
+                    onChange={(v) => upd({ wind: { ...m.wind, zone: v === "5" ? 5 : 4 } })}
+                  />
+                </Field>
+              ) : m.wind.mode === "entered" ? (
+                <Field label="Pressure, strength (psf)">
+                  <NumberInput
+                    value={m.wind.psf ?? 0}
+                    min={0}
+                    onChange={(v) => upd({ wind: { ...m.wind, psf: v ?? 0 } })}
+                  />
+                </Field>
+              ) : (
+                <span />
+              )}
+            </Grid>
+            <Field
+              label="Deflection limit h /"
+              hint="IBC Table 1604.3: 120 flexible, 240 brittle, 360 plaster / stucco"
+            >
+              <NumberInput value={m.deflN} min={60} onChange={(v) => upd({ deflN: v ?? 240 })} />
             </Field>
-          ) : m.wind.mode === "entered" ? (
-            <Field label="Pressure, strength (psf)">
-              <NumberInput
-                value={m.wind.psf ?? 0}
-                min={0}
-                onChange={(v) => upd({ wind: { ...m.wind, psf: v ?? 0 } })}
-              />
-            </Field>
-          ) : (
-            <span />
-          )}
-        </Grid>
-        <Field label="Deflection limit h /" hint="IBC Table 1604.3: 120 flexible, 240 brittle, 360 plaster / stucco">
-          <NumberInput value={m.deflN} min={60} onChange={(v) => upd({ deflN: v ?? 240 })} />
-        </Field>
-      </Section>
-      <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
-      <Section title="Other loads">
-        <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
-          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift />
-        </Collapsible>
-      </Section>
-      <Section title={`Stud packs under point loads (${m.packs.length})`}>
-        {m.packs.map((k, i) => (
-          <Grid key={i} cols={4}>
-            <Field label="Label">
-              <TextInput value={k.label ?? ""} onChange={(v) => setPack(i, { label: v })} />
-            </Field>
-            <Field label="At x (ft)">
-              <NumberInput value={k.x} min={0} onChange={(v) => setPack(i, { x: v ?? 0 })} />
-            </Field>
-            <Field label="Studs">
-              <NumberInput value={k.studs} min={1} max={6} step="1" onChange={(v) => setPack(i, { studs: v ?? 2 })} />
-            </Field>
-            <SmallButton tone="danger" title="Remove" onClick={() => upd({ packs: m.packs.filter((_, j) => j !== i) })}>
-              ✕
-            </SmallButton>
-          </Grid>
-        ))}
-        <AddButton onClick={() => upd({ packs: [...m.packs, { x: 0, studs: 2, label: "" }] })}>
-          + Add stud pack
-        </AddButton>
-        <Hint>Each point load (header, beam, post) must have a stud pack within 1 ft.</Hint>
-      </Section>
+          </Section>
+          <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
+          <Section title="Other loads">
+            <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
+              <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift />
+            </Collapsible>
+          </Section>
+          <Section title={`Stud packs under point loads (${m.packs.length})`}>
+            {m.packs.map((k, i) => (
+              <Grid key={i} cols={4}>
+                <Field label="Label">
+                  <TextInput value={k.label ?? ""} onChange={(v) => setPack(i, { label: v })} />
+                </Field>
+                <Field label="At x (ft)">
+                  <NumberInput value={k.x} min={0} onChange={(v) => setPack(i, { x: v ?? 0 })} />
+                </Field>
+                <Field label="Studs">
+                  <NumberInput
+                    value={k.studs}
+                    min={1}
+                    max={6}
+                    step="1"
+                    onChange={(v) => setPack(i, { studs: v ?? 2 })}
+                  />
+                </Field>
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => upd({ packs: m.packs.filter((_, j) => j !== i) })}
+                >
+                  ✕
+                </SmallButton>
+              </Grid>
+            ))}
+            <AddButton onClick={() => upd({ packs: [...m.packs, { x: 0, studs: 2, label: "" }] })}>
+              + Add stud pack
+            </AddButton>
+            <Hint>Each point load (header, beam, post) must have a stud pack within 1 ft.</Hint>
+          </Section>
+        </>
+      )}
       <Section title={`Openings — doors and windows (${m.openings.length})`}>
         {m.openings.map((o, i) => {
           const Lo = o.x2 - o.x1;
@@ -2625,21 +2803,38 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
   const setSide = (i: number, patch: Partial<ShearWallSpec["sides"][number]>) =>
     upd({ sides: m.sides.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
   const hds = p.hardware.filter((h) => h.kind === "holdown" || h.kind === "strap");
+  const auto = !!p.lateral?.fromModel && !!m.plan;
+  const host = p.members.find((x) => x.id === m.topFrom?.id);
+  const above = p.members.find((x) => x.id === m.upliftFrom);
   const others = p.members.filter((x) => x.kind === "shearWall" && x.id !== m.id);
   return (
     <>
       <Section title="Shear wall">
         <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
-        <Field label="Wall line">
-          <Select
-            value={m.lineId}
-            options={[
-              { value: "", label: "— select —" },
-              ...lines.map((l) => ({ value: l.id, label: `${l.name} (${l.dir})` })),
-            ]}
-            onChange={(v) => upd({ lineId: v })}
-          />
-        </Field>
+        {auto ? (
+          <Hint>
+            From the 3D model: {m.skew ? `at ${m.skew.angle}° to X, on ` : ""}
+            {lines
+              .filter((l) => onLine(m, l.id))
+              .map((l) => {
+                const x = (l.id === m.lineId ? m.x : m.skew?.x) ?? 0;
+                return `${l.name}, ${fmtFtIn(x)} to ${fmtFtIn(x + m.b * along(m, l.dir))} from the building corner`;
+              })
+              .join("; ") || "no wall line"}
+            {above ? `; ${above.mark} stands on it` : ""}.
+          </Hint>
+        ) : (
+          <Field label="Wall line">
+            <Select
+              value={m.lineId}
+              options={[
+                { value: "", label: "— select —" },
+                ...lines.map((l) => ({ value: l.id, label: `${l.name} (${l.dir})` })),
+              ]}
+              onChange={(v) => upd({ lineId: v })}
+            />
+          </Field>
+        )}
         {!p.lateral?.enabled ? (
           <Hint>Enable the lateral analysis (Lateral panel) to give this wall its demand.</Hint>
         ) : null}
@@ -2651,9 +2846,11 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             <NumberInput value={m.h} min={2} onChange={(v) => upd({ h: v ?? m.h })} />
           </Field>
         </Grid>
-        <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
-          <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
-        </Field>
+        {auto ? null : (
+          <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
+            <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
+          </Field>
+        )}
         <Check
           checked={!!m.opening}
           onChange={(v) =>
@@ -2895,7 +3092,7 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             <NumberInput
               value={m.endPost.plies}
               min={1}
-              max={4}
+              max={5}
               step="1"
               onChange={(v) => upd({ endPost: { ...m.endPost, plies: v ?? 2 } })}
             />
@@ -2915,7 +3112,11 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
             </Field>
           ))}
         </Grid>
-        <Hint>Gravity on the wall: entered values plus loads carried by links (below).</Hint>
+        <Hint>
+          {host
+            ? `Gravity on the wall: the line loads of ${host.mark}, the bearing wall it is a part of. Entered values replace them.`
+            : "Gravity on the wall: entered values plus loads carried by links (below)."}
+        </Hint>
         <DeadField p={p} value={m.self} kinds={["wall"]} onChange={(v) => upd({ self: v })} label="Wall self weight" />
         <Field label="Overturning resistance">
           <Select
@@ -2937,13 +3138,15 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
               onChange={(v) => upd({ holdownId: v || undefined })}
             />
           </Field>
-          <Field label="Uplift from wall above">
-            <Select
-              value={m.upliftFrom ?? ""}
-              options={[{ value: "", label: "None" }, ...others.map((x) => ({ value: x.id, label: x.mark }))]}
-              onChange={(v) => upd({ upliftFrom: v || undefined })}
-            />
-          </Field>
+          {auto ? null : (
+            <Field label="Shear wall above (stacked)">
+              <Select
+                value={m.upliftFrom ?? ""}
+                options={[{ value: "", label: "None" }, ...others.map((x) => ({ value: x.id, label: x.mark }))]}
+                onChange={(v) => upd({ upliftFrom: v || undefined })}
+              />
+            </Field>
+          )}
         </Grid>
         <Check
           checked={!!m.rod}
@@ -3122,7 +3325,50 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
                 onChange={(v) => upd({ holdownAnchor: { ...m.holdownAnchor!, omega: v } })}
                 label="Ω0 amplification (17.10.5.3d)"
               />
+              <Check
+                checked={!!m.holdownAnchor.reinf}
+                onChange={(v) =>
+                  upd({
+                    holdownAnchor: {
+                      ...m.holdownAnchor!,
+                      reinf: v ? { bar: "#5", n: 2, s: 3, clrTop: 2 } : undefined,
+                    },
+                  })
+                }
+                label="Hooked vertical bars beside the anchor (17.5.2.1)"
+              />
             </Grid>
+            {m.holdownAnchor.reinf ? (
+              <Grid cols={4}>
+                <Field label="Bars">
+                  <Select
+                    value={m.holdownAnchor.reinf.bar}
+                    options={["#4", "#5", "#6"]}
+                    onChange={(bar) =>
+                      upd({ holdownAnchor: { ...m.holdownAnchor!, reinf: { ...m.holdownAnchor!.reinf!, bar } } })
+                    }
+                  />
+                </Field>
+                {(
+                  [
+                    ["n", "Number (both sides)"],
+                    ["s", "From the anchor (in)"],
+                    ["clrTop", "Cover over hooks (in)"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <Field key={k} label={label}>
+                    <NumberInput
+                      value={m.holdownAnchor!.reinf![k]}
+                      min={0}
+                      onChange={(v) => {
+                        const reinf = m.holdownAnchor!.reinf!;
+                        upd({ holdownAnchor: { ...m.holdownAnchor!, reinf: { ...reinf, [k]: v ?? reinf[k] } } });
+                      }}
+                    />
+                  </Field>
+                ))}
+              </Grid>
+            ) : null}
           </>
         ) : null}
         <Grid>
@@ -3632,7 +3878,7 @@ function BasePlateEditor({ p, m, upd }: { p: Project; m: BasePlateSpec; upd: Upd
       <Section title="Foundation">
         <Grid cols={4}>
           {["x−", "x+", "y−", "y+"].map((lab, k) => (
-            <Field key={k} label={`Edge ${lab} from centre (in)`}>
+            <Field key={k} label={`Edge ${lab} from center (in)`}>
               <NumberInput
                 value={m.foundation.edges[k]}
                 min={2}
@@ -4644,7 +4890,7 @@ function MasonryWallEditor({ p, m, upd }: { p: Project; m: MasonryWallSpec; upd:
             <Select
               value={m.vertical.layout}
               options={[
-                { value: "center", label: "Centred" },
+                { value: "center", label: "Centered" },
                 { value: "offset", label: "Offset (depth d)" },
                 { value: "each-face", label: "Each face" },
               ]}
@@ -4764,6 +5010,8 @@ function MasonryWallEditor({ p, m, upd }: { p: Project; m: MasonryWallSpec; upd:
 
 function HoldownFootingEditor({ p, m, upd }: { p: Project; m: HoldownFootingSpec; upd: Upd<HoldownFootingSpec> }) {
   const walls = p.members.filter((x) => x.kind === "shearWall");
+  const line = walls.find((w) => w.id === m.sourceId)?.lineId;
+  const others = walls.filter((w) => w.lineId === line && w.id !== m.sourceId);
   return (
     <Section title="Shear-wall / hold-down footing">
       <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
@@ -4777,6 +5025,22 @@ function HoldownFootingEditor({ p, m, upd }: { p: Project; m: HoldownFootingSpec
           onChange={(v) => upd({ sourceId: v })}
         />
       </Field>
+      {others.length ? (
+        <Field label="More shear walls on this length of footing">
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {others.map((w) => (
+              <Check
+                key={w.id}
+                label={w.mark}
+                checked={!!m.alsoIds?.includes(w.id)}
+                onChange={(on) =>
+                  upd({ alsoIds: on ? [...(m.alsoIds ?? []), w.id] : m.alsoIds?.filter((x) => x !== w.id) })
+                }
+              />
+            ))}
+          </div>
+        </Field>
+      ) : null}
       <Grid cols={4}>
         <Field label="Length L_f (ft)">
           <NumberInput value={m.Lf} min={1} onChange={(v) => upd({ Lf: v ?? m.Lf })} />
@@ -5308,15 +5572,16 @@ function SteelTrussEditor({ p, m, upd }: { p: Project; m: SteelTrussSpec; upd: U
           label="Bottom-chord dead load (ceiling / MEP)"
           onChange={(v) => upd({ ceilingDead: v })}
         />
-        <Grid cols={3}>
-          <Field label="Wind down (psf, strength)">
-            <NumberInput value={m.windDown} min={0} onChange={(v) => upd({ windDown: v ?? 0 })} />
-          </Field>
-          <Field label="Net wind uplift (psf, strength)">
-            <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
-          </Field>
-          <span />
-        </Grid>
+        <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
+          <Grid>
+            <Field label="Wind down (psf, strength)">
+              <NumberInput value={m.windDown} min={0} onChange={(v) => upd({ windDown: v ?? 0 })} />
+            </Field>
+            <Field label="Net wind uplift (psf, strength)">
+              <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
+            </Field>
+          </Grid>
+        </RoofWindField>
         <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load (project criteria)" />
         <Check
           checked={m.snow}
@@ -5459,12 +5724,14 @@ function WoodTrussEditor({ p, m, upd }: { p: Project; m: WoodTrussSpec; upd: Upd
           label="Ceiling dead load (bottom chord)"
           onChange={(v) => upd({ ceilingDead: v })}
         />
-        <Grid cols={3}>
-          <Field label="Attic storage live (psf)">
-            <NumberInput value={m.atticLive} min={0} onChange={(v) => upd({ atticLive: v ?? 0 })} />
-          </Field>
+        <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
           <Field label="Net wind uplift (psf, strength)">
             <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
+          </Field>
+        </RoofWindField>
+        <Grid>
+          <Field label="Attic storage live (psf)">
+            <NumberInput value={m.atticLive} min={0} onChange={(v) => upd({ atticLive: v ?? 0 })} />
           </Field>
           <Field label="Net section A_n / A_g">
             <NumberInput value={m.netSection} min={0.5} max={1} onChange={(v) => upd({ netSection: v ?? 0.85 })} />
@@ -5830,6 +6097,93 @@ function RetainingWallEditor({ p, m, upd }: { p: Project; m: RetainingWallSpec; 
   );
 }
 
+const STRINGER_START: Partial<typeof BEAM_START> = {
+  sawn: { kind: "sawn", species: "DF-L", grade: "No.2", size: "2x12", plies: 1 },
+  scl: { kind: "scl", product: "LSL 1.55E", plies: 1, plyWidth: 1.75, d: 14 },
+};
+function StairEditor({ p, m, upd }: { p: Project; m: StairSpec; upd: Upd<StairSpec> }) {
+  const f = flight(m);
+  return (
+    <>
+      <Section title="Stairs">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Rise (ft)" hint="Finished floor to finished floor">
+            <NumberInput
+              value={m.rise}
+              min={0.5}
+              late
+              onChange={(v) => {
+                const { rise, risers } = withRise(m, v ?? m.rise);
+                upd({ rise, risers });
+              }}
+            />
+          </Field>
+          <Field label="Risers" hint={`${fmtInFraction(f.r)} in. each, ${STAIR_LIMITS.riser} at most`}>
+            <NumberInput
+              value={m.risers}
+              min={2}
+              max={60}
+              step="1"
+              late
+              onChange={(v) => upd({ risers: Math.round(v ?? m.risers) })}
+            />
+          </Field>
+          <Field label="Tread (in)" hint={`${f.treads} treads, run ${fmtFtIn(f.run)}`}>
+            <NumberInput value={m.treadDepth} min={6} late onChange={(v) => upd({ treadDepth: v ?? 10 })} />
+          </Field>
+          <Field label="Width (ft)">
+            <NumberInput value={m.width} min={1} late onChange={(v) => upd({ width: v ?? 3 })} />
+          </Field>
+          <Field label="Stringers">
+            <NumberInput
+              value={m.stringers}
+              min={2}
+              max={12}
+              step="1"
+              onChange={(v) => upd({ stringers: Math.round(v ?? 3) })}
+            />
+          </Field>
+        </Grid>
+        <MaterialEditor m={m} upd={upd} start={STRINGER_START} />
+        <Check checked={m.cut} onChange={(cut) => upd({ cut })} label="Stringers cut (notched) for the treads" />
+        <Check
+          checked={!!m.treads}
+          onChange={(v) => upd({ treads: v ? { species: "DF-L", grade: "No.2", size: "2x12" } : undefined })}
+          label="Treads of sawn lumber laid flat, designed here"
+        />
+        {m.treads ? (
+          <SawnFields
+            species={m.treads.species}
+            grade={m.treads.grade}
+            size={m.treads.size}
+            sizes={["2x8", "2x10", "2x12"]}
+            onChange={(x) => upd({ treads: { ...m.treads!, ...x } })}
+          />
+        ) : (
+          <Field label="Treads and risers">
+            <TextInput value={m.finish} onChange={(finish) => upd({ finish })} />
+          </Field>
+        )}
+      </Section>
+      <Section title="Loads and criteria">
+        <DeadField p={p} value={m.dead} kinds={["floor", "deck"]} onChange={(v) => upd({ dead: v })} />
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as typeof m.live })} />
+        <Collapsible title={`Loads on each stringer (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+        </Collapsible>
+        <BearingFields bearing={m.bearing} n={2} names={["Foot", "Head"]} onChange={(b) => upd({ bearing: b })} />
+        <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as StairSpec["deflection"] })} />
+        <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />
+        <Grid>
+          <Check checked={!!m.wetService} onChange={(v) => upd({ wetService: v })} label="Wet service" />
+          <Check checked={!!m.incised} onChange={(v) => upd({ incised: v })} label="Incised" />
+        </Grid>
+      </Section>
+    </>
+  );
+}
+
 function GuardPostEditor({ p, m, upd }: { p: Project; m: GuardPostSpec; upd: Upd<GuardPostSpec> }) {
   const num = (v: number | undefined, d: number) => v ?? d;
   return (
@@ -5906,13 +6260,13 @@ function GuardPostEditor({ p, m, upd }: { p: Project; m: GuardPostSpec; upd: Upd
             />
           </Field>
         </Grid>
-        <Field label="Source (catalogue / ESR)">
+        <Field label="Source (catalog / ESR)">
           <TextInput value={m.device.source} onChange={(v) => upd({ device: { ...m.device, source: v } })} />
         </Field>
         <Check
           checked={m.device.verified}
           onChange={(v) => upd({ device: { ...m.device, verified: v } })}
-          label="Value checked against the current catalogue"
+          label="Value checked against the current catalog"
         />
       </Section>
     </>
@@ -6645,6 +6999,14 @@ function LintelEditor({ p, m, upd }: { p: Project; m: LintelSpec; upd: Upd<Linte
         />
         <Num label="Lintel depth h (in)" value={m.h} fallback={16} min={4} onChange={(v) => upd({ h: v })} />
         <Num label="Width b (in)" value={m.b} fallback={8} min={4} onChange={(v) => upd({ b: v })} />
+        <Field label="Opening height (ft)" hint="In the 3D model; blank: down to the base of the wall">
+          <NumberInput
+            value={m.openingHeight}
+            allowEmpty
+            min={0}
+            onChange={(v) => upd({ openingHeight: v || undefined })}
+          />
+        </Field>
       </Grid>
       <Grid cols={4}>
         <Field label="Bottom bars">
@@ -7136,18 +7498,333 @@ function ConnectionEditor({ p, m, upd }: { p: Project; m: ConnectionSpec; upd: U
   );
 }
 
+const ValueField = ({
+  label,
+  value,
+  onChange,
+  hint,
+  ...rest
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  hint?: string;
+  min?: number;
+  max?: number;
+  step?: string;
+}) => (
+  <Field label={label} hint={hint}>
+    <NumberInput value={value} {...rest} onChange={(v) => (v === undefined ? undefined : onChange(v))} />
+  </Field>
+);
+const BarSize = ({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) => (
+  <Field label={label}>
+    <Select value={value} options={Object.keys(BARS)} onChange={onChange} />
+  </Field>
+);
+const count = (v: number, least = 2) => Math.max(least, Math.round(v));
+
+/** what a concrete beam and a one-way slab have in common */
+type ConcreteFlexure = Pick<
+  ConcreteBeamSpec,
+  | "spans"
+  | "leftCantilever"
+  | "rightCantilever"
+  | "fixedLeft"
+  | "fixedRight"
+  | "support"
+  | "extra"
+  | "deflection"
+  | "sustained"
+  | "selfWeight"
+>;
+
+function ConcreteSpans({ m, upd }: { m: ConcreteBeamSpec | ConcreteSlabSpec; upd: Upd<ConcreteFlexure> }) {
+  return (
+    <Section title="Spans and supports">
+      <SpansFields spans={m.spans} left={m.leftCantilever} right={m.rightCantilever} onChange={(x) => upd(x)} />
+      <ValueField
+        label="Support width (in)"
+        value={m.support}
+        min={1}
+        onChange={(support) => upd({ support })}
+        hint="Along the span"
+      />
+      <Grid>
+        <Check checked={!!m.fixedLeft} onChange={(v) => upd({ fixedLeft: v || undefined })} label="Left end fixed" />
+        <Check checked={!!m.fixedRight} onChange={(v) => upd({ fixedRight: v || undefined })} label="Right end fixed" />
+      </Grid>
+    </Section>
+  );
+}
+function ConcreteCriteria({ m, upd }: { m: ConcreteBeamSpec | ConcreteSlabSpec; upd: Upd<ConcreteFlexure> }) {
+  return (
+    <Section title="Other loads and criteria">
+      <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
+        <ExtraLoadsEditor extra={m.extra} onChange={(extra) => upd({ extra })} />
+      </Collapsible>
+      <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as ConcreteBeamSpec["deflection"] })} />
+      <ValueField
+        label="Live load that stays on (%)"
+        value={Math.round(m.sustained * 100)}
+        min={0}
+        max={100}
+        onChange={(v) => upd({ sustained: v / 100 })}
+        hint="For the long-term deflection"
+      />
+      <Check checked={m.selfWeight} onChange={(selfWeight) => upd({ selfWeight })} label="Include member self weight" />
+    </Section>
+  );
+}
+
+function ConcreteBeamEditor({ p, m, upd }: { p: Project; m: ConcreteBeamSpec; upd: Upd<ConcreteBeamSpec> }) {
+  return (
+    <>
+      <Section title="Concrete beam">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Width b (in)" value={m.b} min={6} onChange={(b) => upd({ b })} />
+          <ValueField label="Depth h (in)" value={m.h} min={8} onChange={(h) => upd({ h })} />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Cover to stirrups (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+      </Section>
+      <Section title="Reinforcement">
+        <Grid>
+          <ValueField
+            label="Bottom bars"
+            value={m.bottom.count}
+            min={2}
+            max={12}
+            step="1"
+            onChange={(v) => upd({ bottom: { ...m.bottom, count: count(v) } })}
+          />
+          <BarSize
+            label="Bottom size"
+            value={m.bottom.size}
+            onChange={(size) => upd({ bottom: { ...m.bottom, size } })}
+          />
+          <ValueField
+            label="Top bars"
+            value={m.top.count}
+            min={2}
+            max={12}
+            step="1"
+            onChange={(v) => upd({ top: { ...m.top, count: count(v) } })}
+          />
+          <BarSize label="Top size" value={m.top.size} onChange={(size) => upd({ top: { ...m.top, size } })} />
+        </Grid>
+        <Grid cols={3}>
+          <BarSize
+            label="Stirrups"
+            value={m.stirrup.size}
+            onChange={(size) => upd({ stirrup: { ...m.stirrup, size } })}
+          />
+          <ValueField
+            label="Ends @ (in)"
+            value={m.stirrup.end}
+            min={2}
+            onChange={(end) => upd({ stirrup: { ...m.stirrup, end } })}
+          />
+          <ValueField
+            label="Balance @ (in)"
+            value={m.stirrup.rest}
+            min={2}
+            onChange={(rest) => upd({ stirrup: { ...m.stirrup, rest } })}
+          />
+        </Grid>
+      </Section>
+      <ConcreteSpans m={m} upd={upd} />
+      <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
+      <ConcreteCriteria m={m} upd={upd} />
+    </>
+  );
+}
+
+function ConcreteSlabEditor({ p, m, upd }: { p: Project; m: ConcreteSlabSpec; upd: Upd<ConcreteSlabSpec> }) {
+  const bars = (key: "bottom" | "top" | "temp", label: string) => (
+    <Grid>
+      <BarSize label={`${label} bars`} value={m[key].size} onChange={(size) => upd({ [key]: { ...m[key], size } })} />
+      <ValueField
+        label="@ (in o.c.)"
+        value={m[key].spacing}
+        min={2}
+        onChange={(spacing) => upd({ [key]: { ...m[key], spacing } })}
+      />
+    </Grid>
+  );
+  return (
+    <>
+      <Section title="Concrete one-way slab">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <ValueField label="Thickness (in)" value={m.h} min={3.5} onChange={(h) => upd({ h })} />
+          <ValueField label="f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Clear cover (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+        {bars("bottom", "Bottom")}
+        {bars("top", "Top")}
+        {bars("temp", "Temperature")}
+      </Section>
+      <ConcreteSpans m={m} upd={upd} />
+      <Section title="Loading">
+        <DeadField p={p} value={m.dead} kinds={["floor", "deck", "roof"]} onChange={(dead) => upd({ dead })} />
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as ConcreteSlabSpec["live"] })} roof />
+      </Section>
+      <ConcreteCriteria m={m} upd={upd} />
+    </>
+  );
+}
+
+function ConcreteColumnEditor({ p, m, upd }: { p: Project; m: ConcreteColumnSpec; upd: Upd<ConcreteColumnSpec> }) {
+  return (
+    <>
+      <Section title="Concrete column">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Width b, along X (in)" value={m.b} min={8} onChange={(b) => upd({ b })} />
+          <ValueField label="Depth h, along Y (in)" value={m.h} min={8} onChange={(h) => upd({ h })} />
+          <ValueField label="Height (ft)" value={m.height} min={1} onChange={(height) => upd({ height })} />
+          <ValueField
+            label="Effective length K"
+            value={m.K}
+            min={0.5}
+            max={1}
+            onChange={(K) => upd({ K })}
+            hint="Braced: 1.0 or less"
+          />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <ValueField label="Cover to ties (in)" value={m.cover} min={0.75} onChange={(cover) => upd({ cover })} />
+        </Grid>
+      </Section>
+      <Section title="Reinforcement">
+        <Grid cols={3}>
+          <BarSize label="Vertical bars" value={m.bars.size} onChange={(size) => upd({ bars: { ...m.bars, size } })} />
+          <ValueField
+            label="On each b face"
+            value={m.bars.nb}
+            min={2}
+            max={8}
+            step="1"
+            onChange={(v) => upd({ bars: { ...m.bars, nb: count(v) } })}
+          />
+          <ValueField
+            label="On each h face"
+            value={m.bars.nh}
+            min={2}
+            max={8}
+            step="1"
+            onChange={(v) => upd({ bars: { ...m.bars, nh: count(v) } })}
+          />
+        </Grid>
+        <Grid>
+          <BarSize label="Ties" value={m.ties.size} onChange={(size) => upd({ ties: { ...m.ties, size } })} />
+          <ValueField
+            label="Ties @ (in)"
+            value={m.ties.spacing}
+            min={2}
+            onChange={(spacing) => upd({ ties: { ...m.ties, spacing } })}
+          />
+        </Grid>
+      </Section>
+      <Section title="Loads at the top">
+        <Grid>
+          <ValueField label="Eccentricity e_x (in)" value={m.ex} min={0} onChange={(ex) => upd({ ex })} />
+          <ValueField label="Eccentricity e_y (in)" value={m.ey} min={0} onChange={(ey) => upd({ ey })} />
+        </Grid>
+        <Collapsible title={`Point loads (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(extra) => upd({ extra })} />
+        </Collapsible>
+        <Check
+          checked={m.selfWeight}
+          onChange={(selfWeight) => upd({ selfWeight })}
+          label="Include member self weight"
+        />
+      </Section>
+    </>
+  );
+}
+
+function SlabOnGradeEditor({ p, m, upd }: { p: Project; m: SlabOnGradeSpec; upd: Upd<SlabOnGradeSpec> }) {
+  return (
+    <>
+      <Section title="Slab on grade">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid>
+          <ValueField label="Thickness (in)" value={m.h} min={3.5} onChange={(h) => upd({ h })} />
+          <ValueField label="Concrete f'c (psi)" value={m.fc} min={2500} step="500" onChange={(fc) => upd({ fc })} />
+          <BarSize label="Bars, each way" value={m.bars.size} onChange={(size) => upd({ bars: { ...m.bars, size } })} />
+          <ValueField
+            label="Bars @ (in)"
+            value={m.bars.spacing}
+            min={2}
+            onChange={(spacing) => upd({ bars: { ...m.bars, spacing } })}
+          />
+          <ValueField label="Control joints @ (ft)" value={m.joints} min={2} onChange={(joints) => upd({ joints })} />
+          <ValueField label="Subgrade modulus k (pci)" value={m.k} min={25} onChange={(k) => upd({ k })} />
+        </Grid>
+        <Field label="Base course">
+          <TextInput value={m.base} onChange={(base) => upd({ base })} />
+        </Field>
+        <Field label="Vapor retarder">
+          <TextInput value={m.vapor} onChange={(vapor) => upd({ vapor })} />
+        </Field>
+      </Section>
+      <Section title="Loading">
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as SlabOnGradeSpec["live"] })} />
+        <Grid>
+          <ValueField
+            label="Wheel or point load (lb)"
+            value={m.wheel?.P ?? 0}
+            min={0}
+            onChange={(P) => upd({ wheel: P ? { P, area: m.wheel?.area ?? 20.25 } : undefined })}
+            hint="Garage: 3,000 lb on 4.5 × 4.5 in"
+          />
+          {m.wheel ? (
+            <ValueField
+              label="Contact area (in²)"
+              value={m.wheel.area}
+              min={1}
+              onChange={(area) => upd({ wheel: { ...m.wheel!, area } })}
+            />
+          ) : null}
+        </Grid>
+      </Section>
+    </>
+  );
+}
+
 /** plan location for the 3D model (ft from the project origin, X east, Y north) */
-function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
+function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
-  const area = ["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"].includes(m.kind);
-  const point = m.kind === "post" || m.kind === "steelColumn" || (m.kind === "footing" && m.type === "pad");
+  const stair = m.kind === "stair";
+  const area = AREAS.has(m.kind) || ON_GRADE.has(m.kind) || stair;
+  const point = POSTS.has(m.kind) || m.kind === "guardPost" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
-  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0", label: string) => (
+  const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (
     <Field label={label}>
-      <NumberInput value={pl?.[k]} allowEmpty onChange={(v) => set({ [k]: v })} />
+      <NumberInput
+        value={pl?.[k]}
+        allowEmpty
+        late={m.kind === "rafter" || stair}
+        onChange={(v) => {
+          // a flight goes along with its head
+          const by = stair && pl && v !== undefined && (k === "x2" || k === "y2") ? v - (pl[k] ?? v) : 0;
+          set({ [k]: v, ...(by ? (k === "x2" ? { x1: pl!.x1 + by } : { y1: pl!.y1 + by }) : {}) });
+        }}
+      />
     </Field>
   );
+  /** a slope of the whole width bears on a wall or beam at its high side; two slopes meet at the ridge */
+  const setRoof = (roof: "gable" | "hip" | "shed") => {
+    if (m.kind !== "rafter" || !pl || pl.x2 === undefined || pl.y2 === undefined) return set({ roof });
+    const { s } = areaBox(pl, [pl.x1, pl.y1], [pl.x2, pl.y2]);
+    const run = Math.round((s[1] - s[0]) * (roof === "shed" ? 1000 : 500)) / 1000;
+    const plan = { ...pl, roof, rise: Math.round((m.rise / 12) * run * 1000) / 1000 };
+    const windRoof = m.windRoof && roofWindOf(m.rise, roof);
+    upd({ plan, run, windRoof, ...(roof === "shed" ? { ridge: "beam", gable: false } : {}) } as Partial<MemberSpec>);
+  };
   return (
     <details className="rounded-md border border-border p-2" open={!!pl}>
       <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
@@ -7155,20 +7832,20 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
       </summary>
       <div className="mt-2 space-y-2">
         <Grid cols={3}>
-          {n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
-          {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
+          {stair && pl ? null : n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
+          {stair && pl ? null : n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
           {n(
             "z",
-            point || m.kind === "wall" || m.kind === "shearWall" || m.kind === "masonryWall"
+            (point && m.kind !== "guardPost") || STANDING.has(m.kind) || m.kind === "retainingWall" || stair
               ? "Base elev. (ft)"
               : m.kind === "footing"
                 ? "Top elev. (ft)"
                 : "Top elev. (ft)",
           )}
-          {point ? null : n("x2", area ? "Corner 2 X (ft)" : "End X (ft)")}
-          {point ? null : n("y2", area ? "Corner 2 Y (ft)" : "End Y (ft)")}
+          {point ? null : n("x2", stair ? "Head corner X (ft)" : area ? "Corner 2 X (ft)" : "End X (ft)")}
+          {point ? null : n("y2", stair ? "Head corner Y (ft)" : area ? "Corner 2 Y (ft)" : "End Y (ft)")}
           {area ? (
-            <Field label="Span direction">
+            <Field label={stair ? "Runs along" : "Span direction"}>
               <Select
                 value={pl?.dir ?? "X"}
                 options={[
@@ -7179,10 +7856,10 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
               />
             </Field>
           ) : null}
-          {area ? n("rise", "Peak rise (ft, 0 flat)") : null}
-          {m.kind === "beam" || m.kind === "steelBeam"
-            ? n("s0", "Design span starts at (ft along; blank = centred)")
-            : null}
+          {area ? n("angle", stair ? "Angle on plan (°)" : "Angle of the area (°)") : null}
+          {ROOF.has(m.kind) ? n("rise", "Peak rise (ft, 0 flat)") : null}
+          {m.kind === "angleBrace" ? n("rise", "Height of the braced bay (ft)") : null}
+          {BEAMS.has(m.kind) ? n("s0", "Design span starts at (ft along; blank = centered)") : null}
           {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
             <Field label="Roof form">
               <Select
@@ -7190,8 +7867,23 @@ function PlanLocation({ m, upd }: { m: MemberSpec; upd: Upd<MemberSpec> }) {
                 options={[
                   { value: "gable", label: "Gable (two slopes)" },
                   { value: "hip", label: "Hip (four slopes)" },
+                  { value: "shed", label: "One slope, low at corner 1" },
                 ]}
-                onChange={(v) => set({ roof: v })}
+                onChange={setRoof}
+              />
+            </Field>
+          ) : null}
+          {m.kind === "rafter" && (pl?.rise ?? 0) > 0 ? (
+            <Field label="Runs into roof">
+              <Select
+                value={pl?.into ?? ""}
+                options={[
+                  { value: "", label: "None" },
+                  ...p.members
+                    .filter((x) => x.id !== m.id && x.kind === "rafter" && (x.plan?.rise ?? 0) > 0)
+                    .map((x) => ({ value: x.id, label: x.mark })),
+                ]}
+                onChange={(v) => set({ into: v || undefined })}
               />
             </Field>
           ) : null}

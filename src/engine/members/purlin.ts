@@ -181,13 +181,16 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     if (!ctx.windCC) throw new Error("Wind C&C pressure requested but site wind is not set up");
     const L = Math.max(...u.spans);
     const A = L * Math.max(u.spacing, L / 3);
-    const cc = ccPressure(ctx.windCC.qEff, A, u.windZone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
+    const cc = ccPressure(ctx.windCC.qEff, A, u.windZone, ctx.windCC.thetaDeg, ctx.windCC.GCpi, {
+      asce7: asce7Of(ctx),
+      shape: "gable",
+    });
     Wup = cc.pNeg;
     Wdown = cc.pPos;
     assumptions.push(
       fromDefault(
         "Wind (C&C)",
-        `ASCE 7 roof zone ${u.windZone}, A = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → uplift ${fmt(Wup, 1)} psf, down ${fmt(Wdown, 1)} psf (min. 16 psf, §30.2.2)`,
+        `${asce7Of(ctx)} roof zone ${u.windZone} (θ = ${fmt(ctx.windCC.thetaDeg, 1)}°), A = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → uplift ${fmt(Wup, 1)} psf, down ${fmt(Wdown, 1)} psf (min. 16 psf, §30.2.2)`,
         "ASCE 7 §30.3",
       ),
     );
@@ -446,6 +449,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
       x,
       byType: loadVector(by),
       perFoot: loadVector(Object.fromEntries(Object.entries(by).map(([t, v]) => [t, v / u.spacing])) as typeof by),
+      ...(wWu && wWd ? { Wdown: { P: wWd * an.byType.W.R[k], w: (wWd * an.byType.W.R[k]) / u.spacing } } : {}),
       maxDown: mx.v,
       maxDownCombo: mx.c,
       minNet: mn.v,
@@ -465,7 +469,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     );
   if (u.roof === "standingSeam")
     flags.push("Standing-seam roof without a base test (I6.3): purlins braced only at the sag rods");
-  if (continuous && !lap) flags.push("Continuous spans with no lap entered: confirm the splice develops continuity");
+  if (continuous && !lap) flags.push("Continuous spans with no lap entered: the splice shall develop continuity");
   if (nested.length)
     flags.push(
       `Nested (lapped) zones: ${nested.map(([a, b]) => `${fmt(Math.max(0, a), 2)} to ${fmt(Math.min(total, b), 2)} ft`).join(", ")} — moment strength × 2 only within these lengths`,
@@ -475,7 +479,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     fromDefault(
       "Section",
       `${u.shape === "Z" ? "Z" : "C"} ${fmt(u.D, 3)} × ${fmt(u.B, 3)} in, lip ${fmt(u.d, 3)} in at ${fmt(u.theta, 0)}°, t = ${fmt(u.t, 4)} in, R = ${fmt(u.R, 4)} in, F_y = ${fmt(FyK, 0)} ksi; A = ${fmt(p.A, 3)} in², I_x = ${fmt(Ix, 2)} in⁴, S_x = ${fmt(p.Sx, 3)} in³, S_e = ${fmt(comp.Sxe, 3)} in³${tb?.Ix ? " (I_x table)" : ""}`,
-      tb ? tb.source : "rounded-corner centre-line properties",
+      tb ? tb.source : "rounded-corner center-line properties",
       !tb?.verified,
     ),
     fromDefault(

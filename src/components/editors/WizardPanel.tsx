@@ -10,6 +10,7 @@ import {
   type WallSide,
   type WizardOpening,
 } from "@/engine/project";
+import { sizeStripBars } from "@/lib/autosize";
 import { Collapsible, Field, Grid, Hint, NumberInput, Select, SmallButton, TextInput } from "./fields";
 
 const SIDES: Array<[WallSide, string]> = [
@@ -69,7 +70,9 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
         Rectangular gable-roofed house on a slab or over a crawl space, ridge along the length, one interior bearing
         line at mid-width. Creates roof framing, walls with a typical opening and header, second-floor framing, shear
         walls on the four lines of each story, diaphragms, sole-plate transfers and footings, all linked for the load
-        takedown and sized until the checks pass. Edit, add or delete members afterwards as usual.
+        takedown and sized until the checks pass. The bars along the footings are sized for bending and shear on soil
+        springs in the 3D frame analysis, and its sheet is added to the package. Edit, add or delete members afterwards
+        as usual.
       </Hint>
       <Grid>
         {num("length", "Length along ridge (ft)")}
@@ -156,8 +159,11 @@ export function WizardPanel({ p, set, onDone }: { p: Project; set: SetProject; o
         onClick={() => {
           if (errors.length) return;
           if (p.members.length && !window.confirm(`Replace the ${p.members.length} members of this project?`)) return;
-          set((x) => houseWizard(x, withOpenings));
-          onDone("House created from the wizard: review each member, then edit sizes, loads and links as needed.");
+          // the bars along the footings come from the 3D frame on soil springs: its sheet goes with them
+          set((x) => ({ ...sizeStripBars(houseWizard(x, withOpenings)), frameReport: true }));
+          onDone(
+            "House created from the wizard, footing bars sized on soil springs in the 3D frame: review each member, then edit sizes, loads and links as needed.",
+          );
         }}
       >
         Create members

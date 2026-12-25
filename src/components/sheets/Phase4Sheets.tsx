@@ -65,7 +65,7 @@ export function WallDiagrams({ d, unitM }: { d: MasonryWallResult["diagram"]; un
   const y = (x: number) => top + Hd - (x / H) * Hd;
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
+      <td colSpan={2} className="px-1 pb-2">
         <svg width="100%" viewBox={`0 0 ${Wd} ${Hd + top + 14}`} role="img" aria-label="Wall force diagrams">
           {panels.map((p, k) => {
             const x0 = k * pw + pw / 2;
@@ -233,7 +233,7 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
             {w.vertical.layout === "each-face"
               ? "each face"
               : w.vertical.layout === "center"
-                ? "centred"
+                ? "centered"
                 : `at d = ${f2(r.section.dPos)} in.`}
             ; A<sub>s</sub> = {f3(vb.A)} × 12 / {f0(w.vertical.spacing)} = {f3(r.bars.As)} in²/ft
             {w.vertical.layout === "each-face" ? " per face" : ""}; f<sub>y</sub> = {f0(w.fy)} psi
@@ -544,7 +544,7 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
       <LimitationNotes
         notes={[
           cmu
-            ? "Grout all cells; bars centred in cells with lap splices per TMS 402 §6.1.7; bond beams at the top and at floor lines."
+            ? "Grout all cells; bars centered in cells with lap splices per TMS 402 §6.1.7; bond beams at the top and at floor lines."
             : "Lap splices and development per ACI 318 25.4 / 25.5; dowels to the footing to match the vertical bars.",
           "Anchor bolts and sill plates on the wall are checked on the shear wall / anchorage sheets.",
         ]}
@@ -589,11 +589,13 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
         }
       />
       <TR
-        desc="Shear wall"
+        desc={f.more?.length ? "Shear walls on this footing" : "Shear wall"}
         expr={
           <>
-            {r.wallMark}: b = {f2(f.wall.input.b)} ft, h = {f2(f.wall.input.h)} ft; lever arm to the footing base h
-            <sub>OT</sub> = {f3(r.arm)} ft
+            {[f.wall, ...(f.more ?? [])]
+              .map((w) => `${w.mark}: b = ${f2(w.input.b)} ft, h = ${f2(w.input.h)} ft`)
+              .join("; ")}
+            ; lever arm to the footing base h<sub>OT</sub> = {f3(r.arm)} ft
           </>
         }
       />
@@ -670,8 +672,9 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
         desc="Overturning"
         expr={
           <>
-            M<sub>OT</sub> = V h<sub>OT</sub> = {f0(r.govOT.M)} lb-ft ≤ M<sub>R</sub> = P L<sub>f</sub>/2 ={" "}
-            {f0((r.govOT.P * f.Lf) / 2)} lb-ft ({r.govOT.combo.label})
+            M<sub>OT</sub> = {f.more?.length ? "Σ" : ""}V h<sub>OT</sub>
+            {f.wall.demand.stacked ? " + couple of the walls above" : ""} = {f0(r.govOT.M)} lb-ft ≤ M<sub>R</sub> = P L
+            <sub>f</sub>/2 = {f0((r.govOT.P * f.Lf) / 2)} lb-ft ({r.govOT.combo.label})
           </>
         }
         pass={r.govOT.otRatio <= 1}
@@ -964,7 +967,7 @@ function TrussElevation({
   const Y = (y: number) => Hd - 24 - y * scY;
   return (
     <tr className="avoid-break">
-      <td colSpan={2} className="px-3 pb-2">
+      <td colSpan={2} className="px-1 pb-2">
         <svg width="100%" viewBox={`0 0 ${Wd} ${Hd}`} role="img" aria-label="Truss elevation">
           {g.tailLeft ? (
             <line
@@ -1031,11 +1034,11 @@ function TrussElevation({
               fill="#fff"
             />
           ))}
-          <text x={pad} y={Hd - 2} style={txt}>
-            Span {fmt(g.span, 2)} ft — {caption} (red heavy = compression C, blue dashed = tension T)
-            {exag > 1.05 ? `; vertical scale × ${fmt(exag, 1)}` : ""}
-          </text>
         </svg>
+        <div className="text-[8pt] italic">
+          Span {fmt(g.span, 2)} ft — {caption} (red heavy = compression C, blue dashed = tension T)
+          {exag > 1.05 ? `; vertical scale × ${fmt(exag, 1)}` : ""}
+        </div>
       </td>
     </tr>
   );
@@ -1059,7 +1062,7 @@ export function WoodTrussSheet({ m, r, index, total, received, connections }: Sh
       <DesignBasis
         m={m}
         material={<>ANSI/AWC {m.cycle.nds} Ch. 3, 4, 12</>}
-        tables={[m.cycle.nds === "NDS-2024" ? "nds2024-4A" : "nds2018-4A"]}
+        tables={[m.cycle.nds === "NDS-2024" ? "nds2024-4A" : "nds2018-4A", ...(t.windRoof ? ["asce7-30.3-2"] : [])]}
       />
       <SectionHead title="Truss" />
       <TR desc="Mark" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
@@ -1416,7 +1419,7 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
           x.combo,
         ])}
       />
-      <SectionHead title={`Tension members — AISC ${m.cycle.aisc360} Ch. D`} />
+      <SectionHead title={`Tension members — ${m.cycle.aisc360} Ch. D`} />
       <TR
         desc="Effective net area"
         expr={
@@ -1453,7 +1456,7 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
           />
         );
       })}
-      <SectionHead title={`Compression members — AISC ${m.cycle.aisc360} Ch. E`} />
+      <SectionHead title={`Compression members — ${m.cycle.aisc360} Ch. E`} />
       {groups.map((grp) => {
         const x = worst(
           r.rows.filter((q) => q.group === grp && q.Cmax >= 1),

@@ -1,8 +1,11 @@
 /** Sidebar panels: project, criteria, dead-load assemblies, levels, and the member navigator. */
 
 import { CYCLE_LIST, getCycle } from "@/engine/core/codes";
+import { takeLateral } from "@/lib/lateralModel";
+import { describe } from "@/lib/framingPlans";
+import { follow } from "@/lib/modelFollow";
 import { geocodeAddress, usgsSeismic, type SeismicLookup } from "@/lib/usgs";
-import { fmt } from "@/engine/core/fmt";
+import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import { DEAD_COMPONENTS, assemblySum } from "@/engine/loads/dead";
 import { CE_TABLE } from "@/engine/loads/snow";
 import { SOIL_CLASSES, soilClass } from "@/engine/data/soil";
@@ -22,6 +25,7 @@ import {
   type Office,
   type WallLineOpening,
 } from "@/engine/project";
+import { onLine } from "@/engine/project/skew";
 import {
   NEW_MEMBER_LABEL,
   newId,
@@ -217,6 +221,49 @@ export function OfficePanel({ p, set }: { p: Project; set: SetProject }) {
   );
 }
 
+/** the firm's logo: any image file, stored in the project as a PNG of printing size */
+function LogoField({ logo, onChange }: { logo?: string; onChange: (v?: string) => void }) {
+  const [error, setError] = useState("");
+  const pick = async (f?: File) => {
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const k = Math.min(1, 600 / img.naturalWidth, 300 / img.naturalHeight);
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+      setError("");
+      onChange(c.toDataURL("image/png"));
+    } catch {
+      setError("This file is not an image the browser can read (use PNG, JPG or SVG).");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+  return (
+    <Field label="Logo" hint={error || undefined}>
+      <div className="flex items-center gap-2">
+        {logo ? <img src={logo} alt="Firm logo" className="h-8 max-w-24 bg-white object-contain" /> : null}
+        <input
+          type="file"
+          accept="image/*"
+          aria-label="Logo file"
+          className="min-w-0 flex-1 text-xs"
+          onChange={(e) => {
+            void pick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        {logo ? <SmallButton onClick={() => onChange(undefined)}>Remove</SmallButton> : null}
+      </div>
+    </Field>
+  );
+}
+
 export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
   const info = (k: keyof Project["info"], v: string) => set((x) => ({ ...x, info: { ...x.info, [k]: v } }));
   return (
@@ -248,8 +295,8 @@ export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
         />
       </Field>
       <Field
-        label="Member note colour"
-        hint="Colour of the boxed notes printed at member results (CSS colour, e.g. #000 or #c00000)."
+        label="Member note color"
+        hint="Color of the boxed notes printed at member results (CSS color, e.g. #000 or #c00000)."
       >
         <TextInput
           value={p.info.report?.noteColor ?? ""}
@@ -288,6 +335,13 @@ export function ProjectInfoPanel({ p, set }: { p: Project; set: SetProject }) {
           <TextInput value={p.info.checkedBy} onChange={(v) => info("checkedBy", v)} />
         </Field>
       </Grid>
+      <Field
+        label="Firm"
+        hint="Printed with the logo in the corner of every report title block and on the cover (blank = no such cell)"
+      >
+        <TextInput value={p.info.firm ?? ""} onChange={(v) => info("firm", v)} />
+      </Field>
+      <LogoField logo={p.info.logo} onChange={(v) => set((x) => ({ ...x, info: { ...x.info, logo: v } }))} />
       <Field label="Date">
         <TextInput type="date" value={p.info.date} onChange={(v) => info("date", v)} />
       </Field>
@@ -597,6 +651,14 @@ export function CriteriaPanel({ p, set }: { p: Project; set: SetProject }) {
             onChange={(v) => crit({ soil: { ...c.soil, density: v ?? 110 } })}
           />
         </Field>
+        <Field label="Subgrade modulus k_s (lb/in³)">
+          <NumberInput
+            value={c.soil.ks}
+            allowEmpty
+            min={1}
+            onChange={(v) => crit({ soil: { ...c.soil, ks: v || undefined } })}
+          />
+        </Field>
         <Field label="Frost depth (in)">
           <NumberInput
             value={c.soil.frostDepth}
@@ -800,13 +862,13 @@ export function AssembliesPanel({ p, set }: { p: Project; set: SetProject }) {
                   </select>
                 </Field>
                 <Grid>
-                  <Field label="Itemised sum (psf)">
+                  <Field label="Itemized sum (psf)">
                     <div className="px-1 py-2 text-sm font-semibold">{fmt(sum, 2)}</div>
                   </Field>
                   <Field
                     label="Design value (psf)"
-                    error={low ? "Below the itemised sum" : undefined}
-                    hint="Blank = itemised sum"
+                    error={low ? "Below the itemized sum" : undefined}
+                    hint="Blank = itemized sum"
                   >
                     <NumberInput
                       value={a.designValue}
@@ -1009,7 +1071,7 @@ export function MembersPanel({
   const q = query.trim().toLowerCase();
   const shown = p.members.filter((m) => {
     const o = design.outcomes.get(m.id);
-    if (open && o?.result?.pass) return false;
+    if (open && (!o || o.result?.pass)) return false;
     return !q || `${m.mark} ${m.kind} ${o?.result?.title ?? ""} ${o?.result?.callout ?? ""}`.toLowerCase().includes(q);
   });
   return (
@@ -1042,7 +1104,8 @@ export function MembersPanel({
             <ul className="ml-1.5 border-l border-border pl-1.5">
               {list.map((m) => {
                 const o = design.outcomes.get(m.id);
-                const state = o?.error ? "ERR" : o?.result?.pass ? "PASS" : "FAIL";
+                // no outcome yet: the design is still running
+                const state = !o ? undefined : o.error || !o.result ? "ERR" : o.result.pass ? "PASS" : "FAIL";
                 return (
                   <li
                     key={m.id}
@@ -1054,7 +1117,8 @@ export function MembersPanel({
                       onClick={() => onSelect(m.id)}
                       title={o?.error ?? o?.result?.callout}
                     >
-                      <b>{m.mark}</b> <span className="text-muted-foreground">{o?.result?.callout ?? m.kind}</span>
+                      <b>{m.mark}</b>{" "}
+                      <span className="text-muted-foreground">{o?.result?.callout ?? describe(m).toLowerCase()}</span>
                     </button>
                     <span className="hidden gap-1 group-focus-within:flex group-hover:flex">
                       <button type="button" title="Duplicate" onClick={() => onDuplicate(m)}>
@@ -1067,7 +1131,7 @@ export function MembersPanel({
                     <span className="tabular-nums text-muted-foreground">
                       {o?.result ? fmt(o.result.governing.ratio, 2) : ""}
                     </span>
-                    <Badge state={state} />
+                    {state ? <Badge state={state} /> : <span className="text-muted-foreground">…</span>}
                   </li>
                 );
               })}
@@ -1126,8 +1190,8 @@ export function HardwarePanel({ p, set }: { p: Project; set: SetProject }) {
       title={`Hardware list (${p.hardware.length}; ${p.hardware.filter((h) => !h.checked).length} to verify)`}
     >
       <Hint>
-        Allowable loads (DF-L / SP) from the manufacturer catalogue. Enter or correct values and tick Checked once
-        confirmed against the current catalogue / ICC-ES report; unchecked items print as VERIFY.
+        Allowable loads (DF-L / SP) from the manufacturer catalog. Enter or correct values and tick Checked once
+        confirmed against the current catalog / ICC-ES report; unchecked items print as VERIFY.
       </Hint>
       {p.hardware.map((h) => (
         <div
@@ -1300,7 +1364,7 @@ function PanelFields({ h, upd }: { h: HardwareItem; upd: (patch: Partial<Hardwar
         </Field>
       </Grid>
       <Hint>
-        Enter the tabulated allowable (ASD) values for this height from the current catalogue / ESR / APA report.
+        Enter the tabulated allowable (ASD) values for this height from the current catalog / ESR / APA report.
       </Hint>
     </>
   );
@@ -1417,13 +1481,30 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
     upd({ stories: lat.stories.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
   const setLine = (i: number, patch: Partial<LateralSpec["lines"][number]>) =>
     upd({ lines: lat.lines.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
+  const drawn = (kinds: MemberSpec["kind"][]) => p.members.some((m) => m.plan && kinds.includes(m.kind));
+  const auto = !!lat.fromModel;
+  const take = () => set((x) => follow(x, takeLateral(x)).project);
   return (
     <Collapsible open title={`Lateral — seismic, wind, wall lines (${lat.enabled ? "on" : "off"})`}>
       <Check
         checked={lat.enabled}
-        onChange={(v) => upd({ enabled: v })}
+        onChange={(v) => (v && !lat.lines.length && drawn(["shearWall"]) ? take() : upd({ enabled: v }))}
         label="Run the lateral analysis (shear walls need it)"
       />
+      {auto || drawn(["wall", "shearWall", "masonryWall"]) ? (
+        <>
+          <Check
+            checked={auto}
+            onChange={(v) => (v ? take() : upd({ fromModel: undefined }))}
+            label="Take plan size, stories, weights and wall lines from the 3D model"
+          />
+          <Hint>
+            {auto
+              ? "They follow the model: move a wall and its line, tributary width, shear and hold-down force change with it. Turn this off to type them."
+              : "Replaces the plan size, stories, area and wall weights and wall lines below with those of the drawn walls, floors and roof. Lump weights stay."}
+          </Hint>
+        </>
+      ) : null}
       <Field label="Seismic force-resisting system">
         <Select
           value={lat.system}
@@ -1448,24 +1529,36 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         label="Drift limit 0.025 h_sx (≤ 4 stories, systems accommodate drift, Table 12.12-1)"
       />
       <div className="text-xs font-semibold text-muted-foreground">Building geometry</div>
+      {auto ? (
+        <div className="text-xs">
+          {fmtFtIn(lat.Lx)} along X by {fmtFtIn(lat.Ly)} along Y, ridge along {lat.ridge}, slope {fmt(lat.pitch, 1)} in
+          12, roof rise {fmtFtIn(lat.roofRise)}
+          {lat.stories.map((s) => (s.plan ? `; ${s.name} ${fmtFtIn(s.plan.Lx)} by ${fmtFtIn(s.plan.Ly)}` : ""))}
+        </div>
+      ) : (
+        <Grid cols={3}>
+          <Field label="L_x (ft)">
+            <NumberInput value={lat.Lx} min={1} onChange={(v) => upd({ Lx: v ?? lat.Lx })} />
+          </Field>
+          <Field label="L_y (ft)">
+            <NumberInput value={lat.Ly} min={1} onChange={(v) => upd({ Ly: v ?? lat.Ly })} />
+          </Field>
+          <Field label="Ridge along">
+            <Select value={lat.ridge} options={["X", "Y"] as const} onChange={(v) => upd({ ridge: v })} />
+          </Field>
+        </Grid>
+      )}
       <Grid cols={3}>
-        <Field label="L_x (ft)">
-          <NumberInput value={lat.Lx} min={1} onChange={(v) => upd({ Lx: v ?? lat.Lx })} />
-        </Field>
-        <Field label="L_y (ft)">
-          <NumberInput value={lat.Ly} min={1} onChange={(v) => upd({ Ly: v ?? lat.Ly })} />
-        </Field>
-        <Field label="Ridge along">
-          <Select value={lat.ridge} options={["X", "Y"] as const} onChange={(v) => upd({ ridge: v })} />
-        </Field>
-      </Grid>
-      <Grid cols={3}>
-        <Field label="Pitch (in 12)">
-          <NumberInput value={lat.pitch} min={0} onChange={(v) => upd({ pitch: v ?? 4 })} />
-        </Field>
-        <Field label="Roof rise (ft)">
-          <NumberInput value={lat.roofRise} min={0} onChange={(v) => upd({ roofRise: v ?? 0 })} />
-        </Field>
+        {auto ? null : (
+          <>
+            <Field label="Pitch (in 12)">
+              <NumberInput value={lat.pitch} min={0} onChange={(v) => upd({ pitch: v ?? 4 })} />
+            </Field>
+            <Field label="Roof rise (ft)">
+              <NumberInput value={lat.roofRise} min={0} onChange={(v) => upd({ roofRise: v ?? 0 })} />
+            </Field>
+          </>
+        )}
         <Field label="K_e">
           <NumberInput value={lat.Ke} min={0.5} onChange={(v) => upd({ Ke: v ?? 1 })} />
         </Field>
@@ -1478,7 +1571,11 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
               <TextInput value={st.name} onChange={(v) => setStory(i, { name: v })} />
             </Field>
             <Field label="Height (ft)">
-              <NumberInput value={st.height} min={1} onChange={(v) => setStory(i, { height: v ?? st.height })} />
+              {auto ? (
+                <span className="py-1">{fmtFtIn(st.height)}</span>
+              ) : (
+                <NumberInput value={st.height} min={1} onChange={(v) => setStory(i, { height: v ?? st.height })} />
+              )}
             </Field>
             {lat.distribution === "semirigid" ? (
               <Field label="Diaphragm G_a (kips/in)" hint="SDPWS Table 4.2A, diaphragm above this story">
@@ -1490,43 +1587,56 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
                 />
               </Field>
             ) : null}
-            <SmallButton
-              title="Regenerate weights from the geometry"
-              onClick={() => setStory(i, { items: generateWeights(p, lat, i) })}
-            >
-              ↻ weights
-            </SmallButton>
-          </Grid>
-          {st.items.map((it, k) => (
-            <Grid key={k} cols={4}>
-              <TextInput
-                value={it.label}
-                onChange={(v) => setStory(i, { items: st.items.map((y, j) => (j === k ? { ...y, label: v } : y)) })}
-              />
-              <NumberInput
-                value={it.kind === "lump" ? it.W : it.qty}
-                min={0}
-                onChange={(v) =>
-                  setStory(i, {
-                    items: st.items.map((y, j) =>
-                      j === k ? (y.kind === "lump" ? { ...y, W: v ?? 0 } : { ...y, qty: v ?? 0 }) : y,
-                    ),
-                  })
-                }
-              />
-              <span className="self-center text-muted-foreground">
-                {it.kind === "area" ? "ft²" : it.kind === "wall" ? `ft × ${it.height ?? 0} ft` : "lb"}{" "}
-                {it.assemblyId ?? (it.psf !== undefined ? `${it.psf} psf` : "")}
-              </span>
+            {auto ? null : (
               <SmallButton
-                tone="danger"
-                title="Remove"
-                onClick={() => setStory(i, { items: st.items.filter((_, j) => j !== k) })}
+                title="Regenerate weights from the geometry"
+                onClick={() => setStory(i, { items: generateWeights(p, lat, i) })}
               >
-                ✕
+                ↻ weights
               </SmallButton>
-            </Grid>
-          ))}
+            )}
+          </Grid>
+          {st.items.map((it, k) =>
+            auto && it.fromModel ? (
+              <div key={k} className="flex justify-between gap-2 border-b border-border/50 pb-1">
+                <span>{it.label}</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {fmt(it.qty, it.kind === "area" ? 0 : 1)}{" "}
+                  {it.kind === "area" ? "ft²" : `ft × ${fmt(it.height ?? 0, 2)} ft`}
+                  {it.assemblyId ? "" : ` × ${fmt(it.psf ?? 0, 1)} psf`}
+                </span>
+              </div>
+            ) : (
+              <Grid key={k} cols={4}>
+                <TextInput
+                  value={it.label}
+                  onChange={(v) => setStory(i, { items: st.items.map((y, j) => (j === k ? { ...y, label: v } : y)) })}
+                />
+                <NumberInput
+                  value={it.kind === "lump" ? it.W : it.qty}
+                  min={0}
+                  onChange={(v) =>
+                    setStory(i, {
+                      items: st.items.map((y, j) =>
+                        j === k ? (y.kind === "lump" ? { ...y, W: v ?? 0 } : { ...y, qty: v ?? 0 }) : y,
+                      ),
+                    })
+                  }
+                />
+                <span className="self-center text-muted-foreground">
+                  {it.kind === "area" ? "ft²" : it.kind === "wall" ? `ft × ${it.height ?? 0} ft` : "lb"}{" "}
+                  {it.assemblyId ?? (it.psf !== undefined ? `${it.psf} psf` : "")}
+                </span>
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => setStory(i, { items: st.items.filter((_, j) => j !== k) })}
+                >
+                  ✕
+                </SmallButton>
+              </Grid>
+            ),
+          )}
           <AddButton
             onClick={() =>
               setStory(i, { items: [...st.items, { label: "Additional weight", kind: "lump", qty: 0, W: 1000 }] })
@@ -1536,25 +1646,27 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
           </AddButton>
         </div>
       ))}
-      <Grid>
-        <AddButton
-          onClick={() =>
-            upd({
-              stories: [
-                ...lat.stories,
-                { id: newId("st"), name: `Story ${lat.stories.length + 1}`, height: 9, items: [] },
-              ],
-            })
-          }
-        >
-          + Add story
-        </AddButton>
-        {lat.stories.length > 1 ? (
-          <AddButton onClick={() => upd({ stories: lat.stories.slice(0, -1) })}>− Remove top story</AddButton>
-        ) : (
-          <span />
-        )}
-      </Grid>
+      {auto ? null : (
+        <Grid>
+          <AddButton
+            onClick={() =>
+              upd({
+                stories: [
+                  ...lat.stories,
+                  { id: newId("st"), name: `Story ${lat.stories.length + 1}`, height: 9, items: [] },
+                ],
+              })
+            }
+          >
+            + Add story
+          </AddButton>
+          {lat.stories.length > 1 ? (
+            <AddButton onClick={() => upd({ stories: lat.stories.slice(0, -1) })}>− Remove top story</AddButton>
+          ) : (
+            <span />
+          )}
+        </Grid>
+      )}
       <Grid>
         <Field label="Seismic procedure">
           <Select
@@ -1585,13 +1697,13 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             options={[
               { value: "flexible", label: "Flexible (tributary)" },
               { value: "rigid", label: "Rigid with torsion" },
-              { value: "envelope", label: "Envelope of both" },
+              { value: "envelope", label: "Larger of flexible and rigid" },
               { value: "semirigid", label: "Semi-rigid (diaphragm G_a per story)" },
             ]}
             onChange={(v) => upd({ distribution: v })}
           />
         </Field>
-        <Field label="Centre of mass x (ft)" hint="blank = plan centre">
+        <Field label="Center of mass x (ft)" hint="blank = plan center">
           <NumberInput
             value={lat.com?.x}
             allowEmpty
@@ -1599,7 +1711,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             onChange={(v) => upd({ com: v === undefined ? undefined : { x: v, y: lat.com?.y ?? lat.Ly / 2 } })}
           />
         </Field>
-        <Field label="Centre of mass y (ft)">
+        <Field label="Center of mass y (ft)">
           <NumberInput
             value={lat.com?.y}
             allowEmpty
@@ -1609,33 +1721,44 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         </Field>
       </Grid>
       <div className="text-xs font-semibold text-muted-foreground">Wall lines</div>
-      {lat.lines.map((l, i) => (
-        <div key={l.id} className="space-y-1">
-          <Grid cols={4}>
+      {lat.lines.map((l, i) =>
+        auto && l.start !== undefined ? (
+          <div key={l.id} className="space-y-0.5 text-xs">
             <TextInput value={l.name} onChange={(v) => setLine(i, { name: v })} />
-            <div className="flex gap-1">
-              <Select
-                value={l.storyId}
-                options={lat.stories.map((s) => ({ value: s.id, label: s.name }))}
-                onChange={(v) => setLine(i, { storyId: v })}
-              />
-              <Select value={l.dir} options={["X", "Y"] as const} onChange={(v) => setLine(i, { dir: v })} />
+            <div className="tabular-nums text-muted-foreground">
+              {l.dir === "X" ? "y" : "x"} ={" "}
+              {fmtFtIn((l.pos ?? 0) + ((l.dir === "X" ? lat.origin?.y : lat.origin?.x) ?? 0))}, {fmtFtIn(l.trib)}{" "}
+              tributary: {p.members.flatMap((m) => (onLine(m, l.id) ? [m.mark] : [])).join(", ")}
             </div>
-            <NumberInput value={l.pos} allowEmpty min={0} onChange={(v) => setLine(i, { pos: v })} />
-            <div className="flex gap-1">
-              <NumberInput value={l.trib} min={0.5} onChange={(v) => setLine(i, { trib: v ?? l.trib })} />
-              <SmallButton
-                tone="danger"
-                title="Remove"
-                onClick={() => upd({ lines: lat.lines.filter((_, j) => j !== i) })}
-              >
-                ✕
-              </SmallButton>
-            </div>
-          </Grid>
-          <LineOpenings line={l} onChange={(patch) => setLine(i, patch)} />
-        </div>
-      ))}
+          </div>
+        ) : (
+          <div key={l.id} className="space-y-1">
+            <Grid cols={4}>
+              <TextInput value={l.name} onChange={(v) => setLine(i, { name: v })} />
+              <div className="flex gap-1">
+                <Select
+                  value={l.storyId}
+                  options={lat.stories.map((s) => ({ value: s.id, label: s.name }))}
+                  onChange={(v) => setLine(i, { storyId: v })}
+                />
+                <Select value={l.dir} options={["X", "Y"] as const} onChange={(v) => setLine(i, { dir: v })} />
+              </div>
+              <NumberInput value={l.pos} allowEmpty min={0} onChange={(v) => setLine(i, { pos: v })} />
+              <div className="flex gap-1">
+                <NumberInput value={l.trib} min={0.5} onChange={(v) => setLine(i, { trib: v ?? l.trib })} />
+                <SmallButton
+                  tone="danger"
+                  title="Remove"
+                  onClick={() => upd({ lines: lat.lines.filter((_, j) => j !== i) })}
+                >
+                  ✕
+                </SmallButton>
+              </div>
+            </Grid>
+            <LineOpenings line={l} onChange={(patch) => setLine(i, patch)} />
+          </div>
+        ),
+      )}
       <AddButton
         onClick={() =>
           upd({
@@ -1649,6 +1772,9 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
         + Add wall line
       </AddButton>
       <Hint>
+        {auto
+          ? "The shear walls that stand in one line make a wall line. Add one here only for a line without a drawn shear wall, as a portal frame. "
+          : ""}
         Name · story / direction (forces along X or Y) · plan position (ft: y of an X line, x of a Y line) · tributary
         width (ft, used when positions are blank). With positions on every line of a story and direction, tributary
         widths are computed and diaphragms, collectors and the rigid option become available.

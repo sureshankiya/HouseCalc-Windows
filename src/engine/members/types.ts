@@ -43,7 +43,12 @@ export type MemberKind =
   | "crawlSpace"
   | "beamBearing"
   | "angleBrace"
-  | "connection";
+  | "connection"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade"
+  | "stair";
 
 export interface MemberReaction {
   support: number;
@@ -54,11 +59,15 @@ export interface MemberReaction {
   byType: LoadVector;
   /** reaction per foot of supporting member for repetitive members (lb / spacing), plf */
   perFoot?: LoadVector;
+  /** W of the reaction when the roof wind pushes down (byType.W is the uplift), lb and plf */
+  Wdown?: { P: number; w?: number };
   maxDown: number;
   maxDownCombo: string;
   /** most negative (uplift) net reaction over the combinations, lb */
   minNet: number;
   minNetCombo: string;
+  /** a point load come down a masonry or concrete wall: the length of wall it has spread over, ft */
+  over?: number;
 }
 
 export interface MemberAlternatives {

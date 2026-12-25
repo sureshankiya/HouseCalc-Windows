@@ -29,6 +29,14 @@ export const DC = {
   tint: 0.16,
 } as const;
 
+export const LOAD_NAME: Record<LoadType, string> = {
+  D: "Dead",
+  L: "Live",
+  Lr: "Roof live",
+  S: "Snow",
+  W: "Wind",
+  E: "Seismic",
+};
 /** load colour by type (each load is labelled with its type) */
 export const LOAD_COLOR: Record<LoadType, string> = {
   D: "#5b6b7f",

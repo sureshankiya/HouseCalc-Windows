@@ -22,7 +22,7 @@ import { designDiaphragm, type DiaphragmDemand } from "@/engine/members/diaphrag
 import { designTransfer } from "@/engine/members/transfer";
 import { designUplift } from "@/engine/members/uplift";
 import { rigidDistribution } from "@/engine/lateral/rigid";
-import { computedTribs } from "@/engine/lateral/analysis";
+import { computedTribs, steppedLineForces } from "@/engine/lateral/analysis";
 import { dowelYieldSingle } from "@/engine/design/dowel";
 import { loadVector } from "@/engine/core/loads";
 
@@ -485,6 +485,42 @@ describe("diaphragms and collectors", () => {
       24,
     );
     expect(t.map((x) => x.trib)).toEqual([5, 12, 7]);
+  });
+  it("a second story over a part of the plan: its own force by its own widths, down on the lines below", () => {
+    const line = (id: string, storyId: string, pos: number) => ({
+      id,
+      name: id,
+      storyId,
+      dir: "X" as const,
+      trib: 1,
+      pos,
+    });
+    const story = (id: string, plan?: { x: number; y: number; Lx: number; Ly: number }) => ({
+      id,
+      name: id,
+      height: 9,
+      items: [],
+      plan,
+    });
+    const at = (upper: number[], depth: number) => {
+      const inp = {
+        Lx: 48,
+        Ly: 44,
+        stories: [story("1"), story("2", { x: 0, y: 0, Lx: 48, Ly: depth })],
+        lines: [
+          ...[0, 28, 44].map((y, i) => line(`L${i + 1}`, "1", y)),
+          ...upper.map((y, i) => line(`U${i + 1}`, "2", y)),
+        ],
+      };
+      const m = steppedLineForces(inp, "X", [4400, 1000]);
+      return Object.fromEntries([...m].map(([k, v]) => [k, Math.round(v * 100) / 100]));
+    };
+    // stacked lines
+    expect(at([0, 28], 28)).toEqual({ U1: 500, U2: 500, L1: 1900, L2: 2700, L3: 800 });
+    // upper line 7 ft from line 1: 3/4 to it and 1/4 to line 2
+    expect(at([7, 28], 28)).toEqual({ U1: 625, U2: 375, L1: 1868.75, L2: 2731.25, L3: 800 });
+    // past the last line: V (1 + 8/16) on it, nothing taken off the next
+    expect(at([28, 52], 52)).toEqual({ U1: 769.23, U2: 230.77, L1: 1400, L2: 2969.23, L3: 1146.15 });
   });
 });
 

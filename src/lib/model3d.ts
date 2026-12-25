@@ -17,17 +17,22 @@
  * Coordinates in ft: X east, Y north, Z up.
  */
 
+import { fmtInFraction } from "@/engine/core/fmt";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { BeamAnalysis, BeamLoad } from "@/engine/analysis/beam";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project, WallSpec } from "@/engine/project/schema";
 import { steelShape, type SteelShape } from "@/engine/data/steel";
+import { AREAS, BEAMS, isTruss, POSTS, ROOF, STANDING } from "./kinds";
+import { buildOther, voidOf, voidsIn, wallParts } from "./memberShapes";
+import { areaBox, rafterLines, roofShapes, type RoofShape } from "./roof";
+export { areaBox, areaCorners } from "./roof";
 
 export type CheckState = "PASS" | "FAIL" | "ERR";
 export type Vec = [number, number, number];
 export type Mat = "wood" | "engineered" | "sheathing" | "gypsum" | "concrete" | "rebar" | "steel" | "masonry";
 
-/** a flat panel (sheathing on a hip roof), a convex polygon */
+/** a flat panel (sheathing of a hip or joined roof, side wall of a dormer), a convex polygon */
 export interface Panel {
   pts: Vec[];
   mat: Mat;
@@ -101,6 +106,8 @@ export interface Analytical {
   lines: [Vec, Vec][];
   /** wall / panel surfaces (closed polygons) */
   surfaces: Vec[][];
+  /** door and window openings in a wall surface: bottom corners, then top corners */
+  openings?: Vec[][];
   supports: { at: Vec; kind: SupportKind; dir?: Vec }[];
   /** moment releases (pinned member ends) */
   releases: Vec[];
@@ -129,6 +136,10 @@ export interface ModelMember {
   /** callout of the result, e.g. "2x10 DF-L No.2 @ 16 in. o.c." */
   callout?: string;
 }
+
+/** two footings drawn on the same piece of concrete: the strip, and the same strip checked under the shear walls */
+export const sameFooting = (a: ModelMember, b: ModelMember) =>
+  (["a", "b"] as const).every((e) => [0, 1].every((i) => Math.abs(a.physical[0][e][i] - b.physical[0][e][i]) < 0.5));
 
 export interface ModelNode {
   n: number;
@@ -163,8 +174,8 @@ export interface Model3D {
 }
 
 export const NODE_TOL = 0.6; // ft: analytical ends closer than this are one node (eccentric seats, plate offsets)
-const IN = 1 / 12;
-const MAX_PARTS = 2000;
+export const IN = 1 / 12;
+export const MAX_PARTS = 2000;
 
 /** actual dressed section of a nominal sawn size, in (NDS Supplement Table 1A / 1B) */
 export function dressed(size: string): { b: number; d: number } | undefined {
@@ -176,7 +187,7 @@ export function dressed(size: string): { b: number; d: number } | undefined {
 }
 
 /** nominal bar diameter, in (#3 … #11) */
-const barDia = (size: string) => {
+export const barDia = (size: string) => {
   const n = Number(size.replace("#", ""));
   return n > 0 ? n / 8 : 0.5;
 };
@@ -196,13 +207,16 @@ const TJI_FLANGE: Record<string, number> = {
   "TJI 360": 2.3125,
   "TJI 560": 3.5,
 };
-const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", ".5").replace("-7/8", ".875"));
+export const ijoistDepth = (depth: string) => parseFloat(depth.replace("-1/2", ".5").replace("-7/8", ".875"));
 
-const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
+export const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export const mul = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k];
+/** depth of a sloped piece straight up over its depth square to the slope: sheathing sits on the rafters */
+const steepness = (run: number, rise: number) => (run > 0 ? Math.hypot(run, rise) / run : 1);
 const lerp = (a: Vec, b: Vec, t: number): Vec => add(a, mul([b[0] - a[0], b[1] - a[1], b[2] - a[2]], t));
 
-const AREA_KINDS = new Set<MemberSpec["kind"]>(["joist", "rafter", "ceilingJoist", "ijoist", "truss", "woodTruss"]);
+/** how far end 2 of a sloped beam is above end 1, ft */
+export const beamRise = (m: MemberSpec, length: number) => (m.kind === "beam" ? ((m.pitch ?? 0) * length) / 12 : 0);
 
 /** the beam analysis and governing diagrams a member result carries, if any */
 export function analysisOf(result: unknown): { analysis: BeamAnalysis; diagrams?: ElementDiagrams } | undefined {
@@ -224,11 +238,12 @@ interface ElementDiagrams {
   Vmax: number[];
   Vmin: number[];
   defl: number[];
+  deflMin?: number[];
   comboLabel: string;
 }
 
 /** diagrams on the element: the governing-combination envelopes, else the unfactored sum of the load types */
-function elementResult(
+export function elementResult(
   analysis: BeamAnalysis,
   diagrams: ElementDiagrams | undefined,
   a: Vec,
@@ -277,7 +292,7 @@ function elementResult(
   };
 }
 
-interface Built {
+export interface Built {
   physical: Stick[];
   panels?: Panel[];
   analytical: Analytical;
@@ -290,8 +305,8 @@ export function sizeTag(m: MemberSpec): string {
     mat.kind === "sawn"
       ? `${mat.plies > 1 ? `(${mat.plies}) ` : ""}${mat.size} ${mat.species} ${mat.grade}`
       : mat.kind === "glulam"
-        ? `${fr(mat.b)}x${fr(mat.d)} GLB ${mat.combo}`
-        : `${mat.plies}-ply ${fr(mat.plyWidth)}x${fr(mat.d)} ${mat.product}`;
+        ? `${fmtInFraction(mat.b)}x${fmtInFraction(mat.d)} GLB ${mat.combo}`
+        : `${mat.plies > 1 ? `(${mat.plies}) ` : ""}${fmtInFraction(mat.plyWidth)}x${fmtInFraction(mat.d)} ${mat.product}`;
   switch (m.kind) {
     case "joist":
     case "rafter":
@@ -317,9 +332,37 @@ export function sizeTag(m: MemberSpec): string {
     case "holdownFooting":
       return `${fr(m.B)}' wide x ${m.h}" strip`;
     case "masonryWall":
-      return `${m.t}" ${m.material === "cmu" ? "CMU" : "concrete"} wall`;
+      return m.material === "cmu" ? `${Math.ceil(m.t)}" CMU wall` : `${fmtInFraction(m.t)}" concrete wall`;
     case "retainingWall":
-      return `${m.stem.t}" ${m.stem.material === "cmu" ? "CMU" : "concrete"} stem, H = ${fr(m.Hr)}'`;
+      return `${m.stem.material === "cmu" ? `${Math.ceil(m.stem.t)}" CMU` : `${fmtInFraction(m.stem.t)}" concrete`} stem, H = ${fr(m.Hr)}'`;
+    case "concreteBeam":
+      return `${fr(m.b)}x${fr(m.h)} conc. (${m.bottom.count}) ${m.bottom.size} bot., (${m.top.count}) ${m.top.size} top`;
+    case "concreteColumn":
+      return `${fr(m.b)}x${fr(m.h)} conc. (${2 * (m.bars.nb + m.bars.nh) - 4}) ${m.bars.size}`;
+    case "concreteSlab":
+      return `${fr(m.h)}" conc. slab, ${m.bottom.size} @ ${m.bottom.spacing}" o.c.`;
+    case "slabOnGrade":
+      return `${fr(m.h)}" slab on grade, ${m.bars.size} @ ${m.bars.spacing}" o.c. e.w.`;
+    case "cfsWall":
+      return `${m.designation} @ ${m.spacing}" o.c.`;
+    case "cfsOpening":
+      return `${m.head.build === "single" ? "" : "(2) "}${m.head.designation} header`;
+    case "purlin":
+      return `${fr(m.D)}${m.shape}${fr(m.B)}x${m.t.toFixed(3)} @ ${fr(m.spacing)}' o.c.`;
+    case "steelTruss":
+      return `Steel truss @ ${fr(m.spacing)}' o.c.`;
+    case "ledger":
+      return `${m.ledger.size} ${m.ledger.species} ${m.ledger.grade} ledger, ${fmtInFraction(m.fastener.D)}" ${m.fastener.type === "bolt" ? "bolts" : "lags"} @ ${m.fastener.spacing}" o.c.`;
+    case "lintel":
+      return `${fr(m.b)}x${fr(m.h)} conc. lintel, (${m.bars.count}) ${m.bars.size}`;
+    case "guardPost":
+      return `${m.post.size} ${m.post.species} ${m.post.grade} guard post`;
+    case "angleBrace":
+      return `${m.shape} brace`;
+    case "crawlSpace":
+      return `Crawl space, ${fr(m.area)} sf`;
+    case "stair":
+      return `(${m.stringers}) ${wood(m.material)} ${m.cut ? "cut " : ""}stringers`;
     default:
       return "";
   }
@@ -349,12 +392,20 @@ function steelPieces(sh: SteelShape, a: Vec, b: Vec, vertical: boolean, side: Ve
   return [piece(off(up, (D - tf) / 2), B, tf), piece(off(up, -(D - tf) / 2), B, tf), piece(web, tw, D - 2 * tf)];
 }
 
-const emptyAnalytical = (): Analytical => ({ lines: [], surfaces: [], supports: [], releases: [], reactions: [] });
+export const emptyAnalytical = (): Analytical => ({
+  lines: [],
+  surfaces: [],
+  supports: [],
+  releases: [],
+  reactions: [],
+});
 
 /** placed beams and bearing walls, so walls do not draw a header a beam member already is and shear walls on a bearing wall are not framed twice */
 export interface PlanContext {
   beams: { a: [number, number]; b: [number, number]; top: number; depth: number }[];
-  walls: { a: [number, number]; b: [number, number]; z: number }[];
+  walls: { a: [number, number]; b: [number, number]; z: number; top?: number; t?: number; stud?: boolean }[];
+  /** openings a lintel or a framed opening makes in a wall; z0 open: down to the base of the wall */
+  voids?: { a: [number, number]; b: [number, number]; z0?: number; z1: number }[];
 }
 
 /** distance of p from the line through a, b and its position along it, ft */
@@ -371,7 +422,7 @@ const onLine = (p: [number, number], a: [number, number], b: [number, number]) =
  * their sheathing on the face away from it).
  */
 export function buildMember(
-  m: MemberSpec,
+  m: Placed,
   result: unknown,
   center: [number, number],
   ctx: PlanContext = { beams: [], walls: [] },
@@ -388,6 +439,8 @@ export function buildMember(
   const res = result as
     { reactions?: { x: number; maxDown: number; maxDownCombo: string; perFoot?: unknown }[] } | undefined;
   const rx = res?.reactions ?? [];
+  const other = buildOther(m, result, ctx);
+  if (other) return other;
 
   if (m.kind === "post") {
     const s = woodSection(m.material);
@@ -526,7 +579,7 @@ export function buildMember(
     const host =
       m.kind === "shearWall" &&
       ctx.walls.find((w) => {
-        if (Math.abs(w.z - z) > 0.1) return false;
+        if (!w.stud || Math.abs(w.z - z) > 0.1) return false;
         const p1 = onLine([x1, y1], w.a, w.b);
         const p2 = onLine([x2, y2], w.a, w.b);
         return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) > -0.5 && Math.max(p1.s, p2.s) < p1.len + 0.5;
@@ -552,10 +605,14 @@ export function buildMember(
       const beam = ctx.beams.find((bm) => {
         const p1 = onLine(bm.a, [x1, y1], [x2, y2]);
         const p2 = onLine(bm.b, [x1, y1], [x2, y2]);
-        return p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) < o.x2 && Math.max(p1.s, p2.s) > o.x1;
+        // of this story: a header over the same opening in the wall above or below is not this one's
+        const inHeight = bm.top > z + 0.5 && bm.top < z + H + 0.5;
+        return inHeight && p1.off < 0.5 && p2.off < 0.5 && Math.min(p1.s, p2.s) < o.x2 && Math.max(p1.s, p2.s) > o.x1;
       });
       const hd = beam ? beam.depth : (dressed(o.header ?? "4x8")?.d ?? 7.25) * IN;
       const head = beam ? beam.top - beam.depth : z + nb * P + (o.head ?? 6.833);
+      const base = o.type === "window" ? z + nb * P + (o.sill ?? 0) : z;
+      (an.openings ??= []).push([at(o.x1, base), at(o.x2, base), at(o.x2, head), at(o.x1, head)]);
       if (!beam) physical.push({ a: at(o.x1, head + hd / 2), b: at(o.x2, head + hd / 2), w: t, d: hd, mat: "wood" });
       for (let s = o.x1 + spacing; s < o.x2; s += spacing) if (head + hd < zs1 - 0.1) studAt(s, zs1, head + hd);
       if (o.type === "window" && (o.sill ?? 0) > 0) {
@@ -695,7 +752,11 @@ export function buildMember(
     const t = (m.kind === "masonryWall" ? m.t : m.stem.t) * IN;
     const H = m.kind === "masonryWall" ? m.h + (m.parapet ?? 0) : m.stem.height;
     const mat: Mat = (m.kind === "masonryWall" ? m.material : m.stem.material) === "cmu" ? "masonry" : "concrete";
-    physical.push({ a: at(0, z + H / 2), b: at(len, z + H / 2), w: t, d: H, mat });
+    const voids = voidsIn(ctx, [x1, y1], u, len, z, H);
+    for (const [s0, s1, z0, z1] of wallParts(len, H, voids))
+      physical.push({ a: at(s0, z + (z0 + z1) / 2), b: at(s1, z + (z0 + z1) / 2), w: t, d: z1 - z0, mat });
+    for (const v of voids)
+      (an.openings ??= []).push([at(v.s0, z + v.z0), at(v.s1, z + v.z0), at(v.s1, z + v.z1), at(v.s0, z + v.z1)]);
     // vertical bars (a retaining wall's toward the soil face when offset)
     const vd = barDia(vert.size) * IN;
     const faces =
@@ -707,7 +768,16 @@ export function buildMember(
     const zb = m.kind === "retainingWall" ? z - m.footing.h * IN + m.footing.coverBottom * IN : z;
     for (let s = (vert.spacing * IN) / 2; s < len && physical.length < MAX_PARTS; s += vert.spacing * IN)
       for (const f of faces)
-        physical.push({ a: at(s, zb, f), b: at(s, z + H - 2 * IN, f), w: vd, d: vd, yaw, mat: "rebar" });
+        for (const [s0, s1, z0, z1] of voids.length ? wallParts(len, H, voids) : [[0, len, 0, H]])
+          if (s >= s0 && s < s1)
+            physical.push({
+              a: at(s, z0 ? z + z0 + 2 * IN : zb, f),
+              b: at(s, z + z1 - 2 * IN, f),
+              w: vd,
+              d: vd,
+              yaw,
+              mat: "rebar",
+            });
     an.surfaces.push([at(0, z), at(len, z), at(len, z + H), at(0, z + H)]);
     an.lines.push([at(len / 2, z), at(len / 2, z + H)]);
     if (m.kind === "retainingWall") {
@@ -753,17 +823,19 @@ export function buildMember(
     const b = s.b * IN;
     const d = s.d * IN;
     const zc = z - d / 2;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const up = beamRise(m, len);
     physical.push({
       a: [x1, y1, zc],
-      b: [x2, y2, zc],
+      b: [x2, y2, zc + up],
       w: b,
       d,
       mat: m.material.kind === "sawn" ? "wood" : "engineered",
     });
-    const len = Math.hypot(x2 - x1, y2 - y1);
     const total = ana?.analysis.totalLength ?? len;
-    const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc];
-    const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, 0] : [1, 0, 0];
+    const c: Vec = [(x1 + x2) / 2, (y1 + y2) / 2, zc + up / 2];
+    // per horizontal ft: the design span of a sloped beam is its horizontal projection
+    const u: Vec = len > 0 ? [(x2 - x1) / len, (y2 - y1) / len, up / len] : [1, 0, 0];
     // the design span starts at s0 along the plan line when given, else it is centred on the line
     const a = pl.s0 !== undefined ? add([x1, y1, zc], mul(u, pl.s0)) : add(c, mul(u, -total / 2));
     const e = add(a, mul(u, total));
@@ -781,22 +853,24 @@ export function buildMember(
     return { physical, analytical: an };
   }
 
-  if (!AREA_KINDS.has(m.kind)) return undefined;
+  if (!AREAS.has(m.kind)) return undefined;
 
   // framing area: one member at each spacing across the rectangle, spanning along dir
-  const dir = pl.dir ?? (Math.abs(x2 - x1) >= Math.abs(y2 - y1) ? "X" : "Y");
+  const box = areaBox(pl, [x1, y1], [x2, y2]);
   const spacingIn = "spacing" in m && m.spacing > 0 ? m.spacing : 24;
-  const [s0, s1] = dir === "X" ? [Math.min(x1, x2), Math.max(x1, x2)] : [Math.min(y1, y2), Math.max(y1, y2)];
-  const [c0, c1] = dir === "X" ? [Math.min(y1, y2), Math.max(y1, y2)] : [Math.min(x1, x2), Math.max(x1, x2)];
-  const P3 = (s: number, c: number, zz: number): Vec => (dir === "X" ? [s, c, zz] : [c, s, zz]);
+  const [s0, s1] = box.s;
+  const [c0, c1] = box.c;
+  const P3 = (s: number, c: number, zz: number): Vec => [...box.at(s, c), zz];
   const n = Math.min(400, Math.floor((c1 - c0) / (spacingIn * IN) + 1e-6) + 1);
   const cs = Array.from({ length: n }, (_, i) => Math.min(c0 + i * spacingIn * IN, c1));
   const rep = cs[Math.floor((n - 1) / 2)];
   const rise = pl.rise ?? 0;
+  /** eave overhang drawn past the plate, ft (the analytical line stays plate to ridge) */
+  const eave = rise > 0 && (m.kind === "rafter" || m.kind === "woodTruss") ? m.overhang : 0;
   const mid = (s0 + s1) / 2;
   const span = s1 - s0;
 
-  if (m.kind === "truss" || m.kind === "woodTruss") {
+  if (isTruss(m)) {
     const ch = 3.5 * IN;
     const w = 1.5 * IN;
     const top = (s: number) => z + rise * (1 - Math.abs(s - mid) / (span / 2));
@@ -820,21 +894,25 @@ export function buildMember(
         [peak, b2],
         [b2, q3],
       ];
-      members.forEach(([a, b], i) => physical.push({ a, b, w, d: i < 3 ? ch : 2.5 * IN, mat: "wood" }));
+      // the top chords run on over the eaves
+      const tail = (heel: Vec) => (eave ? lerp(heel, peak, -eave / (span / 2)) : heel);
+      const drawn: [Vec, Vec][] = [[tail(heelL), peak], [peak, tail(heelR)], ...members.slice(2)];
+      drawn.forEach(([a, b], i) => physical.push({ a, b, w, d: i < 3 ? ch : 2.5 * IN, mat: "wood" }));
       if (c === rep || n <= 3) an.lines.push(...members);
       else an.lines.push([heelL, peak], [peak, heelR], [heelL, heelR]);
     }
     // roof sheathing on the two slopes
     const cm = (c0 + c1) / 2;
     const th = 0.625 * IN;
+    const over = (ch / 2) * (1 + steepness(span / 2, rise)) + th;
     if (rise > 0)
       for (const [sa, sb] of [
-        [s0, mid],
-        [mid, s1],
+        [s0 - eave, mid],
+        [mid, s1 + eave],
       ])
         physical.push({
-          a: P3(sa, cm, top(sa) + ch + th),
-          b: P3(sb, cm, top(sb) + ch + th),
+          a: P3(sa, cm, top(sa) + over),
+          b: P3(sb, cm, top(sb) + over),
           w: c1 - c0,
           d: th,
           mat: "sheathing",
@@ -849,69 +927,64 @@ export function buildMember(
     return { physical, analytical: an };
   }
 
-  if (m.kind === "rafter" && rise > 0 && pl.roof === "hip") {
-    // hip roof, same pitch all round: commons, jacks on the four slopes, hips, ridge, four sheathing planes
-    const sec = dressed(m.size) ?? { b: 1.5, d: 7.25 };
-    const b = sec.b * IN;
-    const d = sec.d * IN;
-    const half = span / 2;
-    const cl = c1 - c0;
-    const hm = Math.min(half, cl / 2);
-    const H = (s: number, c: number) => z - d / 2 + rise * Math.min(1, Math.min(s - s0, s1 - s, c - c0, c1 - c) / half);
-    const P = (s: number, c: number, lift = 0) => P3(s, c, H(s, c) + lift);
-    const piece = (sa: number, ca: number, sb: number, cb: number, dd = d) => {
-      const a = P(sa, ca);
-      const e = P(sb, cb);
-      if (physical.length < MAX_PARTS) physical.push({ a, b: e, w: b, d: dd, mat: "wood" });
-      an.lines.push([a, e]);
+  if (m.slopes) {
+    // a hip roof, or one joined to another: the rafters of each piece of its slopes, hips and ridge of a ridge
+    // board roof (beams are members of their own), sheathing, side walls of a dormer
+    const sec = dressed((m as { size: string }).size) ?? { b: 1.5, d: 7.25 };
+    const [b, d] = [sec.b * IN, sec.d * IN];
+    const down = (v: Vec, by = d / 2): Vec => [v[0], v[1], v[2] - by];
+    const piece = (a: Vec, e: Vec, dd = d, from = a) => {
+      if (physical.length < MAX_PARTS) physical.push({ a: down(from), b: down(e), w: b, d: dd, mat: "wood" });
+      an.lines.push([down(a), down(e)]);
     };
-    const sp = spacingIn * IN;
-    for (const c of cs) {
-      const reach = Math.min(half, c - c0, c1 - c);
-      if (reach < sp / 2) continue;
-      piece(s0, c, s0 + reach, c);
-      piece(s1, c, s1 - reach, c);
-    }
-    for (let s = s0 + sp; s < s1 - sp / 2; s += sp) {
-      const reach = Math.min(s - s0, s1 - s, cl / 2);
-      piece(s, c0, s, c0 + reach);
-      piece(s, c1, s, c1 - reach);
-    }
-    const hd = d + 2 * IN;
-    piece(s0, c0, s0 + hm, c0 + hm, hd);
-    piece(s1, c0, s1 - hm, c0 + hm, hd);
-    piece(s0, c1, s0 + hm, c1 - hm, hd);
-    piece(s1, c1, s1 - hm, c1 - hm, hd);
-    if (cl > span) piece(mid, c0 + half, mid, c1 - half, hd);
+    /** a point at the plate carried out over the eave along a piece rising from it, `run` ft across the slope */
+    const past = (lo: Vec, hi: Vec, run: number): Vec => (run > 0.01 ? lerp(lo, hi, -oh / run) : lo);
+    const oh = m.kind === "rafter" ? m.overhang : 0;
+    const flat = (p: Vec, q: Vec) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const eaves = m.slopes.cells.filter((c) => oh && c.lower === "eave" && c.seat === undefined);
+    const panels: Panel[] = [];
+    const panel = (pts: Vec[]) => {
+      const q = pts.filter((v, i) => Math.hypot(...v.map((x, k) => x - pts.at(i - 1)![k])) > 0.01);
+      if (q.length > 2) panels.push({ pts: q, mat: "sheathing" });
+    };
     const th = 0.625 * IN;
-    const lift = d / 2 + th;
-    const panels: Panel[] = [
-      [
-        [s0, c0],
-        [s0, c1],
-        [s0 + hm, c1 - hm],
-        [s0 + hm, c0 + hm],
-      ],
-      [
-        [s1, c1],
-        [s1, c0],
-        [s1 - hm, c0 + hm],
-        [s1 - hm, c1 - hm],
-      ],
-      [
-        [s1, c0],
-        [s0, c0],
-        [s0 + hm, c0 + hm],
-        [s1 - hm, c0 + hm],
-      ],
-      [
-        [s0, c1],
-        [s1, c1],
-        [s1 - hm, c1 - hm],
-        [s0 + hm, c1 - hm],
-      ],
-    ].map((q) => ({ pts: q.map(([s, c]) => P(s, c, lift)), mat: "sheathing" as const }));
-    an.supports.push({ at: P3(s0, rep, z - d / 2), kind: "pin" }, { at: P3(s1, rep, z - d / 2), kind: "roller" });
+    const boards = m.kind === "rafter" && m.ridge === "board";
+    const drawn = new Set<string>();
+    for (const [a, e] of rafterLines(m.slopes.cells, spacingIn / 12)) {
+      const atEave = eaves.some(({ lo: [p, q] }) => Math.abs(flat(p, a) + flat(a, q) - flat(p, q)) < 0.02);
+      piece(a, e, d, atEave ? past(a, e, flat(a, e)) : a);
+    }
+    for (const c of m.slopes.cells) {
+      const { lo, hi, lower, upper, len } = c;
+      const i = len[0] > len[1] ? 0 : 1;
+      // shortcut: the sheathing of two eaves overlaps by a triangle at an inside corner; clip it at the valley if areas must be exact
+      const foot = eaves.includes(c)
+        ? ([0, 1] as const).map((k) => {
+            // a hip comes down to this corner: the edge runs out along it
+            if (len[k] < 0.05) return past(lo[k], hi[1 - k], len[1 - k]);
+            return past(lo[k], hi[k], len[k]);
+          })
+        : lo;
+      if (boards)
+        for (const [edge, q] of [
+          [lower, lo],
+          [upper, hi],
+        ] as const) {
+          const id = [...q]
+            .map((e) => e.map((x) => Math.round(x * 100)).join())
+            .sort()
+            .join();
+          if (!["hip", "ridge", "valley"].includes(edge) || drawn.has(id)) continue;
+          drawn.add(id);
+          const k = edge === "hip" && eaves.includes(c) ? len.findIndex((v) => v < 0.05) : -1;
+          if (k < 0) piece(...q, d + 2 * IN);
+          else piece(q[k], q[1 - k], d + 2 * IN, foot[k]);
+        }
+      const over = th + (d / 2) * (steepness(len[i], hi[i][2] - lo[i][2]) - 1);
+      panel([foot[0], foot[1], hi[1], hi[0]].map((q) => down(q, -over)));
+      if (lower === "eave") an.supports.push({ at: down(lerp(lo[0], lo[1], 0.5), d), kind: "pin" });
+    }
+    m.slopes.walls.forEach(panel);
     return { physical, panels, analytical: an };
   }
 
@@ -923,26 +996,39 @@ export function buildMember(
   const b = sec.b * IN;
   const d = sec.d * IN;
   const zc = z - d / 2;
-  const slopeZ = (s: number) => (rise > 0 ? zc + rise * (1 - Math.abs(s - mid) / (span / 2)) : zc);
+  const shed = m.kind === "rafter" && rise > 0 && pl.roof === "shed";
+  const lowIsS0 = Math.abs(box.of([x1, y1])[0] - s0) < 0.01;
+  const slopeZ = (s: number) =>
+    shed
+      ? zc + (rise * (lowIsS0 ? s - s0 : s1 - s)) / span
+      : rise > 0
+        ? zc + rise * (1 - Math.abs(s - mid) / (span / 2))
+        : zc;
+  const slopes: [number, number][] =
+    rise > 0 && !shed
+      ? [
+          [s0, mid],
+          [mid, s1],
+        ]
+      : [[s0, s1]];
+  /** a slope with its eave overhang: at the plates, never at the ridge or the high side of a shed */
+  const out = (sa: number, sb: number) => {
+    const at = (s: number, by: number) => ((shed ? (s === s0) === lowIsS0 : s !== mid) ? s + by : s);
+    return [at(sa, -eave), at(sb, eave)];
+  };
   for (const c of cs) {
     if (physical.length > MAX_PARTS) break;
-    const pieces: [number, number][] =
-      rise > 0
-        ? [
-            [s0, mid],
-            [mid, s1],
-          ]
-        : [[s0, s1]];
-    for (const [sa, sb] of pieces) {
+    for (const [sa, sb] of slopes) {
       const a = P3(sa, c, slopeZ(sa));
       const e = P3(sb, c, slopeZ(sb));
+      const [ta, tb] = out(sa, sb);
       if (ij) {
         const fl = 1.375 * IN;
         const off: Vec = [0, 0, d / 2 - fl / 2];
         physical.push({ a: add(a, off), b: add(e, off), w: b, d: fl, mat: "engineered" });
         physical.push({ a: add(a, mul(off, -1)), b: add(e, mul(off, -1)), w: b, d: fl, mat: "engineered" });
         physical.push({ a, b: e, w: 0.375 * IN, d: d - 2 * fl, mat: "sheathing" });
-      } else physical.push({ a, b: e, w: b, d, mat: "wood" });
+      } else physical.push({ a: P3(ta, c, slopeZ(ta)), b: P3(tb, c, slopeZ(tb)), w: b, d, mat: "wood" });
       an.lines.push([a, e]);
     }
   }
@@ -958,7 +1044,7 @@ export function buildMember(
   if (rise > 0) {
     const cm = (c0 + c1) / 2;
     const th = 0.625 * IN;
-    if (m.kind === "rafter" && m.ridge === "board")
+    if (m.kind === "rafter" && m.ridge === "board" && !shed)
       physical.push({
         a: P3(mid, c0, slopeZ(mid)),
         b: P3(mid, c1, slopeZ(mid)),
@@ -966,13 +1052,11 @@ export function buildMember(
         d: d + 2 * IN,
         mat: "wood",
       });
-    for (const [sa, sb] of [
-      [s0, mid],
-      [mid, s1],
-    ])
+    const over = (d / 2) * steepness(slopes[0][1] - slopes[0][0], rise) + th;
+    for (const [sa, sb] of slopes.map((q) => out(...q)))
       physical.push({
-        a: P3(sa, cm, slopeZ(sa) + d / 2 + th),
-        b: P3(sb, cm, slopeZ(sb) + d / 2 + th),
+        a: P3(sa, cm, slopeZ(sa) + over),
+        b: P3(sb, cm, slopeZ(sb) + over),
         w: c1 - c0,
         d: th,
         mat: "sheathing",
@@ -982,7 +1066,7 @@ export function buildMember(
     const total = ana.analysis.totalLength;
     const a = P3(mid - total / 2, rep, zc);
     const e = P3(mid + total / 2, rep, zc);
-    const u: Vec = dir === "X" ? [1, 0, 0] : [0, 1, 0];
+    const u: Vec = [...box.u, 0];
     an.element = elementResult(ana.analysis, ana.diagrams, a, e, true);
     ana.analysis.supports.forEach((sx, i) =>
       an.supports.push({ at: add(a, mul(u, sx)), kind: i === 0 ? "pin" : "roller", dir: u }),
@@ -1019,17 +1103,26 @@ export function mergeNodes(points: Vec[]): ModelNode[] {
   return reps.map((at, i) => ({ n: i + 1, at }));
 }
 
+/** a member at one location; a hip roof or one joined to another with the pieces of its slopes */
+export type Placed = MemberSpec & { slopes?: RoofShape };
+
 /** every placed member, then each further location of a typical member as a copy carrying the same id */
-export function placedMembers(p: Project): MemberSpec[] {
+export function placedMembers(p: Project): Placed[] {
+  const shapes = roofShapes(p);
   return p.members
     .filter((m) => m.plan)
-    .flatMap((m) => [
-      m,
-      ...(m.plan!.also ?? []).map((c) => ({
-        ...m,
-        plan: { ...m.plan!, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, z: c.z ?? m.plan!.z, also: undefined },
-      })),
-    ]);
+    .flatMap((m) =>
+      [
+        m,
+        ...(m.plan!.also ?? []).map((c) => ({
+          ...m,
+          plan: { ...m.plan!, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, z: c.z ?? m.plan!.z, also: undefined },
+        })),
+      ].map((x, k): Placed => {
+        const slopes = shapes.get(`${m.id}#${k}`);
+        return slopes ? { ...x, slopes } : x;
+      }),
+    );
 }
 
 export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | undefined {
@@ -1049,7 +1142,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     ? [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
     : [0, 0];
 
-  const ctx: PlanContext = { beams: [], walls: [] };
+  const ctx: PlanContext = { beams: [], walls: [], voids: [] };
   for (const m of placed) {
     const pl = m.plan!;
     const a: [number, number] = [pl.x1, pl.y1];
@@ -1062,7 +1155,11 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
         /* unknown shape: not drawn */
       }
     }
-    if (m.kind === "wall") ctx.walls.push({ a, b, z: pl.z });
+    if (m.kind === "wall")
+      ctx.walls.push({ a, b, z: pl.z, top: pl.z + m.plateHeight, t: (dressed(m.size)?.d ?? 5.5) * IN, stud: true });
+    if (m.kind === "masonryWall") ctx.walls.push({ a, b, z: pl.z, top: pl.z + m.h, t: m.t * IN });
+    const v = voidOf(m);
+    if (v) ctx.voids!.push(v);
   }
   const members: ModelMember[] = [];
   const seen = new Map<string, number>();
@@ -1109,17 +1206,17 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
     const span = lat.ridge === "X" ? lat.Ly : lat.Lx;
     roof = { ridge: lat.ridge, eave: z, rise: lat.roofRise > 0 ? lat.roofRise : (span / 2) * (lat.pitch / 12) };
 
-    // shortcut: a wall line starts at the plan origin of its axis (the schema stores no start); upgrade when lines get a start coordinate
+    const { x: ox, y: oy } = lat.origin ?? { x: 0, y: 0 };
     for (const l of lat.lines) {
       const st = base.get(l.storyId);
       if (!st) continue;
-      const pos = l.pos ?? 0;
+      const [pos, start] = [l.pos ?? 0, l.start ?? 0];
       lines.push({
         id: l.id,
         label: l.name,
         dir: l.dir,
-        x0: l.dir === "X" ? 0 : pos,
-        y0: l.dir === "X" ? pos : 0,
+        x0: ox + (l.dir === "X" ? start : pos),
+        y0: oy + (l.dir === "X" ? pos : start),
         z0: st.z,
         length: l.length ?? (l.dir === "X" ? lat.Lx : lat.Ly),
         height: st.h,
@@ -1134,7 +1231,7 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
         unplaced.push(m.mark);
         continue;
       }
-      const start = m.x ?? 0;
+      const start = (m.x ?? 0) - (lat.lines.find((l) => l.id === line.id)!.start ?? 0);
       const c = check(m.id);
       shearWalls.push({
         id: m.id,
@@ -1154,8 +1251,10 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       });
     }
   }
-  if (!members.length && !levels.length && !p.grids?.length) return undefined;
-  const framing = lat?.stories.length && roof ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
+  if (!members.length && !levels.length && !p.grids?.length && !p.underlays?.length) return undefined;
+  // a lateral model taken from the drawn members adds nothing to them
+  const framing =
+    lat?.stories.length && roof && !lat.fromModel ? frameLateral(p, design, lines, shearWalls, roof, placed, ctx) : [];
 
   const nodes = mergeNodes(
     members.flatMap((m) => [...m.analytical.lines.flat(), ...m.analytical.supports.map((s) => s.at)]),
@@ -1164,9 +1263,14 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
   const pts: Vec[] = members.flatMap((m) => m.physical.flatMap((s) => [s.a, s.b]));
   // the lateral model's extents only where it is drawn
   if (lat?.stories.length && roof && (framing.length || !members.length))
-    pts.push([0, 0, 0], [lat.Lx, lat.Ly, roof.eave + roof.rise]);
+    pts.push(
+      [lat.origin?.x ?? 0, lat.origin?.y ?? 0, 0],
+      [(lat.origin?.x ?? 0) + lat.Lx, (lat.origin?.y ?? 0) + lat.Ly, roof.eave + roof.rise],
+    );
   // grids only (a model being set up): the grid extents, one story high
   if (!pts.length) for (const g of p.grids ?? []) pts.push([g.x1, g.y1, 0], [g.x2, g.y2, MIN_HEIGHT]);
+  // a plan to trace and no grid yet: a story over its corner (the size of the sheet is in its file)
+  if (!pts.length) for (const u of p.underlays ?? []) pts.push([u.x, u.y, 0], [u.x + 40, u.y + 30, MIN_HEIGHT]);
   const min: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.min(s, v[i]), Infinity)) as Vec;
   const max: Vec = [0, 1, 2].map((i) => pts.reduce((s, v) => Math.max(s, v[i]), -Infinity)) as Vec;
   const memberLevels = p.structures.flatMap((st) =>
@@ -1185,13 +1289,15 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
       const base = on.filter((m) => STANDING.has(m.kind)).map((m) => m.plan!.z);
       // no walls or posts: the underside of the level's framing (top of plate), by its typical piece depth
       const bottoms = members
-        .filter((b) => b.levelId === l.id && AREA_KINDS.has(b.kind))
+        .filter((b) => b.levelId === l.id && AREAS.has(b.kind))
         .map((b) => {
           const pcs = b.physical.filter((st) => st.mat !== "sheathing");
           const count = new Map<number, number>();
           for (const st of pcs) count.set(st.d, (count.get(st.d) ?? 0) + 1);
           const d = [...count].sort((x, y) => y[1] - x[1])[0]?.[0] ?? 0;
-          return pcs.reduce((lo, st) => Math.min(lo, st.a[2], st.b[2]), Infinity) - d / 2;
+          // rafters and trusses at the plate, not at the end of their eave overhang
+          const ends = ROOF.has(b.kind) ? b.analytical.lines.flat() : pcs.flatMap((st) => [st.a, st.b]);
+          return ends.reduce((lo, v) => Math.min(lo, v[2]), Infinity) - d / 2;
         })
         .filter(Number.isFinite);
       const zs = base.length ? base : bottoms.length ? [Math.round(Math.min(...bottoms) * 1000) / 1000] : [];
@@ -1216,8 +1322,6 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
   };
 }
 
-const ROOF_KINDS = new Set<MemberSpec["kind"]>(["rafter", "truss", "woodTruss"]);
-
 /** framing for the physical view from the lateral model (see Model3D.framing) */
 function frameLateral(
   p: Project,
@@ -1229,7 +1333,8 @@ function frameLateral(
   ctx: PlanContext,
 ): ModelMember[] {
   const lat = p.lateral!;
-  const center: [number, number] = [lat.Lx / 2, lat.Ly / 2];
+  const { x: ox, y: oy } = lat.origin ?? { x: 0, y: 0 };
+  const center: [number, number] = [ox + lat.Lx / 2, oy + lat.Ly / 2];
   const out: ModelMember[] = [];
   const add = (m: MemberSpec, label: string, opts?: Parameters<typeof buildMember>[4]) => {
     const o = design?.outcomes.get(m.id);
@@ -1344,10 +1449,10 @@ function frameLateral(
 
   // roof framing over the plan from the rafter / truss member, and the ceiling joists, when none is placed
   const top = Math.max(...lines.map((w) => w.z0 + w.height), roof.eave);
-  const area = { x1: 0, y1: 0, x2: lat.Lx, y2: lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
+  const area = { x1: ox, y1: oy, x2: ox + lat.Lx, y2: oy + lat.Ly, dir: (roof.ridge === "X" ? "Y" : "X") as "X" | "Y" };
   const depth = (size: string) => (dressed(size)?.d ?? 7.25) * IN;
-  if (!placed.some((m) => ROOF_KINDS.has(m.kind))) {
-    const rf = p.members.find((m) => ROOF_KINDS.has(m.kind) && m.status !== "existing");
+  if (!placed.some((m) => ROOF.has(m.kind))) {
+    const rf = p.members.find((m) => ROOF.has(m.kind) && m.status !== "existing");
     if (rf?.kind === "rafter") add({ ...rf, plan: { ...area, z: top + depth(rf.size), rise: roof.rise } }, rf.mark);
     else if (rf) add({ ...rf, plan: { ...area, z: top, rise: roof.rise } }, rf.mark);
   }
@@ -1357,12 +1462,13 @@ function frameLateral(
   if (rb?.kind === "beam" && rr?.kind === "rafter" && !placed.some((m) => m.kind === "beam" && m.role === "ridge")) {
     const zt = top + depth(rr.size) + roof.rise;
     const along: [number, number, number, number] =
-      roof.ridge === "X" ? [0, lat.Ly / 2, lat.Lx, lat.Ly / 2] : [lat.Lx / 2, 0, lat.Lx / 2, lat.Ly];
+      roof.ridge === "X" ? [ox, center[1], ox + lat.Lx, center[1]] : [center[0], oy, center[0], oy + lat.Ly];
     add({ ...rb, plan: { x1: along[0], y1: along[1], x2: along[2], y2: along[3], z: zt } }, rb.mark);
   }
   if (!placed.some((m) => m.kind === "ceilingJoist")) {
     const cj = p.members.find((m) => m.kind === "ceilingJoist" && m.status !== "existing");
-    if (cj?.kind === "ceilingJoist") add({ ...cj, plan: { ...area, x1: 0.125, z: top + depth(cj.size) } }, cj.mark);
+    if (cj?.kind === "ceilingJoist")
+      add({ ...cj, plan: { ...area, x1: ox + 0.125, z: top + depth(cj.size) } }, cj.mark);
   }
 
   // strip footing under the perimeter lines of the lowest story, when no footing is placed
@@ -1371,7 +1477,7 @@ function frameLateral(
     const z0 = Math.min(...lines.map((w) => w.z0));
     if (ft?.kind === "footing")
       for (const w of lines.filter((q) => q.z0 === z0)) {
-        const pos = w.dir === "X" ? w.y0 : w.x0;
+        const pos = w.dir === "X" ? w.y0 - oy : w.x0 - ox;
         if (pos > 0.01 && pos < (w.dir === "X" ? lat.Ly : lat.Lx) - 0.01) continue;
         const [x1, y1] = end(w, 0);
         const [x2, y2] = end(w, w.length);
@@ -1389,17 +1495,16 @@ const fmtR = (v: number) => (Math.round(v * 100) / 100).toFixed(2);
 /** a point along an element, x ft from its start */
 export const alongElement = (e: ElementResult, x: number): Vec => lerp(e.a, e.b, e.total > 0 ? x / e.total : 0);
 
-const STANDING = new Set<MemberSpec["kind"]>(["wall", "shearWall", "post", "steelColumn", "masonryWall"]);
 const LINE_KINDS = new Set<MemberSpec["kind"]>([
+  ...BEAMS,
   "wall",
   "shearWall",
-  "beam",
-  "steelBeam",
   "footing",
   "masonryWall",
+  "cfsWall",
   "retainingWall",
 ]);
-const POINT_KINDS = new Set<MemberSpec["kind"]>(["post", "steelColumn", "footing"]);
+const POINT_KINDS = new Set<MemberSpec["kind"]>([...POSTS, "footing"]);
 
 /** grid lines through the column points and the axis-parallel wall / beam lines (merged within 1 ft) */
 export function gridLines(placed: MemberSpec[], min: Vec, max: Vec): Model3D["grids"] {

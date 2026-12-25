@@ -1,8 +1,31 @@
-import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, markRanges } from "@/engine/core/fmt";
 import { nailDef } from "@/engine/design/dowel";
 import { steelShape } from "@/engine/data/steel";
-import type { PlyConnectionInput } from "@/engine/design/plies";
-import type { AnyResult, Project, ProjectDesign } from "@/engine/project";
+import type { Project, ProjectDesign } from "@/engine/project";
+import {
+  boltEnd,
+  boltSide,
+  brk,
+  cut,
+  deck,
+  Draw,
+  dressed,
+  hangerShape,
+  heads,
+  inch,
+  nail,
+  plyText,
+  screw,
+  up,
+  wallAbove,
+  wallBelow,
+  type Detail,
+  type DetailCat,
+  type Pt,
+  type R,
+} from "./detailKit";
+import * as more from "./memberDetails";
+export { DETAIL_SHEETS, dressed, type Detail, type DetailCat, type Prim, type Pt } from "./detailKit";
 
 /**
  * Details sheets: typical details generated from the calculations (one per designed condition,
@@ -10,251 +33,6 @@ import type { AnyResult, Project, ProjectDesign } from "@/engine/project";
  * report only) plus the engineer's general typical details (GENERAL_DETAILS) for the permit set.
  * The project's selection (project.detailSheets) picks which go on the sheets and on which sheet.
  */
-
-export type Pt = [number, number];
-export type Prim =
-  | { t: "line"; a: Pt; b: Pt; hidden?: boolean }
-  | { t: "rect"; x: number; y: number; w: number; h: number }
-  /** wood member in section (rectangle with a cross) */
-  | { t: "wood"; x: number; y: number; w: number; h: number }
-  /** concrete (outline with stipple) */
-  | { t: "conc"; x: number; y: number; w: number; h: number }
-  /** finish grade with earth hatch below */
-  | { t: "earth"; x1: number; x2: number; y: number }
-  | { t: "circle"; c: Pt; r: number }
-  | { t: "dim"; a: Pt; b: Pt; off: number; text: string };
-
-export interface Detail {
-  title: string;
-  marks: string[];
-  prims: Prim[];
-  /** callouts with a leader to the point they describe */
-  notes: Array<{ text: string; at: Pt }>;
-  /** "*" footnotes under the drawing */
-  foot?: string[];
-  /**
-   * one of the engineer's library details (detailTemplates.json) drawn as issued, N.T.S.; each
-   * pair is [pattern matching a note's text, or "#n" for the template's n-th note, replacement
-   * from the calculations ("" removes the note)]
-   */
-  tpl?: { id: string; text: Array<[string, string]> };
-  /** sheet the detail belongs on */
-  cat?: DetailCat;
-  /** typical detail drawn from one of several members of different size: not to scale */
-  nts?: boolean;
-}
-
-/** detail sheets in the engineer's order and wording (portfolio sets: S-7 TYP. FTG. CONNECTION DETAILS …) */
-export const DETAIL_SHEETS = {
-  foundation: "TYP. FTG. CONNECTION DETAILS",
-  lateral: "TYP. SHEAR WALL & HOLDOWN DETAILS",
-  wall: "TYPICAL WALL FRAMING DETAILS",
-  floor: "FLOOR FRAMING TYP. DETAILS",
-  roof: "ROOF FRAMING TYP. DETAILS",
-  steel: "STEEL CONNECTION DETAILS",
-} as const;
-export type DetailCat = keyof typeof DETAIL_SHEETS;
-
-const inch = (v: number) => `${fmtInFraction(v)}"`;
-const up = (s: string) => s.toUpperCase();
-/** dressed size of a nominal sawn size "2x10" → [1.5, 9.25] */
-export function dressed(size: string): [number, number] {
-  const m = /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/i.exec(size);
-  if (!m) return [3.5, 11.25];
-  const n = [Number(m[1]), Number(m[2])];
-  const timber = n[0] >= 5 && n[1] >= 5;
-  const d = (x: number) => (x <= 1 ? 0.75 : timber || x < 7 ? x - 0.5 : x - 0.75);
-  return [d(n[0]), d(n[1])];
-}
-
-class Draw {
-  prims: Prim[] = [];
-  notes: Detail["notes"] = [];
-  foot: string[] = [];
-  line(a: Pt, b: Pt, hidden = false) {
-    this.prims.push({ t: "line", a, b, hidden });
-  }
-  rect(x: number, y: number, w: number, h: number) {
-    this.prims.push({ t: "rect", x, y, w, h });
-  }
-  wood(x: number, y: number, w: number, h: number) {
-    this.prims.push({ t: "wood", x, y, w, h });
-  }
-  conc(x: number, y: number, w: number, h: number) {
-    this.prims.push({ t: "conc", x, y, w, h });
-  }
-  earth(x1: number, x2: number, y = 0) {
-    if (x2 > x1) this.prims.push({ t: "earth", x1, x2, y });
-  }
-  circle(c: Pt, r: number) {
-    this.prims.push({ t: "circle", c, r });
-  }
-  dim(a: Pt, b: Pt, off: number, text: string) {
-    this.prims.push({ t: "dim", a, b, off, text });
-  }
-  note(text: string, at: Pt) {
-    this.notes.push({ text: up(text), at });
-  }
-  /** vertical anchor bolt / rod from y1 down to y2 with a hook or head at the bottom */
-  anchor(x: number, y1: number, y2: number, d: number, end: "hook" | "head" | "none" = "head") {
-    this.line([x - d / 2, y1], [x - d / 2, y2]);
-    this.line([x + d / 2, y1], [x + d / 2, y2]);
-    if (end === "hook") this.line([x - d / 2, y2], [x + 3, y2]);
-    if (end === "head") this.rect(x - d, y2 - d / 2, 2 * d, d / 2);
-  }
-  /** stud wall in elevation between y1 and y2 (studs as vertical lines) */
-  studs(x1: number, x2: number, y1: number, y2: number, s: number, b = 1.5) {
-    for (let x = x1; x <= x2 - b + 1e-6; x += s) this.rect(x, y1, b, y2 - y1);
-  }
-  footnote(text: string) {
-    this.foot.push(up(text));
-  }
-  done(title: string, mark: string): Detail {
-    return { title: up(title), marks: [mark], prims: this.prims, notes: this.notes, foot: this.foot };
-  }
-}
-
-const plyText = (c: PlyConnectionInput) =>
-  c.fastener === "nail"
-    ? `${c.rows} rows ${nailDef(c.nail ?? "16d-common").label} @ ${fmt(c.spacing, 0)}" o.c., staggered`
-    : `${c.rows} rows ${inch(c.boltDia ?? 0.5)} dia. through-bolts w/ washers @ ${fmt(c.spacing, 0)}" o.c., staggered`;
-
-type R<K extends AnyResult["kind"]> = Extract<AnyResult, { kind: K }>;
-
-/* ------------------------------------------------------------------ drawing kit (full-size inches) */
-
-/** zig-zag break line from a to b (member cut by the detail boundary) */
-function brk(D: Draw, a: Pt, b: Pt) {
-  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-  const u: Pt = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
-  const n: Pt = [-u[1], u[0]];
-  const m: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const z = Math.min(1.2, L / 5);
-  const p = (s: number, o: number): Pt => [m[0] + u[0] * s + n[0] * o, m[1] + u[1] * s + n[1] * o];
-  D.line(a, p(-z, 0));
-  D.line(p(-z, 0), p(-z / 3, 1.4 * z));
-  D.line(p(-z / 3, 1.4 * z), p(z / 3, -1.4 * z));
-  D.line(p(z / 3, -1.4 * z), p(z, 0));
-  D.line(p(z, 0), b);
-}
-
-/** rectangle whose listed sides are cut (break lines) */
-function cut(D: Draw, x: number, y: number, w: number, h: number, sides: string) {
-  const c = {
-    b: [
-      [x, y],
-      [x + w, y],
-    ],
-    r: [
-      [x + w, y],
-      [x + w, y + h],
-    ],
-    t: [
-      [x + w, y + h],
-      [x, y + h],
-    ],
-    l: [
-      [x, y + h],
-      [x, y],
-    ],
-  } as Record<string, [Pt, Pt]>;
-  for (const k of ["b", "r", "t", "l"])
-    (sides.includes(k) ? brk : (d: Draw, a: Pt, b: Pt) => d.line(a, b))(D, c[k][0], c[k][1]);
-}
-
-/** stud wall in section under y = top: plates (wood X), stud face, sheathing outside (x side), gypsum inside */
-function wallBelow(
-  D: Draw,
-  x: number,
-  top: number,
-  d: number,
-  o: { plates?: number; h?: number; sheath?: boolean; gyp?: boolean } = {},
-) {
-  const n = o.plates ?? 2;
-  const h = o.h ?? 30;
-  for (let i = 0; i < n; i++) D.wood(x, top - 1.5 * (i + 1), d, 1.5);
-  const y0 = top - 1.5 * n - h;
-  cut(D, x, y0, d, h, "b");
-  if (o.sheath ?? true) cut(D, x - 0.5, y0, 0.5, h + 1.5 * n, "b");
-  if (o.gyp ?? true) cut(D, x + d, y0, 0.5, h, "b");
-  return y0;
-}
-
-/** stud wall in section over y = base: sole plate(s), stud, sheathing, gypsum */
-function wallAbove(
-  D: Draw,
-  x: number,
-  base: number,
-  d: number,
-  o: { plates?: number; h?: number; sheath?: boolean; gyp?: boolean } = {},
-) {
-  const n = o.plates ?? 1;
-  const h = o.h ?? 24;
-  for (let i = 0; i < n; i++) D.wood(x, base + 1.5 * i, d, 1.5);
-  cut(D, x, base + 1.5 * n, d, h, "t");
-  if (o.sheath ?? true) cut(D, x - 0.5, base, 0.5, h + 1.5 * n, "t");
-  if (o.gyp ?? true) cut(D, x + d, base + 1.5 * n, 0.5, h, "t");
-}
-
-/** sheathing / subfloor strip on top of y from x1 to x2 with nails at spacing */
-function deck(D: Draw, x1: number, x2: number, y: number, t = 0.75, nailAt?: number[]) {
-  cut(D, x1, y, x2 - x1, t, "r");
-  for (const x of nailAt ?? []) nail(D, [x, y + t + 0.3], [x, y - 1.6]);
-}
-
-/** joist hanger outline around the end of a member of depth h bearing at x (facing +x) */
-function hangerShape(D: Draw, x: number, y: number, h: number) {
-  D.line([x, y - 0.3], [x + 2.5, y - 0.3]);
-  D.line([x + 2.5, y - 0.3], [x + 2.5, y + h * 0.8]);
-  D.line([x, y + h * 0.85], [x, y - 0.3]);
-  for (let k = 1; k < 4; k++) D.circle([x + 1.6, y + (k * h * 0.75) / 4], 0.2);
-}
-
-/** bolt seen from the side: shank, washer and nut each end */
-function boltSide(D: Draw, x1: number, x2: number, y: number, d: number) {
-  D.line([x1, y - d / 2], [x2, y - d / 2]);
-  D.line([x1, y + d / 2], [x2, y + d / 2]);
-  for (const x of [x1, x2]) D.rect(x - (x === x1 ? 0.6 : 0), y - 1.2 * d, 0.6, 2.4 * d);
-}
-
-/** nail seen from the side: shank a → b, head at a */
-function nail(D: Draw, a: Pt, b: Pt) {
-  D.line(a, b);
-  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-  const n: Pt = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
-  D.line([a[0] - n[0] * 0.3, a[1] - n[1] * 0.3], [a[0] + n[0] * 0.3, a[1] + n[1] * 0.3]);
-}
-
-/** wood screw seen from the side: shank a → b with thread ticks, head at a */
-function screw(D: Draw, a: Pt, b: Pt) {
-  nail(D, a, b);
-  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-  const u: Pt = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
-  const n: Pt = [-u[1], u[0]];
-  for (let s = L * 0.35; s < L - 0.2; s += 0.35) {
-    const p: Pt = [a[0] + u[0] * s, a[1] + u[1] * s];
-    D.line(
-      [p[0] - n[0] * 0.15, p[1] - n[1] * 0.15],
-      [p[0] + n[0] * 0.15 + u[0] * 0.15, p[1] + n[1] * 0.15 + u[1] * 0.15],
-    );
-  }
-}
-
-/** bolt seen end-on: washer and hex nut */
-function boltEnd(D: Draw, c: Pt, d: number) {
-  D.circle(c, Math.max(0.55, 1.3 * d));
-  const r = 0.85 * d;
-  const pts: Pt[] = Array.from({ length: 6 }, (_, i) => [
-    c[0] + r * Math.cos((i * Math.PI) / 3),
-    c[1] + r * Math.sin((i * Math.PI) / 3),
-  ]);
-  pts.forEach((p, i) => D.line(p, pts[(i + 1) % 6]));
-}
-
-/** fastener heads seen end-on (nails / screws in a plate or strap) */
-function heads(D: Draw, pts: Pt[]) {
-  for (const p of pts) D.circle(p, 0.22);
-}
 
 /* ------------------------------------------------------------------ foundations */
 
@@ -406,7 +184,7 @@ function holdownFooting(r: R<"holdownFooting">): Detail {
     cover: f.cover,
     fc: f.fc,
     qa: f.qa,
-    what: `${fmtFtIn(f.Lf)} long x ${fmtFtIn(f.B)} wide x ${inch(f.h)} footing under shear wall ${f.wall.mark}`,
+    what: `${fmtFtIn(f.Lf)} long x ${fmtFtIn(f.B)} wide x ${inch(f.h)} footing under shear wall ${r.wallMark}`,
   }).done("Holdown footing", r.mark);
 }
 
@@ -451,42 +229,18 @@ function retaining(r: R<"retainingWall">): Detail {
       : `${inch(t)} concrete stem, f'c = ${fmt(w.stem.concrete?.fc ?? fb.fc, 0)} psi`,
     [t, h + Hs - 6],
   );
-  D.note(`Footing f'c = ${fmt(fb.fc, 0)} psi; q_a = ${fmt(w.soil.qa, 0)} psf`, [-toe + 4, h / 2]);
-  D.note(`Backfill: equivalent fluid pressure ${fmt(w.soil.efp, 0)} pcf`, [t + heel / 2, h + Hr - 6]);
+  // drained and waterproofed on the retained side
+  D.line([t + 0.4, h + 0.5], [t + 0.4, h + Hr], true);
+  D.circle([t + 5, h + 3], 2);
+  for (let k = 0; k < 14; k++) D.circle([t + 2 + (k % 7) * 1.7, h + 7 + Math.floor(k / 7) * 1.8], 0.6);
+  D.note("Waterproofing with drainage board on the retained face", [t + 0.4, h + Hr * 0.72]);
+  D.note('4" dia. perforated drain in gravel wrapped with filter fabric, sloped to daylight', [t + 7, h + 3]);
+  D.footnote(`Footing ${`f'c = ${fmt(fb.fc, 0)} psi`}; allowable bearing ${fmt(w.soil.qa, 0)} psf`);
+  D.footnote(`Free-draining backfill, equivalent fluid pressure ${fmt(w.soil.efp, 0)} pcf; compact in 8" lifts`);
   D.dim([t + heel, h], [t + heel, h + Hr], -8, fmtFtIn(w.Hr));
   D.dim([-toe, 0], [t + heel, 0], -6, fmtFtIn((toe + t + heel) / 12));
   D.dim([-toe, 0], [-toe, h], 6, inch(h));
   return D.done(`Retaining wall (${w.stem.material === "cmu" ? "CMU" : "concrete"})`, r.mark);
-}
-
-function masonryWall(r: R<"masonryWall">): Detail {
-  const w = r.input;
-  const D = new Draw();
-  const t = w.t;
-  const H = Math.min(w.h * 12, 48);
-  if (w.material === "cmu") {
-    D.rect(0, 0, t, H);
-    for (let y = 8; y < H; y += 8) D.line([0, y], [t, y]);
-  } else D.conc(0, 0, t, H);
-  D.line([0, -1], [t, -1], true);
-  D.line([0, H + 1], [t, H + 1], true);
-  const v = w.vertical;
-  const xs = v.layout === "each-face" ? [2, t - 2] : [v.layout === "center" ? t / 2 : (v.d ?? t - 2)];
-  xs.forEach((x) => D.line([x, 2], [x, H - 2]));
-  D.note(`${v.size} @ ${fmt(v.spacing, 0)}" o.c. vertical${v.layout === "each-face" ? " each face" : ""}`, [
-    xs[0],
-    H / 2,
-  ]);
-  for (let y = 12; y < H; y += Math.max(8, w.horizontal.spacing)) D.circle([xs[0] + 0.8, y], 0.3);
-  D.note(`${w.horizontal.size} @ ${fmt(w.horizontal.spacing, 0)}" o.c. horizontal`, [xs[0] + 0.8, 12]);
-  D.note(
-    w.material === "cmu"
-      ? `${inch(t)} CMU, f'm = ${fmt(w.cmu?.fm ?? 0, 0)} psi, type ${w.cmu?.mortar ?? "S"} mortar, grout solid`
-      : `${inch(t)} concrete wall, f'c = ${fmt(w.concrete?.fc ?? 0, 0)} psi`,
-    [t, H - 6],
-  );
-  D.dim([0, H], [t, H], 3, inch(t));
-  return D.done(`${w.material === "cmu" ? "CMU" : "Concrete"} wall section`, r.mark);
 }
 
 function basePlate(r: R<"basePlate">): Detail {
@@ -509,7 +263,7 @@ function basePlate(r: R<"basePlate">): Detail {
   }
   const n = b.rod.nx * b.rod.ny;
   D.note(`Column ${b.column}`, [0, g + tp + 14]);
-  D.note(`PL ${inch(tp)} x ${inch(N)} x ${inch(b.plate.B)} (${b.plate.grade})`, [N / 2 - 1, g + tp / 2]);
+  D.note(`PL ${inch(tp)} x ${inch(N)} x ${inch(b.plate.B)} (${b.plate.grade})`, [N / 2, g + tp / 2]);
   D.note(`(${n}) ${inch(b.rod.d)} dia. anchor rods, ${inch(b.rod.hef)} embed., ${b.rod.type} w/ heavy hex nuts`, [
     sx / 2 || 0,
     -b.rod.hef / 2,
@@ -702,17 +456,6 @@ function shearPanel(r: R<"shearPanel">): Detail {
 
 /* ------------------------------------------------------------------ walls */
 
-function cfsWall(r: R<"cfsWall">): Detail {
-  const D = new Draw();
-  const H = 48;
-  D.rect(0, 0, 6, 1.25);
-  D.rect(0, H - 1.25, 6, 1.25);
-  D.rect(0, 1.25, 6, H - 2.5);
-  D.note(r.callout, [6, H / 2]);
-  D.note("Screws, bridging and track fastening per AISI S240 and the details", [6, H - 1]);
-  return D.done("Cold-formed steel wall", r.mark);
-}
-
 /* ------------------------------------------------------------------ floor / roof */
 
 function trussJoint(r: R<"woodTruss">): Detail {
@@ -724,7 +467,7 @@ function trussJoint(r: R<"woodTruss">): Detail {
   D.rect(-8, -2, 14, 12);
   D.note(
     j.type === "plate"
-      ? `Metal plate connector per TPI 1 (${j.source})`
+      ? `Metal plate connector both faces per TPI 1${/enter/i.test(j.source) ? "" : ` (${j.source})`}`
       : j.type === "nailed"
         ? `${inch(j.gusset)} gussets both faces w/ ${nailDef(j.nail).label} per calculations`
         : `${inch(j.gusset)} gussets both faces w/ ${inch(j.D)} dia. bolts per calculations`,
@@ -772,7 +515,7 @@ function notches(r: R<"joist"> | R<"beam">): Detail | undefined {
       ]);
     }
   }
-  D.note(`${r.mark} ${r.callout}`, [6, dd / 2]);
+  D.note(`Beam ${r.callout}`, [6, dd / 2]);
   return D.done("Notches and holes", r.mark);
 }
 
@@ -793,32 +536,6 @@ function plies(r: R<"beam">): Detail | undefined {
   return D.done("Built-up beam fastening", r.mark);
 }
 
-function ledger(r: R<"ledger">): Detail {
-  const g = r.input;
-  const D = new Draw();
-  const [lb, ld] = dressed(g.ledger.size);
-  const wall = g.support.kind === "wood";
-  if (wall) D.rect(-1.5, -6, 1.5, ld + 12);
-  else D.conc(-8, -18, 8, ld + 30);
-  D.wood(0, 0, lb, ld);
-  D.rect(lb, 1, 30, ld - 2);
-  const f = g.fastener;
-  for (const y of [ld * 0.33, ld * 0.67])
-    D.line([wall ? -1.5 : -(g.support.kind === "wood" ? 0 : g.support.embed), y], [lb + 0.5, y]);
-  D.note(`${g.ledger.size} ${g.ledger.species} ${g.ledger.grade} ledger`, [lb / 2, ld]);
-  D.note(
-    `${inch(f.D)} dia. ${f.type === "bolt" ? "through-bolts" : "lag screws"}${f.label ? ` (${f.label})` : ""} @ ${fmt(f.spacing, 0)}" o.c., staggered`,
-    [lb, ld * 0.33],
-  );
-  D.note(
-    g.support.kind === "wood"
-      ? `Existing ${inch(g.support.thickness)} ${g.support.species} rim`
-      : `${g.support.kind === "cmu" ? "CMU" : "Concrete"} wall, ${inch(g.support.embed)} min. embed.`,
-    [wall ? -0.75 : -4, -4],
-  );
-  return D.done("Ledger connection", r.mark);
-}
-
 function steelColumn(r: R<"steelColumn">): Detail {
   const c = r.input;
   const D = new Draw();
@@ -837,7 +554,7 @@ function steelColumn(r: R<"steelColumn">): Detail {
   D.rect(-cl / 2, H, cl, 0.5);
   cut(D, -18, H + 0.5, 36, 11.25, "lr");
   for (const x of [-cl / 2 + 1.25, cl / 2 - 1.25]) boltEnd(D, [x, H + 4], 0.5);
-  D.note(`${r.mark}: ${c.shape} (${c.grade}), ${fmtFtIn(c.height)} high`, [bw / 2, H / 2]);
+  D.note(`Column ${c.shape} (${c.grade}), ${fmtFtIn(c.height)} high`, [bw / 2, H / 2]);
   D.note(
     cap
       ? `Cap plate ${inch(cap.length)} x ${inch(cap.width)}, welded all around; beam bearing on ${cap.species} ${cap.grade}`
@@ -885,14 +602,80 @@ function rafterSeat(r: R<"rafter">): Detail {
     yb(22) + dv / 2,
   ]);
   nail(D, [xs + 2.2, yb(xs + 2.2) + 2], [xs - 0.6, -1.3]);
-  D.note(`Birdsmouth: ${inch(f.plateSeat)} min. bearing, ${inch(f.seatCut)} max. seat cut`, [(-wd + xs) / 2, 0]);
+  D.note(`Birdsmouth: ${inch(f.plateSeat)} min. bearing${f.seatCut > 0 ? `, ${inch(f.seatCut)} max. seat cut` : ""}`, [
+    (-wd + xs) / 2,
+    0,
+  ]);
   D.note("Roof sheathing per plan", [8, yb(8) + dv + sh]);
   D.note("2x blocking between rafters", [-wd + 0.75, bt - 1]);
   D.note("Fascia", [xt - 1.5, yb(xt) + dv - 4]);
   D.note("Dbl. 2x top plate", [-wd / 2, -1.5]);
   D.note("2x stud wall, sheathing and finish per plan", [-wd / 2, -18]);
-  D.dim([-wd, yb(-wd)], [-wd, 0], 6, inch(f.seatCut));
+  if (f.seatCut > 0) D.dim([-wd, yb(-wd)], [-wd, 0], 6, inch(f.seatCut));
   return D.done("Rafter at top plate", r.mark);
+}
+
+/** the rafters over what holds them up between the plate and the ridge: a purlin beam on its posts, or a knee wall */
+function rafterSupport(r: R<"rafter">, i: number, p: Project, d: ProjectDesign): Detail {
+  const f = r.input;
+  const linked = (id: string, support?: number) =>
+    p.members.filter((m) => m.links.some((l) => l.sourceId === id && (support === undefined || l.support === support)));
+  const on = linked(r.id, i + 2)[0];
+  const res = on && d.outcomes.get(on.id)?.result;
+  const D = new Draw();
+  const s = f.rise / 12;
+  const dv = dressed(f.size)[1] * Math.hypot(1, s);
+  const sh = 0.6 * Math.hypot(1, s);
+  const L = 24;
+  for (const o of [0, dv, dv + sh]) D.line([-L, -s * L + o], [L, s * L + o]);
+  for (const x of [-L, L]) {
+    brk(D, [x, s * x], [x, s * x + dv]);
+    brk(D, [x, s * x + dv], [x, s * x + dv + sh]);
+  }
+  // blocking between the rafters over the support (beyond)
+  for (const x of [-0.75, 0.75]) D.line([x, s * x], [x, s * x + dv - 0.5], true);
+  const wall = on?.kind === "wall";
+  const b = wall ? dressed(on.size)[1] : res?.kind === "beam" ? res.design.mat.b : 3.5;
+  const top = (-s * b) / 2;
+  // level top, brought to the slope with a filler
+  D.line([-b / 2, top], [b / 2, -top]);
+  D.line([b / 2, -top], [b / 2, top]);
+  // tie on the side of the rafter and the face of the support
+  const y1 = s * (b / 2 + 0.75);
+  D.rect(b / 2, top - 2.5, 1.5, y1 + 2.5 - top + 2.5);
+  heads(D, [
+    [b / 2 + 0.75, y1 + 1.8],
+    [b / 2 + 0.75, y1 + 0.8],
+    [b / 2 + 0.75, top - 0.8],
+    [b / 2 + 0.75, top - 1.8],
+  ]);
+  if (wall) {
+    wallBelow(D, -b / 2, top, b, { h: 22, sheath: false, gyp: false });
+    D.note(`Knee wall: ${on.size} studs @ ${fmt(on.spacing, 0)}" o.c., ${on.species} ${on.grade}`, [b / 2, top - 16]);
+    D.note("Dbl. 2x top plate, continuous", [b / 4, top - 2.2]);
+  } else {
+    const h = res?.kind === "beam" ? res.design.mat.d : dv;
+    D.wood(-b / 2, top - h, b, h);
+    D.note(`Purlin: ${res?.callout ?? "per plan"}`, [b / 4, top - h * 0.7]);
+    const post = on && linked(on.id).find((m) => m.kind === "post");
+    if (post?.kind === "post") {
+      const rp = d.outcomes.get(post.id)?.result;
+      const w = rp?.kind === "post" ? rp.mat.b : 3.5;
+      cut(D, -w / 2, top - h - 20, w, 20, "b");
+      D.note(`Post ${rp?.callout ?? "per plan"}`, [w / 2, top - h - 14]);
+      D.note("Post cap per connection schedule", [w / 2, top - h - 0.5]);
+    }
+  }
+  D.note(`${f.size} ${f.species} ${f.grade} rafters @ ${fmt(f.spacing, 0)}" o.c., continuous over the support`, [
+    13,
+    s * 13 + dv * 0.4,
+  ]);
+  D.note(`Beveled filler to the ${fmt(f.rise, 2)}:12 slope, full width of the support`, [b / 4, 0]);
+  D.note("2x blocking between rafters", [0.75, s * 0.75 + dv * 0.7]);
+  D.note("Fasten each rafter to the support per connection schedule", [b / 2 + 1.5, y1 + 0.5]);
+  D.note("Roof sheathing per plan", [17, s * 17 + dv + sh]);
+  D.footnote(`Do not notch the rafters at this support; ${inch(f.supportSeat ?? 1.5)} min. bearing`);
+  return D.done(wall ? "Rafters at knee wall" : "Rafters at purlin", r.mark);
 }
 
 function ridge(r: R<"rafter">): Detail {
@@ -1042,10 +825,9 @@ function joistBearing(r: R<"joist"> | R<"ijoist">): Detail {
   D.note(`${inch(lb)} min. bearing`, [x0 + lb / 2, 0]);
   D.note(ij ? "Rim board per manufacturer" : "Rim joist / blocking", [-wd + rim / 2, dd * 0.6]);
   D.note("Subfloor sheathing per plan", [12, dd + 0.75]);
-  D.note(ij ? "Nail per manufacturer" : "Toenail per nailing schedule", [x0 + 2, 1.3]);
+  D.note(ij ? "Nail per manufacturer" : "Toenail per nailing schedule", [x0 + 4.4, 2.2]);
   D.note("Dbl. 2x top plate", [-wd / 2, -1.5]);
   D.note("2x stud wall per plan", [-wd / 2, -15]);
-  D.dim([x0, 0], [x0 + lb, 0], -4, inch(lb));
   return D.done(ij ? "I-joist bearing" : "Joist bearing", r.mark);
 }
 
@@ -1177,7 +959,7 @@ function studPack(r: R<"wall">, i: number): Detail {
   return D.done("Stud pack under point load", r.mark);
 }
 
-function hanger(r: R<"connector">, p: Project, d: ProjectDesign): Detail {
+function hanger(r: R<"connector">, d: ProjectDesign): Detail {
   const D = new Draw();
   const src = [...d.outcomes.values()].find((o) => o.result?.mark === r.input.sourceMark)?.result;
   const sd =
@@ -1193,9 +975,8 @@ function hanger(r: R<"connector">, p: Project, d: ProjectDesign): Detail {
     [2.5, bd - sd / 2],
   );
   D.note(`${r.input.sourceMark}${src ? ` ${src.callout}` : ""}`, [22, bd - sd / 2]);
-  D.note(`Supporting member: ${r.input.supportName}`, [-1.75, bd / 2]);
+  D.note("Supporting beam, header or ledger per plan", [-1.75, bd / 2]);
   D.note("Sheathing / subfloor per plan", [14, bd + 0.75]);
-  void p;
   return D.done("Hanger connection", r.mark);
 }
 
@@ -1220,7 +1001,7 @@ function postConnector(r: R<"connector">, base: boolean): Detail {
     D.note(`${it.manufacturer} ${it.model} post cap${it.fasteners ? ` w/ ${it.fasteners}` : ""}`, [3.25, -3]);
     D.note("Beam per plan", [10, 5.6]);
   }
-  D.note(`${r.input.sourceMark} at ${r.input.supportName}`, [0, base ? 25 : -24]);
+  D.note("Post per plan", [0, base ? 25 : -24]);
   return D.done(base ? "Post base" : "Beam on post", r.mark);
 }
 
@@ -1229,7 +1010,7 @@ function guardPost(r: R<"guardPost">): Detail {
   const D = new Draw();
   const [pb, pd] = dressed(g.post.size);
   const pw = g.wideFaceToRim ? pd : pb;
-  const H = g.guardHeight * 12;
+  const H = g.guardHeight;
   cut(D, -30, -11.25, 30, 11.25, "l");
   for (let x = -30; x < 0; x += 6) D.rect(x, 0, 5.5, 1);
   D.wood(-14, -11.25, 1.5, 11.25);
@@ -1238,13 +1019,13 @@ function guardPost(r: R<"guardPost">): Detail {
   D.rect(-6, -10, 2.5, 7);
   D.line([-3.5, -g.topBolt - g.s], [-0.1, -g.topBolt - g.s]);
   D.note(`${g.post.size} ${g.post.species} ${g.post.grade} guard post`, [pw, H / 2]);
-  D.note(`(2) ${g.bolt.label} through-bolts w/ washers`, [pw + 1.5, -g.topBolt]);
+  D.note(`(2) ${g.bolt.label}${/bolt/i.test(g.bolt.label) ? "" : " through-bolts"} w/ washers`, [pw + 1.5, -g.topBolt]);
   D.note(`${g.device.model} tension device each bolt`, [-4.75, -5]);
   D.note("Decking per plan", [-18, 1]);
   D.note("Rim joist", [-24, -6]);
   D.note("Solid blocking", [-13.25, -4]);
   D.dim([pw + 0.25, -g.topBolt], [pw + 0.25, -g.topBolt - g.s], -6, inch(g.s));
-  D.dim([pw + 0.25, 0], [pw + 0.25, H], -6, fmtFtIn(g.guardHeight));
+  D.dim([pw + 0.25, 0], [pw + 0.25, H], -6, fmtFtIn(H / 12));
   return D.done("Guard post attachment", r.mark);
 }
 
@@ -1312,11 +1093,11 @@ function postBearing(r: R<"post">): Detail {
     D.note(`${f.bearing.size ?? "Beam"} ${f.bearing.species ?? ""} ${f.bearing.grade ?? ""} support`, [10, -sd / 2]);
     D.note("Toenail post to support; connector per plan", [pd / 2 + 1, 1]);
   }
-  D.note(`${r.mark}: ${r.callout}`, [0, 20]);
+  D.note(`Post ${r.callout}`, [0, 20]);
   D.note(
     r.endGrain.plateRequired
-      ? `End-grain bearing f_c = ${fmt(r.endGrain.fc, 0)} psi > 0.75 F_c*: provide 20 ga. min. steel bearing plate (NDS 3.10.1.3)`
-      : `End-grain bearing f_c = ${fmt(r.endGrain.fc, 0)} psi (no bearing plate required)`,
+      ? "20 ga. min. steel bearing plate under the post end (NDS 3.10.1.3)"
+      : "Post end cut square, full bearing",
     [0, 1],
   );
   return D.done("Post bearing", r.mark);
@@ -1349,7 +1130,7 @@ function beamBearing(r: R<"beam">): Detail {
     D.line(a, c, true);
   boltEnd(D, [0, -3], 0.5);
   boltEnd(D, [0, dd * 0.4], 0.5);
-  D.note(`${r.mark}: ${r.callout}`, [24, dd / 2]);
+  D.note(`Beam ${r.callout}`, [24, dd / 2]);
   D.note(`${inch(lb)} min. bearing`, [-2.75 + lb / 2, 0]);
   D.note("Post cap / connector per plan", [3.3, -4.5]);
   D.note("Post per plan", [0, -20]);
@@ -1373,7 +1154,7 @@ function collector(r: R<"diaphragm">): Detail | undefined {
   const F = Math.max(...cs.map((x) => x.Fasd));
   D.note(`(2) ${c.size} ${c.species} ${c.grade} top plates (collector / chord)`, [-30, 0.75]);
   D.note(
-    `Collector force ${cs.map((x) => `line ${x.line}: ${fmt(x.Fasd, 0)} lb`).join("; ")} (ASD${cs.some((x) => x.omega > 1) ? ", incl. Ω0" : ""})`,
+    `Collector force ${cs.map((x) => `${/^line/i.test(x.line) ? "" : "line "}${x.line}: ${fmt(x.Fasd, 0)} lb`).join("; ")} (ASD${cs.some((x) => x.omega > 1) ? ", incl. Ω0" : ""})`,
     [0, 3.2],
   );
   D.note(`Strap / plate splice for ${fmt(F, 0)} lb min. over each top-plate splice, nailed each side`, [12, 2.25]);
@@ -1418,28 +1199,6 @@ function angleConnector(r: R<"connector">): Detail {
   D.note(`${r.input.sourceMark} to ${r.input.supportName}`, [0, 6]);
   D.note("Sheathing per plan", [12, 7.6]);
   return D.done("Framing clip", r.mark);
-}
-
-function steelTrussJoint(r: R<"steelTruss">): Detail {
-  const D = new Draw();
-  cut(D, -30, 0, 60, 4, "lr");
-  D.line([-30, 0.4], [30, 0.4]);
-  for (const [s, ang] of [
-    [-1, 55],
-    [1, 55],
-  ] as Array<[number, number]>) {
-    const t = (ang * Math.PI) / 180;
-    const L = 26;
-    const x0 = s * 3;
-    D.line([x0, 4], [x0 + s * L * Math.cos(t), 4 + L * Math.sin(t)]);
-    D.line([x0 + s * 3, 4], [x0 + s * 3 + s * L * Math.cos(t), 4 + L * Math.sin(t)]);
-  }
-  D.rect(-10, -0.5, 20, 13);
-  for (const x of [-6, -2, 2, 6]) boltEnd(D, [x, 2], 0.375);
-  D.note(r.callout, [20, 2]);
-  D.note("Gusset plate, bolts and welds per the truss connection design", [8, 10]);
-  D.note("Member centroids meet at the panel point", [0, 4]);
-  return D.done("Steel truss joint", r.mark);
 }
 
 function upliftPath(r: R<"uplift">): Detail {
@@ -1556,10 +1315,7 @@ function libRoofTie(r: R<"connector">, d: ProjectDesign): Detail {
   const src = [...d.outcomes.values()].find((o) => o.result?.mark === r.input.sourceMark)?.result;
   const what = src?.kind === "truss" || src?.kind === "woodTruss" ? "truss" : "rafter";
   return lib("roof-tie", "Roof framing tie-down", r.mark, [
-    [
-      "^H2\\.5A",
-      `${r.item.model}${r.input.quantity > 1 ? ` (${r.input.quantity})` : ""} ea. ${what} (${r.input.sourceMark})`,
-    ],
+    ["^H2\\.5A", `${r.item.model}${r.input.quantity > 1 ? ` (${r.input.quantity})` : ""} ea. ${what}`],
   ]);
 }
 
@@ -1720,9 +1476,9 @@ function libOpening(r: R<"wall">, i: number): Detail {
   const jk = o.jacks ?? 1;
   const trim = `(${jk}) ${w.size} trimmers ea. side`;
   return lib("opening-framing", "Door / window framing", r.mark, [
-    ["#8", `(${o.kings}) ${w.size}`],
-    ["#9", "king studs"],
-    ["#10", "ea. side"],
+    ["#8", `(${o.kings}) king studs ea. side`],
+    ["#9", ""],
+    ["#10", ""],
     ["#11", ""],
     ["#12", trim],
     ["#13", ""],
@@ -1730,7 +1486,7 @@ function libOpening(r: R<"wall">, i: number): Detail {
     ["#15", trim],
     ["#16", ""],
     ["#17", ""],
-    ["#39", `${o.label}: ${fmtFtIn(o.x2 - o.x1)} ${o.type ?? "opening"}`],
+    ["#39", `${fmtFtIn(o.x2 - o.x1)} ${o.type ?? ""} opening`],
     ["#41", `Header: ${o.header || "per schedule"}${o.head ? `; head height ${fmtFtIn(o.head)}` : ""}`],
     ["#42", ""],
     ["#43", ""],
@@ -1910,7 +1666,7 @@ export function steelConnection(r: R<"steelConnection">): Detail {
   D.footnote(`Beam setback ${inch(sb)}; bolt line to beam end ${inch(b.LehBeam)} min.`);
   D.footnote("Bolts: ASTM F3125 / A307 per callout, snug-tightened (AISC 360 J3.1); holes per AISC 360 Table J3.3");
   if (c.type === "shearTab")
-    D.footnote("Welds by AWS D1.1 certified welders; continuous special inspection per IBC 1705.2 / AISC 360 Ch. N");
+    D.footnote("Welds per AWS D1.1 by certified welders; special inspection per IBC 1705.2 and AISC 360 Chapter N");
   return D.done(c.type === "shearTab" ? "Shear tab connection" : "Double angle connection", r.mark);
 }
 
@@ -1935,13 +1691,18 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         add(retaining(r), "foundation");
         break;
       case "masonryWall":
-        add(masonryWall(r), "foundation");
+        add(more.masonryWall(r, p), "foundation");
         break;
       case "basePlate":
         add(basePlate(r), "steel");
         break;
       case "shearWall":
-        add(libHoldownToExisting(r) ?? libHoldownSection(r) ?? holdown(r), "lateral");
+        add(
+          r.input.sill.type === "framing"
+            ? more.holdownThroughFloor(r)
+            : (libHoldownToExisting(r) ?? libHoldownSection(r) ?? holdown(r)),
+          "lateral",
+        );
         if (r.input.sill.type !== "framing")
           add(libSillToExisting(r) ?? libSillAnchorage(r) ?? sillAnchor(r), "lateral");
         add(libShearWallSection(r) ?? shearWallElevation(r), "lateral");
@@ -1968,12 +1729,12 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         r.input.packs.forEach((_, i) => add(studPack(r, i), "wall"));
         break;
       case "cfsWall":
-        add(cfsWall(r), "wall");
+        add(more.cfsWall(r), "wall");
         break;
       case "connector": {
         const roof = ["rafter", "ceilingJoist", "truss", "woodTruss"].includes(srcKind(r.input.sourceMark) ?? "");
         const k = r.item.kind;
-        if (k === "hanger") add(libIJoistHanger(r, d) ?? hanger(r, p, d), roof ? "roof" : "floor");
+        if (k === "hanger") add(libIJoistHanger(r, d) ?? hanger(r, d), roof ? "roof" : "floor");
         else if (k === "post-cap") add(postConnector(r, false), "floor");
         else if (k === "post-base") add(libPostBase(r), "foundation");
         else if (k === "tie") add(libRoofTie(r, d), "roof");
@@ -1983,6 +1744,7 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
       }
       case "rafter":
         add(rafterSeat(r), "roof");
+        r.input.supports?.forEach((_, i) => add(rafterSupport(r, i, p, d), "roof"));
         add(ridge(r), "roof");
         break;
       case "ceilingJoist":
@@ -2003,7 +1765,7 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         add(joistBearing(r), "floor");
         break;
       case "beam": {
-        const cat = r.input.role === "ridge" ? "roof" : "floor";
+        const cat = ["ridge", "hip", "valley", "purlin"].includes(r.input.role) ? "roof" : "floor";
         add(beamBearing(r), cat);
         add(plies(r), cat);
         add(notches(r), cat);
@@ -2012,8 +1774,12 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
       case "post":
         add(postBearing(r), "floor");
         break;
+      case "stair":
+        add(more.stairFoot(r, p), "floor");
+        add(more.stairHead(r), "floor");
+        break;
       case "ledger":
-        add(libLedger(r) ?? ledger(r), "floor");
+        add(libLedger(r) ?? more.ledgerOnWall(r), "floor");
         break;
       case "guardPost":
         add(guardPost(r), "floor");
@@ -2025,10 +1791,43 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         add(steelColumn(r), "steel");
         break;
       case "steelTruss":
-        add(steelTrussJoint(r), "steel");
+        add(more.steelTrussJoint(r), "steel");
         break;
       case "steelConnection":
         add(steelConnection(r), "steel");
+        break;
+      case "purlin":
+        add(more.purlin(r), "steel");
+        break;
+      case "angleBrace":
+        add(more.angleBrace(r), "steel");
+        break;
+      case "beamBearing":
+        add(more.beamBearing(r), "steel");
+        break;
+      case "cfsOpening":
+        add(more.cfsOpening(r), "wall");
+        break;
+      case "sillAnchor":
+        add(more.sillPlate(r), "foundation");
+        break;
+      case "crawlSpace":
+        add(more.crawlSpace(r), "foundation");
+        break;
+      case "slabOnGrade":
+        add(more.slabOnGrade(r), "foundation");
+        break;
+      case "concreteBeam":
+        add(more.concreteBeam(r), "concrete");
+        break;
+      case "concreteSlab":
+        add(more.concreteSlab(r), "concrete");
+        break;
+      case "concreteColumn":
+        add(more.concreteColumn(r), "concrete");
+        break;
+      case "lintel":
+        add(more.lintel(r), "concrete");
         break;
       case "woodConnection":
         add(woodConnection(r), r.input.main.theta === 90 ? "floor" : "wall");
@@ -2038,74 +1837,123 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
   return typical(out);
 }
 
+/** the words all values share, and what each value has between them: gaps[value][i] stands before word i */
+function shared(vals: string[]): { words: string[]; gaps: string[][] } {
+  const split = vals.map((v) => v.split(" "));
+  let words = split[0];
+  for (const b of split.slice(1)) {
+    // longest common subsequence
+    const L = Array.from({ length: words.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+    for (let i = words.length - 1; i >= 0; i--)
+      for (let j = b.length - 1; j >= 0; j--)
+        L[i][j] = words[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const out: string[] = [];
+    for (let i = 0, j = 0; i < words.length && j < b.length;)
+      if (words[i] === b[j]) {
+        out.push(words[i++]);
+        j++;
+      } else if (L[i + 1][j] >= L[i][j + 1]) i++;
+      else j++;
+    words = out;
+  }
+  const gaps = split.map((v) => {
+    const g: string[] = [];
+    let from = 0;
+    for (const w of words) {
+      const at = v.indexOf(w, from);
+      g.push(v.slice(from, at).join(" "));
+      from = at + 1;
+    }
+    return [...g, v.slice(from).join(" ")];
+  });
+  return { words, gaps };
+}
+
 /**
- * One typical detail per type and sheet, tagged with every mark, as on the engineer's typical
- * detail sheets: a callout whose value differs between members lists it by mark ("R-1: … ;
- * R-2: …"); a dimension that differs reads VARIES; the drawing of the first member serves for all
- * (not to scale when the members' geometry differs).
+ * One wording for the values of several members: by mark while they are few ("R-1, R-2: ...; R-3: ..."), else what
+ * they share with up to three alternatives in place ("2X4 / 2X6 STUDS @ 16\" O.C., PER SCHEDULE"). `short`: never by
+ * mark (the notes of a library detail stand where they were drawn).
+ */
+export function mergeValues(vals: Array<{ marks: string[]; v: string }>, short = false): string {
+  const distinct = [...new Set(vals.map((x) => x.v))];
+  if (distinct.length === 1) return distinct[0];
+  const by = (v: string) => markRanges(vals.filter((x) => x.v === v).flatMap((x) => x.marks));
+  const listed = distinct.filter(Boolean).map((v) => ({ v, marks: by(v) }));
+  if (!short && listed.length <= 3 && listed.reduce((n, x) => n + x.marks.length, 0) <= 5)
+    return listed.map((x) => `${x.marks.join(", ")}: ${x.v}`).join("; ");
+  const { words, gaps } = shared(listed.map((x) => x.v));
+  const per = vals.every((x) => x.marks.every((m) => /^(CN|SCN|UP)-/.test(m)))
+    ? "PER CONNECTION SCHEDULE"
+    : "PER SCHEDULE";
+  // words that mean nothing without the value before or after them
+  const before = /^(@|=|W\/|FOR|AT|TO|X|\d+|OF|THE|A)$/;
+  const after = /^(X|O\.C\.[,;]?|DIA\.|EMBED\.[,;]?|MIN\.[,;]?|WIDE|DEEP|HIGH|LONG|THICK|PSI|PSF|LB|\W+)$/;
+  const out: string[] = [];
+  let dropped = false;
+  for (let i = 0; i <= words.length; i++) {
+    const alts = [...new Set(gaps.map((g) => g[i]))];
+    if (alts.length > 1 && alts.length <= 3 && alts.every((a) => a && a.length <= 24)) {
+      out.push(alts.join(" / "));
+      dropped = false;
+    } else if (alts.some(Boolean)) {
+      while (out.length && before.test(out[out.length - 1])) out.pop();
+      dropped = true;
+    }
+    if (i === words.length || (dropped && (after.test(words[i]) || before.test(words[i])))) continue;
+    out.push(words[i]);
+    dropped = false;
+  }
+  const text = out.join(" ").replace(/[\s,;:]+$/, "");
+  if (/[A-Z]{3}/.test(text)) return `${text}, ${per}`;
+  return per === "PER SCHEDULE" ? `${short ? "" : "SIZE "}${per}` : `CONNECTOR ${per}`;
+}
+
+/**
+ * One typical detail per type and sheet, tagged with every mark, as on the engineer's typical detail sheets; the
+ * drawing of the first member serves for all (not to scale when the members' geometry differs).
  */
 export function typical(out: Detail[]): Detail[] {
-  const nat = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
   const groups = new Map<string, Detail[]>();
   for (const x of out) {
-    const key = JSON.stringify([x.cat, x.title, x.tpl?.id ?? ""]);
+    const key = JSON.stringify([x.cat, x.title, x.tpl?.id ?? "", x.tpl ? 0 : x.notes.length, x.foot?.length ?? 0]);
     groups.set(key, [...(groups.get(key) ?? []), x]);
   }
-  const byMark = (vals: Array<{ marks: string[]; v: string }>) => {
-    const distinct = [...new Set(vals.map((x) => x.v))];
-    if (distinct.length === 1) return distinct[0];
-    return distinct
-      .filter(Boolean)
-      .map(
-        (v) =>
-          `${vals
-            .filter((x) => x.v === v)
-            .flatMap((x) => x.marks)
-            .sort(nat)
-            .join(", ")}: ${v}`,
-      )
-      .join("; ");
-  };
   return [...groups.values()].map((g) => {
     const first = g[0];
-    const marks = [...new Set(g.flatMap((x) => x.marks))].sort(nat);
+    const marks = [...new Set(g.flatMap((x) => x.marks))].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true }),
+    );
     if (g.length === 1) return { ...first, marks };
+    const merged = (get: (x: Detail) => string) =>
+      mergeValues(
+        g.map((x) => ({ marks: x.marks, v: get(x) })),
+        !!first.tpl,
+      );
     if (first.tpl) {
       const keys = [...new Set(g.flatMap((x) => x.tpl!.text.map(([k]) => k)))];
       const text = keys.map((k): [string, string] => [
         k,
-        byMark(g.map((x) => ({ marks: x.marks, v: x.tpl!.text.find(([kk]) => kk === k)?.[1] ?? "" }))),
+        merged((x) => x.tpl!.text.find(([kk]) => kk === k)?.[1] ?? ""),
       ]);
       return { ...first, marks, tpl: { id: first.tpl.id, text } };
     }
-    const same = (x: Detail) => x.notes.length === first.notes.length;
-    const notes = g.every(same)
-      ? first.notes.map((n, i) => ({ ...n, text: byMark(g.map((x) => ({ marks: x.marks, v: x.notes[i].text }))) }))
-      : [
-          ...first.notes,
-          ...g
-            .slice(1)
-            .flatMap((x) =>
-              x.notes
-                .filter((n) => !first.notes.some((f) => f.text === n.text))
-                .map((n) => ({ ...n, text: `${x.marks.join(", ")}: ${n.text}`, at: first.notes[0]?.at ?? n.at })),
-            ),
-        ];
     const geometry = (x: Detail) => JSON.stringify(x.prims.map((p) => (p.t === "dim" ? { ...p, text: "" } : p)));
-    const prims = first.prims.map((p, i) =>
-      p.t === "dim" &&
-      g.some((x) => {
-        const q = x.prims[i];
-        return !q || q.t !== "dim" || q.text !== p.text;
-      })
-        ? { ...p, text: "VARIES" }
-        : p,
-    );
-    const f0 = first.foot ?? [];
-    const foot = g.every((x) => (x.foot ?? []).length === f0.length)
-      ? f0.map((_, i) => byMark(g.map((x) => ({ marks: x.marks, v: x.foot![i] }))))
-      : [...new Set(g.flatMap((x) => x.foot ?? []))];
-    return { ...first, marks, notes, prims, foot, nts: g.some((x) => geometry(x) !== geometry(first)) };
+    const dims = (x: Detail) => x.prims.filter((p) => p.t === "dim").map((p) => p.text);
+    let k = -1;
+    const prims = first.prims.map((p) => {
+      if (p.t !== "dim") return p;
+      k++;
+      const alts = [...new Set(g.map((x) => dims(x)[k]))];
+      return alts.length === 1 ? p : { ...p, text: "PER SCHEDULE" };
+    });
+    return {
+      ...first,
+      marks,
+      notes: first.notes.map((n, i) => ({ ...n, text: merged((x) => x.notes[i].text) })),
+      prims,
+      foot: (first.foot ?? []).map((_, i) => merged((x) => x.foot![i])),
+      nts: g.some((x) => geometry(x) !== geometry(first)),
+    };
   });
 }
 
@@ -2132,6 +1980,8 @@ interface GeneralDetail {
   on: (c: GeneralCtx) => boolean;
   /** project values written over the template's notes */
   text?: (c: GeneralCtx) => Array<[string, string]>;
+  /** members of this kind are named in the title: they have no detail of their own */
+  of?: string;
 }
 
 const has = (c: GeneralCtx, ...k: string[]) => k.some((x) => c.kinds.has(x));
@@ -2153,7 +2003,7 @@ export const GENERAL_DETAILS: GeneralDetail[] = [
     cat: "foundation",
     tpl: "slab-on-grade",
     from: "3225 S-6/3",
-    on: house,
+    on: (c) => house(c) && !has(c, "slabOnGrade"),
     text: ({ p }) => {
       const s = p.slab;
       const t = s ? inch(s.thickness) : '4"';
@@ -2172,7 +2022,7 @@ export const GENERAL_DETAILS: GeneralDetail[] = [
     cat: "foundation",
     tpl: "slab-joint",
     from: "3225 S-6/7",
-    on: house,
+    on: (c) => house(c) && !has(c, "slabOnGrade"),
     text: ({ p }) => (p.slab?.reinforcement ? [["^#3 @ 18", p.slab.reinforcement]] : []),
   },
   {
@@ -2317,7 +2167,7 @@ export const GENERAL_DETAILS: GeneralDetail[] = [
     cat: "floor",
     tpl: "stair-stringer",
     from: "2CONNECTION S-6/8",
-    on: floorFramed,
+    on: (c) => floorFramed(c) && !has(c, "stair"),
     text: () => [["^ELEV\\. 100", "Elev. see plan"]],
   },
   {
@@ -2367,13 +2217,14 @@ export const GENERAL_DETAILS: GeneralDetail[] = [
     tpl: "cj-lap",
     from: "3225 S-8/5",
     on: (c) => has(c, "ceilingJoist"),
+    of: "ceilingJoist",
     text: () => [
-      ["^2x6 C\\.J\\. @", "C.J. per plan"],
+      ["^2x6 C\\.J\\. @", "C.J. per\nplan"],
       ["^2x6 C\\.J\\.$", "C.J. per plan"],
       ["^\\(3\\) 8d TOE", "(3) 8d toe nails ea. C.J.\nto dbl. top pl."],
       ["^BW 2x4", "Bearing wall per plan"],
       ["^B1 4x10", "Beam per plan"],
-      ["^SIMPSON LUS26", "Simpson LUS hanger to match\nC.J. size, nails per mfr."],
+      ["^SIMPSON LUS26", "Simpson LUS hanger\nto match C.J. size,\nnails per mfr."],
       ["^AT BW$", "At bearing wall"],
       ["^AT B1$", "At beam"],
     ],
@@ -2427,7 +2278,7 @@ export function detailCatalog(p: Project, d: ProjectDesign): CatalogItem[] {
         `g:${g.id}`,
         {
           title: up(g.title),
-          marks: [],
+          marks: p.members.filter((m) => m.kind === g.of).map((m) => m.mark),
           prims: [],
           notes: [],
           cat: g.cat,

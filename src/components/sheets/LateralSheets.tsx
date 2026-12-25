@@ -442,6 +442,26 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
               l.governs,
             ])}
           />
+          {p.lateral!.origin && (p.lateral!.origin.x || p.lateral!.origin.y) ? (
+            <TextRow italic>
+              Positions are measured from the building corner at plan x = {f2(p.lateral!.origin.x)} ft, y ={" "}
+              {f2(p.lateral!.origin.y)} ft.
+            </TextRow>
+          ) : null}
+          {p.lateral!.stories.some((s) => s.plan) ? (
+            <TextRow italic>
+              {p
+                .lateral!.stories.flatMap((s) =>
+                  s.plan
+                    ? `${s.name}: diaphragm ${f2(s.plan.Lx)} × ${f2(s.plan.Ly)} ft from x = ${f2(s.plan.x)} ft, y = ${f2(s.plan.y)} ft.`
+                    : [],
+                )
+                .join(" ")}{" "}
+              Each diaphragm loads the lines under it by its own tributary widths; the forces of the lines above come
+              down on the line under them, or on the lines at each side by the lever rule. Wind uses the full plan width
+              for every story.
+            </TextRow>
+          ) : null}
           {L.lines.some((l) => l.line.bays) ? (
             <>
               <SectionHead title="Braced bays — tension-only X-bracing (strength level)" />
@@ -481,14 +501,15 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
           ) : null}
           {L.rigid?.length ? (
             <>
-              <SectionHead title="Rigid diaphragm — centre of rigidity and torsion (§12.8.4)" />
+              <SectionHead title="Rigid diaphragm — center of rigidity and torsion (§12.8.4)" />
               <TR
                 desc="Line stiffness"
                 expr={
                   <>
                     k = Σ Q<sub>E,wall</sub> / δ<sub>xe,wall</sub> of the line&apos;s shear walls (SDPWS Eq. 4.3-1,
-                    secant at the design force); accidental eccentricity e<sub>a</sub> = ±0.05 × plan dimension
-                    (§12.8.4.2); torsion that would reduce a line force is not subtracted
+                    secant at the design force); accidental eccentricity e<sub>a</sub> = ±0.05 × plan dimension × A
+                    <sub>x</sub> (§12.8.4.2), A<sub>x</sub> = (δ<sub>max</sub> / 1.2 δ<sub>avg</sub>)², 1 ≤ A
+                    <sub>x</sub> ≤ 3 (§12.8.4.3, SDC C to F); torsion that would reduce a line force is not subtracted
                   </>
                 }
               />
@@ -500,11 +521,12 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                   "V (lb)",
                   "x_cr / y_cr (ft)",
                   "e (ft)",
+                  "A_x",
                   "e_a (ft)",
                   "J (lb·ft²/in)",
                   "δmax/δavg",
                 ]}
-                align={["left", "left", "center", "right", "right", "right", "right", "right", "right"]}
+                align={["left", "left", "center", "right", "right", "right", "right", "right", "right", "right"]}
                 small
                 rows={L.rigid.map((r) => [
                   r.storyName,
@@ -513,6 +535,7 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                   f0(r.V),
                   `${f2(r.cr.x)} / ${f2(r.cr.y)}`,
                   f2(r.e),
+                  r.kind === "seismic" ? f2(r.Ax) : "—",
                   f2(r.ea),
                   f0(r.J),
                   r.kind === "seismic" ? f3(r.torsionRatio) : "—",
@@ -662,15 +685,16 @@ export function LoadPathSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
             expr={
               <>
                 Loads from{" "}
-                {o.spec.links.map((l) => p.members.find((x) => x.id === l.sourceId)?.mark ?? "?").join(", ") ||
-                  "loads on this sheet"}{" "}
+                {[...new Set(o.spec.links.map((l) => p.members.find((x) => x.id === l.sourceId)?.mark ?? "?"))].join(
+                  ", ",
+                ) || "loads on this sheet"}{" "}
                 to soil
               </>
             }
           />
         ))
       ) : (
-        <TextRow italic>No footings modelled.</TextRow>
+        <TextRow italic>No footings modeled.</TextRow>
       )}
     </Sheet>
   );

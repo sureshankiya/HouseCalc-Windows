@@ -5,6 +5,7 @@
 
 import { Fragment } from "react";
 import type { CalcLine } from "@/engine/members/sillAnchor";
+import type { SlabOnGradeResult } from "@/engine/members/concreteFrame";
 import type { CrawlSpaceResult } from "@/engine/members/crawlSpace";
 import type { LintelResult } from "@/engine/members/lintel";
 import type { BeamBearingResult } from "@/engine/members/beamBearing";
@@ -39,7 +40,14 @@ export function CalcSheet({
   connections,
 }: {
   m: SheetMeta;
-  r: SillAnchorResult | LintelResult | CrawlSpaceResult | BeamBearingResult | AngleBraceResult | ConnectionResult;
+  r:
+    | SillAnchorResult
+    | LintelResult
+    | CrawlSpaceResult
+    | BeamBearingResult
+    | AngleBraceResult
+    | ConnectionResult
+    | SlabOnGradeResult;
   index: number;
   total: number;
   received: string[];

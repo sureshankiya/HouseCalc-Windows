@@ -57,7 +57,7 @@ export function designTransfer(ctx: DesignContext, t: TransferInput, dem: Transf
     const v = c.direction === "F1" ? item.F1 : item.F2;
     if (v === undefined) throw new Error(`${item.model}: ${c.direction} allowable not entered in the hardware list`);
     capacity = v;
-    capacityText = `${item.model} ${c.direction} = ${fmt(v, 0)} lb (catalogue allowable, C_D = 1.6; ${item.report || item.source})`;
+    capacityText = `${item.model} ${c.direction} = ${fmt(v, 0)} lb (catalog allowable, C_D = 1.6; ${item.report || item.source})`;
     if (!item.checked) assumptions.push(fromDefault("Clip capacity", capacityText, item.source, true));
   } else {
     const c = t.connector;

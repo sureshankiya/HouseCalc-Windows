@@ -1,8 +1,8 @@
 /**
  * HF-# — shear-wall / hold-down footing: the continuous footing under a shear wall checked as
- * a rigid body for the wall's in-plane forces (IBC 1605 / ASCE 7 §2.4 ASD combinations):
+ * a rigid body for the in-plane forces of the wall, or of several walls on it (IBC 1605 / ASCE 7 §2.4 ASD combinations):
  *
- *  - Overturning about the footing toe: M_OT = V (h_wall + h_stem + h_ftg) vs M_R = P L_f / 2
+ *  - Overturning about the footing toe: M_OT = V (h_wall + h_stem + h_ftg) + the chord couple of the walls above vs M_R = P L_f / 2
  *    with P the factored dead (and live where the combination includes it) load
  *  - Soil bearing under eccentric load: e = M_OT / P; q_max = P / (B L_f) (1 + 6e / L_f) for
  *    e ≤ L_f / 6, else q_max = 2P / (3B (L_f / 2 − e)); vs the allowable value (IBC 1806.2)
@@ -53,6 +53,8 @@ export interface HoldownFootingInput {
   lateralBearing: number;
   soilSource: string;
   wall: ShearWallResult;
+  /** more shear walls on the same length of footing */
+  more?: ShearWallResult[];
 }
 
 export interface HoldownFootingRow {
@@ -95,17 +97,20 @@ export function eccentricBearing(P: number, M: number, B: number, Lf: number) {
 }
 
 export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput): HoldownFootingResult {
-  const w = f.wall;
-  const Lw = w.input.b;
+  const walls = [f.wall, ...(f.more ?? [])];
+  const marks = walls.map((w) => w.mark).join(" + ");
+  const Lw = walls.reduce((a, w) => a + w.input.b, 0);
   if (f.Lf < Lw - 1e-6)
-    throw new Error(`Footing length ${fmt(f.Lf, 2)} ft is shorter than the wall (${fmt(Lw, 2)} ft)`);
+    throw new Error(
+      `Footing length ${fmt(f.Lf, 2)} ft is shorter than ${walls.length > 1 ? "its walls" : "the wall"} (${fmt(Lw, 2)} ft)`,
+    );
   const lines: LoadLine[] = [];
   const flags: string[] = [];
   const assumptions: AssumptionEntry[] = [];
   // gravity, lb (whole footing)
   const wallTop = zeroLoads();
-  for (const t of ["D", "L", "Lr", "S"] as const) wallTop[t] = w.input.top[t] * Lw;
-  const wallSelf = w.selfPlf * Lw;
+  for (const w of walls) for (const t of ["D", "L", "Lr", "S"] as const) wallTop[t] += w.input.top[t] * w.input.b;
+  const wallSelf = walls.reduce((a, w) => a + w.selfPlf * w.input.b, 0);
   const stemH = f.stem?.height ?? 0;
   const soilOver = Math.max(0, f.depth - f.h - stemH);
   const wFtg = 150 * (f.h / 12) * f.B * f.Lf;
@@ -127,31 +132,32 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
   const gravity = zeroLoads();
   for (const t of LOAD_TYPES) gravity[t] = wallTop[t] + extra[t];
   gravity.D += wallSelf + wFtg + wStem + wSoil;
-  for (const t of ["D", "L", "Lr", "S"] as const)
-    if (wallTop[t])
-      lines.push({
-        type: t,
-        label: `${w.mark} top load`,
-        expr: `${fmt(w.input.top[t], 1)} plf × ${fmt(Lw, 2)} ft`,
-        value: wallTop[t],
-        unit: "lb",
-      });
-  lines.push(
-    {
+  for (const w of walls) {
+    const b = w.input.b;
+    for (const t of ["D", "L", "Lr", "S"] as const)
+      if (w.input.top[t])
+        lines.push({
+          type: t,
+          label: `${w.mark} top load`,
+          expr: `${fmt(w.input.top[t], 1)} plf × ${fmt(b, 2)} ft`,
+          value: w.input.top[t] * b,
+          unit: "lb",
+        });
+    lines.push({
       type: "D",
       label: `${w.mark} wall self weight`,
-      expr: `${fmt(w.selfPlf, 1)} plf × ${fmt(Lw, 2)} ft`,
-      value: wallSelf,
+      expr: `${fmt(w.selfPlf, 1)} plf × ${fmt(b, 2)} ft`,
+      value: w.selfPlf * b,
       unit: "lb",
-    },
-    {
-      type: "D",
-      label: "Footing",
-      expr: `150 pcf × ${fmt(f.h / 12, 3)} × ${fmt(f.B, 2)} × ${fmt(f.Lf, 2)} ft`,
-      value: wFtg,
-      unit: "lb",
-    },
-  );
+    });
+  }
+  lines.push({
+    type: "D",
+    label: "Footing",
+    expr: `150 pcf × ${fmt(f.h / 12, 3)} × ${fmt(f.B, 2)} × ${fmt(f.Lf, 2)} ft`,
+    value: wFtg,
+    unit: "lb",
+  });
   if (wStem)
     lines.push({
       type: "D",
@@ -168,28 +174,43 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
       value: wSoil,
       unit: "lb",
     });
-  lines.push(
-    {
-      type: "W",
-      label: `${w.mark} in-plane shear (strength)`,
-      expr: "from the wall-line distribution",
-      value: w.demand.W,
-      unit: "lb",
-    },
-    {
-      type: "E",
-      label: `${w.mark} in-plane shear E_h = ρQ_E (strength)`,
-      expr: "from the wall-line distribution",
-      value: w.demand.Eh,
-      unit: "lb",
-    },
-  );
-  const arm = w.input.h + (stemH + f.h) / 12; // ft
+  for (const w of walls)
+    lines.push(
+      {
+        type: "W",
+        label: `${w.mark} in-plane shear (strength)`,
+        expr: "from the wall-line distribution",
+        value: w.demand.W,
+        unit: "lb",
+      },
+      {
+        type: "E",
+        label: `${w.mark} in-plane shear E_h = ρQ_E (strength)`,
+        expr: "from the wall-line distribution",
+        value: w.demand.Eh,
+        unit: "lb",
+      },
+    );
+  const armOf = (w: ShearWallResult) => w.input.h + (stemH + f.h) / 12; // ft
+  const arm = armOf(f.wall);
+  // strength-level shear and overturning moment at the base of the footing. Walls above come in as the couple of
+  // their chord forces; over a shorter wall only the chord that lands on it counts
+  const sum = (v: (w: ShearWallResult) => number) => walls.reduce((a, w) => a + v(w), 0);
+  const base = {
+    W: { V: sum((w) => w.demand.W), M: 0 },
+    E: { V: sum((w) => w.demand.Eh), M: 0 },
+  };
+  for (const w of walls) {
+    const up = w.demand.stacked;
+    const armUp = up ? Math.min(up.arm, w.arm) : 0;
+    base.W.M += w.demand.W * armOf(w) + (up?.W ?? 0) * armUp;
+    base.E.M += w.demand.Eh * armOf(w) + (up?.E ?? 0) * armUp;
+  }
   const A = f.B * f.Lf;
   const present: Partial<Record<LoadType, boolean>> = { D: true };
   for (const t of LOAD_TYPES) if (Math.abs(gravity[t]) > 1e-9) present[t] = true;
-  if (w.demand.W) present.W = true;
-  if (w.demand.Eh) present.E = true;
+  if (base.W.V) present.W = true;
+  if (base.E.V) present.E = true;
   const combos = relevantCombinations(
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
     present,
@@ -199,10 +220,11 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
   const dBot = f.depth / 12;
   const passive = 0.5 * f.lateralBearing * (dBot * dBot - dTop * dTop) * f.B;
   const rows: HoldownFootingRow[] = combos.map((c) => {
-    const V = Math.abs((c.factors.W ?? 0) * w.demand.W) + Math.abs((c.factors.E ?? 0) * w.demand.Eh);
+    const [kW, kE] = [Math.abs(c.factors.W ?? 0), Math.abs(c.factors.E ?? 0)];
+    const V = kW * base.W.V + kE * base.E.V;
     const lateral: HoldownFootingRow["lateral"] = c.factors.E ? "E" : c.factors.W ? "W" : "—";
     const P = combine(gravity, c);
-    const M = V * arm;
+    const M = kW * base.W.M + kE * base.E.M;
     const { e, qmax } = eccentricBearing(P, M, f.B, f.Lf);
     const MR = (P * f.Lf) / 2;
     const row: HoldownFootingRow = {
@@ -230,7 +252,11 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
   const govSlide = lat.length ? lat.reduce((a, b) => (b.slideRatio! > a.slideRatio! ? b : a)) : undefined;
 
   // uplift at the hold-down (strength level)
-  const Tu = w.hdAnchor?.Tu ?? Math.max(w.Tmax.seismic / 0.7, w.Tmax.wind / 0.6);
+  const uplifts = walls.map((w) => ({
+    w,
+    Tu: w.hdAnchor?.Tu ?? Math.max(w.Tmax.seismic / 0.7, w.Tmax.wind / 0.6),
+  }));
+  const { w, Tu } = uplifts.reduce((a, b) => (b.Tu > a.Tu ? b : a));
   const basis = w.hdAnchor
     ? `${w.mark} hold-down anchor demand T_u (${w.hdAnchor.basis})`
     : `${w.mark} T_max / 0.7 (seismic) or / 0.6 (wind)`;
@@ -323,7 +349,7 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
     ),
   );
   if (plain) flags.push("Plain footing under a hold-down — consider (2) #4 top and bottom continuous");
-  const callout = `${fmt(f.B * 12, 0)} in. W × ${fmt(f.h, 0)} in. D × ${fmt(f.Lf, 2)} ft footing under ${w.mark}${f.longitudinal ? `, (${f.longitudinal.top}) ${f.longitudinal.size} T & (${f.longitudinal.bottom}) B` : ""}`;
+  const callout = `${fmt(f.B * 12, 0)} in. W × ${fmt(f.h, 0)} in. D × ${fmt(f.Lf, 2)} ft footing under ${marks}${f.longitudinal ? `, (${f.longitudinal.top}) ${f.longitudinal.size} T & (${f.longitudinal.bottom}) B` : ""}`;
   return {
     id: f.id,
     mark: f.mark,
@@ -338,7 +364,7 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
     assumptions,
     flags,
     input: f,
-    wallMark: w.mark,
+    wallMark: marks,
     arm,
     weights: { wall: wallSelf, footing: wFtg, stem: wStem, soil: wSoil, extra },
     gravity,

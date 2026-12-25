@@ -145,7 +145,7 @@ export function designGuardPost(ctx: DesignContext, g: GuardPostInput): GuardPos
   const devCD = g.device.capacityCD ?? CD;
   const devAllow = g.device.capacity * (CD / devCD);
   ck({
-    name: `Tension device ${g.device.model} into the deck framing (catalogue × ${fmt(CD, 2)} / ${fmt(devCD, 2)})`,
+    name: `Tension device ${g.device.model} into the deck framing (catalog × ${fmt(CD, 2)} / ${fmt(devCD, 2)})`,
     demand: T,
     capacity: devAllow,
     ratio: T / devAllow,
@@ -177,7 +177,7 @@ export function designGuardPost(ctx: DesignContext, g: GuardPostInput): GuardPos
     ),
   );
   if (!g.device.verified)
-    flags.push(`${g.device.model}: confirm the allowable tension with the current catalogue (VERIFY)`);
+    flags.push(`${g.device.model}: confirm the allowable tension with the current catalog (VERIFY)`);
 
   return {
     id: g.id,

@@ -7,8 +7,22 @@
 
 import type { ResolvedWood } from "@/engine/design/wood";
 import type { SteelShape } from "@/engine/data/steel";
-import { fmt, fmtFtIn } from "@/engine/core/fmt";
-import { CL, Dim, Figure, FixedSupport, INK, LW, PinSupport, T, TimberSection, TS, ViewTitle } from "./drafting";
+import type { StairResult } from "@/engine/members";
+import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
+import {
+  CL,
+  Dim,
+  Figure,
+  FixedSupport,
+  INK,
+  Leader,
+  LW,
+  PinSupport,
+  T,
+  TimberSection,
+  TS,
+  ViewTitle,
+} from "./drafting";
 
 const inch = (v: number) => `${+v.toFixed(3)}"`;
 
@@ -58,7 +72,8 @@ function woodShapes(m: ResolvedWood, x0: number, y0: number, sc: number) {
 }
 
 /** cross-section of a wood member, dimensioned */
-export function WoodSection({ m, title = "Section" }: { m: ResolvedWood; title?: string }) {
+/** the cut section, to stand beside its property rows */
+export function WoodSection({ m }: { m: ResolvedWood }) {
   const sc = Math.min(100 / m.d, 140 / m.b, 13);
   const cx = FIG_CX;
   const x0 = cx - (m.b * sc) / 2;
@@ -66,7 +81,7 @@ export function WoodSection({ m, title = "Section" }: { m: ResolvedWood; title?:
   const n = Math.max(1, m.plies);
   const bot = y0 + m.d * sc;
   return (
-    <Figure title={title} height={bot + 34}>
+    <Figure title="Section" height={bot + 34} aside={Math.max(58, (m.b * sc) / 2 + 34)}>
       {woodShapes(m, x0, y0, sc)}
       <Dim a={x0} b={x0 + m.b * sc} at={bot + 10} from={bot} label={inch(m.b)} />
       {n > 1 ? <Dim a={x0} b={x0 + m.bPly * sc} at={y0 - 6} from={y0} label={inch(m.bPly)} side={-1} /> : null}
@@ -143,7 +158,7 @@ function steelShapes(s: SteelShape, cx: number, cy: number, sc: number) {
 }
 
 /** steel section, dimensioned */
-export function SteelSection({ s, grade, title = "Section" }: { s: SteelShape; grade?: string; title?: string }) {
+export function SteelSection({ s, grade }: { s: SteelShape; grade?: string }) {
   const sc = Math.min(100 / s.d, 130 / s.bf, 11);
   const cx = FIG_CX;
   const y0 = 14;
@@ -152,7 +167,7 @@ export function SteelSection({ s, grade, title = "Section" }: { s: SteelShape; g
   const bot = y0 + s.d * sc;
   const hss = s.family === "HSS" || s.family === "HSSR";
   return (
-    <Figure title={title} height={bot + 34}>
+    <Figure title="Section" height={bot + 34} aside={Math.max(62, (s.bf * sc) / 2 + 48)}>
       {steelShapes(s, cx, cy, sc)}
       <Dim a={x0} b={x0 + s.bf * sc} at={bot + 10} from={bot} label={inch(s.bf)} />
       {s.family !== "HSSR" ? <Dim a={y0} b={bot} at={x0 - 12} from={x0} label={inch(s.d)} vertical side={-1} /> : null}
@@ -312,7 +327,7 @@ export function StudWallElevation({
   packs: Array<{ x: number; studs: number; label?: string }>;
   sheathing: "both" | "one" | "none";
 }) {
-  const shownL = Math.min(length, 24);
+  const shownL = Math.min(length, 60);
   const sc = Math.min(380 / (shownL * 12), 140 / (plateHeight * 12));
   const x0 = 50;
   const yTop = 10;
@@ -742,6 +757,7 @@ export function RafterGeometry({
   overhang,
   thetaDeg,
   ridge,
+  supports = [],
 }: {
   run: number;
   rise: number;
@@ -749,6 +765,8 @@ export function RafterGeometry({
   thetaDeg: number;
   slopedSpan: number;
   ridge: string;
+  /** purlins or walls under the rafter, horizontal distance from the plate, ft */
+  supports?: number[];
 }) {
   const total = run + overhang;
   const riseFt = (run * rise) / 12;
@@ -763,8 +781,13 @@ export function RafterGeometry({
   const nx = (t * Math.sin((thetaDeg * Math.PI) / 180)) / 1;
   const ny = t * Math.cos((thetaDeg * Math.PI) / 180);
   const bottom = Math.max(yEave, yPlate + 12);
+  const stops = [0, ...supports, run].map((x) => xPlate + x * sc);
+  const row = supports.length ? 18 : 0;
   return (
-    <Figure title="Geometry" height={bottom + 40}>
+    <Figure title="Geometry" height={bottom + 40 + row}>
+      {supports.map((x) => (
+        <PinSupport key={x} x={xPlate + x * sc} y={yPlate - (x * rise * sc) / 12} />
+      ))}
       <polygon
         points={`${xEave},${yEave} ${xRidge},${yRidge} ${xRidge - nx},${yRidge - ny} ${xEave - nx},${yEave - ny}`}
         fill="#fff"
@@ -781,7 +804,7 @@ export function RafterGeometry({
         stroke={INK}
         strokeWidth={LW.object}
       />
-      <text x={xRidge + 8} y={yRidge + 4} style={TS}>
+      <text x={xRidge + 8} y={yRidge - 4} style={TS}>
         {ridge}
       </text>
       <line
@@ -813,9 +836,110 @@ export function RafterGeometry({
           {fmt(rise, rise % 1 ? 2 : 0)}
         </text>
       </g>
-      <Dim a={xPlate} b={xRidge} at={bottom + 16} from={yPlate} label={fmtFtIn(run)} />
+      {row
+        ? stops
+            .slice(1)
+            .map((x, i) => (
+              <Dim
+                key={i}
+                a={stops[i]}
+                b={x}
+                at={bottom + 16}
+                from={yPlate}
+                label={fmtFtIn((supports[i] ?? run) - (i ? supports[i - 1] : 0))}
+              />
+            ))
+        : null}
+      <Dim a={xPlate} b={xRidge} at={bottom + 16 + row} from={yPlate} label={fmtFtIn(run)} />
       {overhang > 0 ? <Dim a={xEave} b={xPlate} at={bottom + 16} from={yEave} label={fmtFtIn(overhang)} /> : null}
       <Dim a={yRidge} b={yPlate} at={xRidge + 46} from={xRidge + 4} label={fmtFtIn(riseFt)} vertical />
+    </Figure>
+  );
+}
+
+/** side view of a flight: one stringer with its steps between the floor and the framing at its head */
+export function StairGeometry({ r: s }: { r: StairResult }) {
+  const { r, t, run, cos } = s.flight;
+  const n = s.input.risers;
+  const sc = Math.min(330 / (run * 12), 150 / (n * r));
+  const X = (x: number) => 60 + x * sc;
+  const Y = (y: number) => 16 + (n * r - y) * sc;
+  const L = run * 12;
+  const under = (x: number) => (x * r) / t + r - s.depth / cos;
+  const steps: [number, number][] = [[0, 0]];
+  if (s.input.cut) for (let k = 1; k < n; k++) steps.push([(k - 1) * t, k * r], [k * t, k * r]);
+  else steps.push([0, r], [L, n * r]);
+  const toe = Math.max(0, -under(0) * (t / r));
+  const outline = [...steps, [L, under(L)], ...(under(0) > 0 ? [[0, under(0)]] : [[toe, 0]])];
+  // the depth that carries, square to the slope at the middle step
+  const k = Math.floor(n / 2);
+  const top: [number, number] = s.input.cut ? [k * t, k * r] : [k * t, (k + 1) * r];
+  const foot: [number, number] = [top[0] + s.throat * Math.sin(Math.acos(cos)), top[1] - s.throat * cos];
+  return (
+    <Figure title="Geometry" height={Y(0) + 42}>
+      <line x1={X(0) - 26} y1={Y(0)} x2={X(L) + 12} y2={Y(0)} stroke={INK} strokeWidth={LW.object} />
+      <polygon
+        points={outline.map(([x, y]) => `${X(x)},${Y(y)}`).join(" ")}
+        fill="#fff"
+        stroke={INK}
+        strokeWidth={LW.object}
+      />
+      {s.input.cut
+        ? null
+        : Array.from({ length: n - 1 }, (_, i) => (
+            <path
+              key={i}
+              d={`M ${X(i * t)} ${Y(i * r)} V ${Y((i + 1) * r)} H ${X((i + 1) * t)}`}
+              fill="none"
+              stroke={INK}
+              strokeWidth={LW.thin}
+              strokeDasharray="3 2"
+            />
+          ))}
+      {/* framing at the head */}
+      <rect
+        x={X(L)}
+        y={Y(n * r)}
+        width={1.75 * sc + 3}
+        height={Math.max(11.25, n * r - under(L)) * sc}
+        fill="url(#h-wood)"
+        stroke={INK}
+        strokeWidth={LW.object}
+      />
+      <line x1={X(L)} y1={Y(n * r)} x2={X(L) + 40} y2={Y(n * r)} stroke={INK} strokeWidth={LW.object} />
+      <PinSupport x={X(toe / 2)} y={Y(0)} />
+      <line
+        x1={X(top[0])}
+        y1={Y(top[1])}
+        x2={X(foot[0])}
+        y2={Y(foot[1])}
+        stroke={INK}
+        strokeWidth={LW.thin}
+        markerStart="url(#ah)"
+        markerEnd="url(#ah)"
+      />
+      <Leader
+        x={X((top[0] + foot[0]) / 2)}
+        y={Y((top[1] + foot[1]) / 2)}
+        tx={X(L) + 62}
+        ty={Y(2.4 * r)}
+        label={`${fmt(s.throat, 2)}" ${s.input.cut ? "under the notches" : "deep"}`}
+      />
+      <Dim
+        a={X(0)}
+        b={X(L)}
+        at={Y(0) + 26}
+        from={Y(0) + 8}
+        label={`${n - 1} treads @ ${fmtInFraction(t)}" = ${fmtFtIn(run)}`}
+      />
+      <Dim
+        a={Y(n * r)}
+        b={Y(0)}
+        at={X(L) + 46}
+        from={X(L) + 16}
+        label={`${n} risers @ ${fmtInFraction(r)}" = ${fmtFtIn(s.input.rise)}`}
+        vertical
+      />
     </Figure>
   );
 }

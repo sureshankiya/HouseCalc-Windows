@@ -12,8 +12,8 @@ export const inputCls =
 
 export function Section({ title, children, right }: { title: ReactNode; children: ReactNode; right?: ReactNode }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4 shadow-sm">
-      <div className="mb-3 flex items-center justify-between gap-2">
+    <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</h2>
         {right}
       </div>
@@ -24,7 +24,7 @@ export function Section({ title, children, right }: { title: ReactNode; children
 
 export function Collapsible({ title, children, open }: { title: ReactNode; children: ReactNode; open?: boolean }) {
   return (
-    <details className="rounded-lg border border-border bg-card p-4 shadow-sm" open={open}>
+    <details className="rounded-lg border border-border bg-card p-3 shadow-sm" open={open}>
       <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wider text-muted-foreground">
         {title}
       </summary>
@@ -45,8 +45,8 @@ export function Field({
   hint?: ReactNode;
 }) {
   return (
-    <label className="block space-y-1" data-invalid={error ? "true" : undefined}>
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+    <label className="field block space-y-1" data-invalid={error ? "true" : undefined}>
+      <span className="block text-xs font-medium text-muted-foreground">{label}</span>
       <div className={error ? "[&_input]:border-destructive [&_select]:border-destructive" : undefined}>
         <UnitContext.Provider value={unitOf(label)}>{children}</UnitContext.Provider>
       </div>
@@ -105,6 +105,7 @@ export function NumberInput({
   min,
   max,
   allowEmpty,
+  late,
 }: {
   value: number | undefined;
   onChange: (v: number | undefined) => void;
@@ -112,6 +113,8 @@ export function NumberInput({
   min?: number;
   max?: number;
   allowEmpty?: boolean;
+  /** taken on Enter or on leaving the field: other members follow this value, and not one half typed */
+  late?: boolean;
 }) {
   const unit = useContext(UnitContext);
   const show = (v: number | undefined) => (v === undefined ? "" : String(Math.round(v * 1e4) / 1e4));
@@ -126,6 +129,18 @@ export function NumberInput({
         ? `At least ${min}`
         : `At most ${max}`
       : undefined;
+  const take = (t: string) => {
+    if (!t.trim()) {
+      if (allowEmpty) onChange(undefined);
+      return;
+    }
+    const v = parseQuantity(t, unit);
+    if (v !== undefined) onChange(v);
+  };
+  const leave = () => {
+    if (late && text !== undefined) take(text);
+    setText(undefined);
+  };
   const example = unit ? EXAMPLE[unit] : "12.5 or 3 * 4";
   return (
     <>
@@ -137,18 +152,12 @@ export function NumberInput({
         aria-invalid={bad || !!out || undefined}
         title={`${unit === "ft" && value ? `${fmtFtIn(value)} — ` : ""}Type ${example}`}
         onChange={(e) => {
-          const t = e.target.value;
-          setText(t);
-          if (!t.trim()) {
-            if (allowEmpty) onChange(undefined);
-            return;
-          }
-          const v = parseQuantity(t, unit);
-          if (v !== undefined) onChange(v);
+          setText(e.target.value);
+          if (!late) take(e.target.value);
         }}
-        onBlur={() => setText(undefined)}
+        onBlur={leave}
         onKeyDown={(e) => {
-          if (e.key === "Enter") setText(undefined);
+          if (e.key === "Enter") leave();
           if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || value === undefined) return;
           e.preventDefault();
           const by = Number(step) || 1;

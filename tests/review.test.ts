@@ -405,7 +405,8 @@ describe("DXF export of schedules and notes", () => {
     expect(d.startsWith("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009")).toBe(true);
     expect(d.trim().endsWith("0\nEOF")).toBe(true);
     expect(d).toContain("(2) 1-3/4 x 11-7/8 LVL");
-    expect(d).toContain("1. Sawn lumber grade-stamped.");
+    // the number in its own column, the lines of the note under one another
+    expect(d).toMatch(/\n1\.\n[^]*\nSawn lumber grade-stamped\.\n/);
     expect(d.split("\nLINE\n").length - 1).toBe(3 + 3); // 3 horizontal (top, head, row) + 3 vertical
     expect(dxfText("≤ 0.20 in; 12′-0″; 30°; φ; ✓")).toBe("<= 0.20 in; 12'-0\"; 30%%d; phi; \\U+2713");
   });
@@ -448,7 +449,7 @@ describe("S0 general notes sheet", () => {
     const nail = panel("NAILING SCHEDULE - DESIGNED CONNECTIONS") as Extract<S0Panel, { kind: "table" }>;
     const sw = nail.rows.filter((r) => r[1].startsWith("SHEAR WALL SHEATHING"));
     expect(sw.length).toBe(1);
-    expect(sw[0][0]).toMatch(/1SW-1.*1SW-2/);
+    expect(sw[0][0]).toBe("1SW-1 TO 1SW-5");
     const hw = panel("HARDWARE SCHEDULE") as Extract<S0Panel, { kind: "table" }>;
     expect(hw.rows.some((r) => r[0].includes("HDU2"))).toBe(true);
     expect((panel("SHEAR WALL SCHEDULE") as Extract<S0Panel, { kind: "table" }>).rows.length).toBeGreaterThan(0);
@@ -493,7 +494,8 @@ describe("details sheets", () => {
     );
     // one group of sheets per kind of detail, titled as on the issued sets, numbered on from SD-1
     expect(dxf).toContain("SD-2");
-    expect(dxf).toContain("FLOOR FRAMING TYP.");
+    expect(dxf).toContain("\nFLOOR FRAMING\n"); // wrapped to stay inside the title block
+    expect(dxf).toContain("\nFLOOR FRAMING TYP.\n");
     expect(ds.every((x) => x.cat)).toBe(true);
     expect(dxf).toContain("\nCIRCLE\n");
     expect(dxf).toContain("HC-NOTE"); // slanted ROMANS callout style defined in the STYLE table
@@ -667,7 +669,7 @@ describe("permit set: one DXF, shared sheet numbers, detail references", () => {
       revision: "0",
       preparedBy: "",
     });
-    expect(dxf).toContain("Long (CONT.)");
+    expect(dxf).toContain("LONG (CONT.)");
     expect(dxf).toContain("X-399");
   });
 });
@@ -772,11 +774,14 @@ describe("house wizard", () => {
     });
     expect(bad).toEqual([]);
     expect(packageChecks(p, d).find((c) => c.text.startsWith("Reactions not yet carried"))).toBeUndefined();
-    // four full-height pieces on the front, three on the left gable, each with its own footing
+    // four full-height pieces on the front, three on the left gable, each on a checked length of footing
     const sw = p.members.filter((m) => m.kind === "shearWall" && m.levelId === "L1");
     expect(sw.filter((m) => m.description.startsWith("Front")).length).toBe(4);
     expect(sw.filter((m) => m.description.startsWith("Left")).length).toBe(3);
-    for (const m of sw) expect(p.members.some((f) => f.kind === "holdownFooting" && f.sourceId === m.id)).toBe(true);
+    for (const m of sw)
+      expect(
+        p.members.filter((f) => f.kind === "holdownFooting" && [f.sourceId, ...(f.alsoIds ?? [])].includes(m.id)),
+      ).toHaveLength(1);
     // no slab; girders on posts on pads; 2x4 exterior walls
     expect(p.slab).toBeUndefined();
     expect(p.members.some((m) => m.kind === "post")).toBe(true);

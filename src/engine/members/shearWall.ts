@@ -81,6 +81,8 @@ export interface HoldownAnchor {
   plate: number;
   cracked: boolean;
   omega: boolean;
+  /** hooked vertical bars beside the anchor, in place of concrete breakout (ACI 318-19 17.5.2.1) */
+  reinf?: { bar: string; n: number; s: number; clrTop: number };
 }
 
 export interface ContinuousRod {
@@ -202,8 +204,21 @@ export interface ShearWallDemand {
   hsx: number;
   driftFactor: number;
   seismicSDC: string;
-  /** stacked uplift from the wall above, ASD by lateral type */
-  stacked?: { mark: string; Ts: number; Tw: number; Tu: number };
+  /**
+   * a wall at an angle to X and Y (degrees from X): the lines it works along, its share of each, the cosine between
+   * them and the force along the wall from each, lb; `spring`: the force a rigid diaphragm gives it
+   */
+  skew?: {
+    angle: number;
+    lines: Array<{ name: string; dir: "X" | "Y"; cos: number; share: number; Eh: number; W: number }>;
+    spring?: { Eh: number; W: number };
+  };
+  /**
+   * the wall above: the force of its overturning in each of its chords, lb (strength: E = ρQ_E, Q_E, W; no dead
+   * load), at its own arm (ft), and its hold-down force (ASD) for the increment of this story. The dead load on
+   * top of this wall holds down both walls, so it is counted once, here.
+   */
+  stacked?: { mark: string; arm: number; E: number; QE: number; W: number; Ts: number; Tw: number };
 }
 
 export interface ChordRow {
@@ -534,17 +549,20 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       value: s.top.S,
       unit: "plf",
     });
+  const part = dem.skew
+    ? `${dem.lineName}, along the wall at ${fmt(dem.skew.angle, 1)}°`
+    : `${dem.lineName} share ${fmt(dem.share * 100, 1)} %`;
   lines.push({
     type: "E",
-    label: `Seismic — ${dem.lineName} share ${fmt(dem.share * 100, 1)} % (E_h = ρ Q_E)`,
+    label: `Seismic — ${part} (E_h = ρ Q_E)`,
     expr: `${fmt(dem.rho, 2)} × ${fmt(dem.QE, 0)} lb`,
     value: dem.Eh,
     unit: "lb",
   });
   lines.push({
     type: "W",
-    label: `Wind — ${dem.lineName} share ${fmt(dem.share * 100, 1)} %`,
-    expr: "MWFRS story shear × line share",
+    label: `Wind — ${part}`,
+    expr: dem.skew ? "MWFRS story shear × line share / cos θ" : "MWFRS story shear × line share",
     value: dem.W,
     unit: "lb",
   });
@@ -556,6 +574,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   );
   const arm = s.overturning === "full" ? s.b - post.b / 12 : s.b;
   const tribEnd = s.stud.spacing / 12 / 2;
+  const up = dem.stacked ?? { E: 0, QE: 0, W: 0, Ts: 0, Tw: 0 };
   const combos = asdCombinations({ asce7: asce7Of(ctx), SDS: dem.SDS, includeWind: true, includeSeismic: true }).filter(
     (c) => (c.factors.E ?? 0) !== 0 || (c.factors.W ?? 0) !== 0,
   );
@@ -565,16 +584,9 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const wG =
       (c.factors.D ?? 0) * g.D + (c.factors.L ?? 0) * g.L + (c.factors.Lr ?? 0) * g.Lr + (c.factors.S ?? 0) * g.S;
     const wD = (c.factors.D ?? 0) * g.D;
-    const stackedT = dem.stacked
-      ? (kind === "seismic" ? dem.stacked.Ts : dem.stacked.Tw) *
-        Math.min(1, (c.factors.E ?? c.factors.W ?? 0) / (kind === "seismic" ? 0.7 : 0.6))
-      : 0;
-    const ot = psw ? (V * s.h) / (psw.Co * psw.sumL) : (V * s.h) / arm;
-    const T = psw
-      ? ot - wD * tribEnd + stackedT
-      : s.overturning === "full"
-        ? (V * s.h - (wD * s.b * s.b) / 2) / arm + stackedT
-        : ot - wD * tribEnd + stackedT;
+    const above = kind === "seismic" ? (c.factors.E ?? 0) * up.E : (c.factors.W ?? 0) * up.W;
+    const ot = (psw ? (V * s.h) / (psw.Co * psw.sumL) : (V * s.h) / arm) + above;
+    const T = !psw && s.overturning === "full" ? ot - (wD * s.b * s.b) / 2 / arm : ot - wD * tribEnd;
     const C = ot + wG * tribEnd;
     return { combo: c.label, kind, V, wG, T, C };
   });
@@ -607,7 +619,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const checks: Check[] = [];
   if (ftao?.strap)
     checks.push({
-      name: `FTAO strap ${ftao.strap.item.model} at opening corners (catalogue allowable)`,
+      name: `FTAO strap ${ftao.strap.item.model} at opening corners (catalog allowable)`,
       demand: ftao.strap.F,
       capacity: ftao.strap.item.tension!,
       ratio: ftao.strap.ratio,
@@ -705,7 +717,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const At = rodTensileArea(rd.d);
     // AISC 360 J3.6: R_n = F_nt A_b, F_nt = 0.75 F_u, Ω = 2.00
     const Ta = (0.75 * steel.futa * Ab) / 2;
-    const dT = Math.max(Ts - (dem.stacked?.Ts ?? 0), Tw - (dem.stacked?.Tw ?? 0), 0);
+    const dT = Math.max(Ts - up.Ts, Tw - up.Tw, 0);
     const plateWood = resolveWood(
       { kind: "sawn", species: s.stud.species, grade: s.stud.grade, size: s.stud.size, plies: 1 },
       nds,
@@ -767,7 +779,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       throw new Error(`${item.model}: allowable tension not entered in the hardware list`);
     holdown = { item, T: Tmax, ratio: Tmax / item.tension };
     checks.push({
-      name: `Hold-down ${item.model} (catalogue allowable, C_D = 1.6)`,
+      name: `Hold-down ${item.model} (catalog allowable, C_D = 1.6)`,
       demand: Tmax,
       capacity: item.tension,
       ratio: Tmax / item.tension,
@@ -806,18 +818,15 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const wD9 = 0.9 * g.D;
     const wDs = (0.9 - 0.2 * dem.SDS) * g.D;
     const QEh = a.omega ? dem.Omega0 * dem.QE : dem.Eh;
-    const Tu_s = psw
-      ? (QEh * s.h) / (psw.Co * psw.sumL) - wDs * tribEnd
-      : s.overturning === "full"
-        ? (QEh * s.h - (wDs * s.b * s.b) / 2) / arm
-        : (QEh * s.h) / arm - wDs * tribEnd;
-    const Tu_w = psw
-      ? (dem.W * s.h) / (psw.Co * psw.sumL) - wD9 * tribEnd
-      : s.overturning === "full"
-        ? (dem.W * s.h - (wD9 * s.b * s.b) / 2) / arm
-        : (dem.W * s.h) / arm - wD9 * tribEnd;
-    const stackedU = dem.stacked?.Tu ?? 0;
-    const Tu = Math.max(Tu_s, Tu_w, 0) + stackedU;
+    const net = (V: number, wd: number) =>
+      psw
+        ? (V * s.h) / (psw.Co * psw.sumL) - wd * tribEnd
+        : s.overturning === "full"
+          ? (V * s.h - (wd * s.b * s.b) / 2) / arm
+          : (V * s.h) / arm - wd * tribEnd;
+    const Tu_s = net(QEh, wDs) + (a.omega ? dem.Omega0 * up.QE : up.E);
+    const Tu_w = net(dem.W, wD9) + up.W;
+    const Tu = Math.max(Tu_s, Tu_w, 0);
     const basis =
       Tu_s >= Tu_w ? `(0.9 − 0.2S_DS)D + ${a.omega ? "Ω0 Q_E (ACI 318 17.10.5.3d)" : "ρ Q_E"}` : "0.9D + 1.0W";
     const t = anchorTension({
@@ -828,6 +837,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       Abrg: Math.max(0.01, a.plate * a.plate - (Math.PI * (a.d + 1 / 16) ** 2) / 4),
       fc: ctx.concrete?.fc ?? 2500,
       cracked: a.cracked,
+      reinf: a.reinf && { ...a.reinf, fy: ctx.concrete?.fy ?? 60000 },
       seismic: seismicSDC && Tu_s >= Tu_w,
     });
     hdAnchor = { Tu, basis, t, ratio: Tu / t.phiNn };
@@ -969,11 +979,12 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const coD = psw ? psw.Co : 1;
   const vd = dem.QE / (coD * bD);
   const wDd = (0.6 - 0.2 * dem.SDS) * g.D;
-  const Td = psw
-    ? Math.max(0, vd * s.h - wDd * tribEnd)
-    : s.overturning === "full"
-      ? Math.max(0, (dem.QE * s.h - (wDd * s.b * s.b) / 2) / arm)
-      : Math.max(0, vd * s.h - wDd * tribEnd);
+  const Td = Math.max(
+    0,
+    !psw && s.overturning === "full"
+      ? up.QE + (dem.QE * s.h - (wDd * s.b * s.b) / 2) / arm
+      : up.QE + vd * s.h - wDd * tribEnd,
+  );
   // rod: elongation at T_δ plus the device and shrinkage (SDPWS Δ_a)
   const da = rod ? (Td * dem.hsx * 12) / (rod.At * 29_000_000) + rod.delta.device + rod.delta.shrink : Td / ka;
   const bend = (8 * vd * s.h ** 3) / (E * A * bD) / coD;
@@ -998,8 +1009,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const Tw0 = Math.max(
     0,
     s.overturning === "full" && !psw
-      ? (s.windService.factor * dem.W * s.h - (0.6 * g.D * s.b * s.b) / 2) / arm
-      : vwd * s.h - 0.6 * g.D * tribEnd,
+      ? s.windService.factor * up.W + (s.windService.factor * dem.W * s.h - (0.6 * g.D * s.b * s.b) / 2) / arm
+      : s.windService.factor * up.W + vwd * s.h - 0.6 * g.D * tribEnd,
   );
   const dw = ((8 * vwd * s.h ** 3) / (E * A * bD) + (vwd * s.h) / (1000 * Gac) + (s.h * (Tw0 / ka)) / bD) / coD;
   const allowW = (s.h * 12) / s.windService.limitN;
@@ -1022,7 +1033,15 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   flags.push(
     `Blocked panels; edge nailing at all panel edges, ${sides.map((x) => `${x.row.nail} @ ${x.spacing} in. edge / 12 in. field`).join("; ")}`,
   );
-  if (dem.stacked) flags.push(`Uplift from ${dem.stacked.mark} above added to the hold-down force`);
+  if (dem.stacked) flags.push(`Overturning of ${dem.stacked.mark} above carried down through this wall`);
+  if (dem.skew)
+    assumptions.push(
+      fromDefault(
+        "Wall at an angle",
+        `At ${fmt(dem.skew.angle, 1)}° to X the wall works along ${dem.skew.lines.map((l) => `${l.name} by b cos θ = ${fmt(s.b * l.cos, 2)} ft`).join(" and ")}. ${dem.skew.lines.length > 1 || dem.skew.spring ? "Seismic: 100 % of one direction with 30 % of the other; wind: one direction, or 75 % of both" : "The other direction is carried by the wall lines square to it"}`,
+        "ASCE 7 Table 12.3-1 Type 5, §12.5.3.1; Fig. 27.3-8 Case 3",
+      ),
+    );
   assumptions.push(
     fromDefault(
       "Distribution",

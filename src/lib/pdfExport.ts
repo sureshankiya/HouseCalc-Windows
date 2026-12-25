@@ -12,7 +12,9 @@ import fontkit from "@pdf-lib/fontkit";
 import {
   PDFDocument,
   type PDFFont,
+  PDFHexString,
   type PDFImage,
+  PDFName,
   type PDFPage,
   clip,
   endPath,
@@ -35,9 +37,7 @@ import { PAGE, PX_PER_IN, cssColor, layoutPackage, svgToPng } from "./exportLayo
 const PT = 72 / PX_PER_IN; // pt per CSS px
 const PAGE_W = PAGE.w * 72;
 const PAGE_H = PAGE.h * 72;
-/** clear space between the repeated title block and the rows under it, px */
-const HEAD_GAP = 4;
-const BODY_H_PX = (PAGE.h - PAGE.top - PAGE.bottom) * PX_PER_IN - HEAD_GAP;
+const BODY_H_PX = (PAGE.h - PAGE.top - PAGE.bottom) * PX_PER_IN;
 /** Liberation Sans / Arial: ascent and descent as a fraction of the font size */
 const ASC = 0.905;
 const DESC = 0.212;
@@ -67,7 +67,7 @@ interface Band {
   y1: number;
 }
 
-function bytesOf(dataUrl: string): Uint8Array {
+export function bytesOf(dataUrl: string): Uint8Array {
   const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -323,21 +323,35 @@ function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; 
   return { head, pages };
 }
 
+/** pages of a sheet; a short one that spills a few lines over is set with tighter rows where that saves the page */
+function fit(sheet: HTMLElement): ReturnType<typeof paginate> {
+  const pag = paginate(sheet);
+  const last = pag.pages[pag.pages.length - 1].band;
+  if (pag.pages.length < 2 || pag.pages.length > 6 || last.y1 - last.y0 > BODY_H_PX * 0.2) return pag;
+  sheet.classList.add("tight");
+  const tight = paginate(sheet);
+  if (tight.pages.length < pag.pages.length) return tight;
+  sheet.classList.remove("tight");
+  return pag;
+}
+
 function innerBreaks(tr: HTMLElement, top: number): number[] {
   const ys: number[] = [];
   for (const r of tr.querySelectorAll("tbody > tr, li, div, p")) ys.push(r.getBoundingClientRect().bottom - top);
-  return ys;
+  // never through a figure standing beside the rows
+  const figs = Array.from(tr.querySelectorAll("svg"), (s) => s.getBoundingClientRect());
+  return ys.filter((y) => figs.every((r) => y <= r.top - top + 1 || y >= r.bottom - top - 1));
 }
 
 export async function reportPdf(project: Project, design: ProjectDesign, entries: SheetEntry[]): Promise<Uint8Array> {
-  let lay = await layoutPackage(project, design, entries);
+  let lay = await layoutPackage(project, design, entries, {});
   // {{page:…}} references: lay out once, take each sheet's first page, lay out again with them
   if (JSON.stringify(project.members).includes("{{page:") && lay.sheets.length === entries.length) {
     const pages: Record<string, number> = {};
     let n = 1;
     lay.sheets.forEach((s, i) => {
       pages[entries[i].key] = n;
-      n += paginate(s).pages.length;
+      n += fit(s).pages.length;
     });
     lay.done();
     lay = await layoutPackage(project, design, entries, pages);
@@ -355,14 +369,19 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
     pdf.setSubject(project.info.address || "");
     pdf.setCreator("HouseCalc");
 
-    const plans = lay.sheets.map((sheet) => {
+    const pags = lay.sheets.map(fit);
+    const firstPage = pags.map((_, i) => 1 + pags.slice(0, i).reduce((n, g) => n + g.pages.length, 0));
+    for (const el of lay.sheets.flatMap((s) => [...s.querySelectorAll<HTMLElement>("[data-page-of]")]))
+      el.textContent = String(firstPage[entries.findIndex((e) => e.key === el.dataset.pageOf)] ?? "");
+
+    const plans = lay.sheets.map((sheet, i) => {
       const imgs: SVGSVGElement[] = [];
       const prims = collect(sheet, imgs, (font, cp) => charSet(fonts[font]).has(cp));
       return {
         sheet,
         prims,
         imgs,
-        pag: paginate(sheet),
+        pag: pags[i],
         left: sheet.dataset.footerLeft ?? "",
         center: sheet.dataset.footerCenter ?? "",
       };
@@ -381,16 +400,42 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
           y += band.y1 - band.y0;
         };
         place(plan.pag.head);
-        if (pg !== plan.pag.pages[0]) y += HEAD_GAP; // page 1 follows the title block directly
         if (pg.repeat) place(pg.repeat);
         place(pg.band);
         footer(page, fonts[0], plan.left, plan.center, `Page ${pageNo} of ${total}`);
       }
     }
+    bookmarks(
+      pdf,
+      entries.map((e, i) => ({ title: `${e.label}  ${e.section}`, page: firstPage[i] - 1 })),
+    );
     return await pdf.save();
   } finally {
     lay.done();
   }
+}
+
+/** one bookmark per sheet, opened with the file */
+function bookmarks(pdf: PDFDocument, items: Array<{ title: string; page: number }>) {
+  if (!items.length) return;
+  const { context: cx, catalog } = pdf;
+  const root = cx.nextRef();
+  const refs = items.map(() => cx.nextRef());
+  items.forEach((it, i) =>
+    cx.assign(
+      refs[i],
+      cx.obj({
+        Title: PDFHexString.fromText(it.title),
+        Parent: root,
+        Dest: [pdf.getPage(it.page).ref, "Fit"],
+        ...(i ? { Prev: refs[i - 1] } : {}),
+        ...(i < refs.length - 1 ? { Next: refs[i + 1] } : {}),
+      }),
+    ),
+  );
+  cx.assign(root, cx.obj({ Type: "Outlines", First: refs[0], Last: refs[refs.length - 1], Count: refs.length }));
+  catalog.set(PDFName.of("Outlines"), root);
+  catalog.set(PDFName.of("PageMode"), PDFName.of("UseOutlines"));
 }
 
 /** Draws the primitives inside `band` with its top at `at` px below the top margin. */

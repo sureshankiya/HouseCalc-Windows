@@ -31,6 +31,10 @@ import type {
   BeamBearingSpec,
   AngleBraceSpec,
   ConnectionSpec,
+  ConcreteBeamSpec,
+  ConcreteColumnSpec,
+  ConcreteSlabSpec,
+  SlabOnGradeSpec,
   CrawlSpaceSpec,
   CfsWallSpec,
   PurlinSpec,
@@ -42,6 +46,7 @@ import type {
   SteelConnectionSpec,
   WoodTrussSpec,
   SteelTrussSpec,
+  StairSpec,
 } from "./schema";
 import { zeroLoads } from "../core/loads";
 
@@ -55,6 +60,7 @@ export type NewMemberKind =
   | "ridge"
   | "truss"
   | "wall"
+  | "partition"
   | "post"
   | "connector"
   | "footing"
@@ -89,7 +95,12 @@ export type NewMemberKind =
   | "crawlSpace"
   | "beamBearing"
   | "angleBrace"
-  | "connection";
+  | "connection"
+  | "concreteBeam"
+  | "concreteColumn"
+  | "concreteSlab"
+  | "slabOnGrade"
+  | "stair";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -101,6 +112,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   ridge: "Ridge beam (RB)",
   truss: "Truss — imported reactions (T)",
   wall: "Stud bearing wall (W)",
+  partition: "Stud non-bearing wall, partition (W)",
   post: "Post (P)",
   connector: "Connector / hanger / tie (CN)",
   footing: "Continuous footing (F)",
@@ -136,6 +148,11 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   beamBearing: "Steel beam bearing plate on concrete / CMU wall (BB)",
   angleBrace: "Single-angle tension brace + gusset (BR)",
   connection: "Steel connection — shear tab / knife plate / gusset / splice (CX)",
+  concreteBeam: "Reinforced concrete beam (CB)",
+  concreteColumn: "Reinforced concrete column (CC)",
+  concreteSlab: "Reinforced concrete one-way slab (S)",
+  slabOnGrade: "Slab on grade (SG)",
+  stair: "Stairs — flight of wood stringers (STAIR)",
 };
 
 let counter = 0;
@@ -151,7 +168,9 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         ? "masonryWall"
         : kind === "woodTruss"
           ? "truss"
-          : kind;
+          : kind === "partition"
+            ? "wall"
+            : kind;
   const base = {
     id: newId(),
     mark: nextMark(p, key, lvNo),
@@ -163,6 +182,8 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
   };
   const roofDead = p.assemblies.find((a) => a.kind === "roof")?.id;
   const wallDead = p.assemblies.find((a) => a.kind === "wall")?.id;
+  const partitionDead =
+    p.assemblies.find((a) => a.kind === "wall" && /interior|partition/i.test(a.name))?.id ?? wallDead;
   const floorDead = p.assemblies.find((a) => a.kind === "floor")?.id;
   const ceilDead = p.assemblies.find((a) => a.kind === "ceiling")?.id;
   switch (kind) {
@@ -201,6 +222,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         dead: { assemblyId: roofDead },
         roofLive: true,
         snow: true,
+        windRoof: "gableEnd",
         deflection: { preset: "roof-nonplaster" },
         luBottom: 4,
         rule441: false,
@@ -271,26 +293,28 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         plate: { species: "DF-L", grade: "No.2", size: "2x6" },
       } satisfies TrussSpec;
     case "wall":
+    case "partition":
       return {
         kind: "wall",
         ...base,
         species: "DF-L",
         grade: "Stud",
-        size: "2x6",
+        size: kind === "wall" ? "2x6" : "2x4",
         spacing: 16,
         plateHeight: 9,
         topPlates: 2,
         bottomPlates: 1,
         length: 12,
         sheathing: "both",
-        self: { assemblyId: wallDead },
+        self: { assemblyId: kind === "wall" ? wallDead : partitionDead },
         area: [],
         walls: [],
         extra: [],
-        wind: { mode: "computed", zone: 4 },
+        wind: kind === "wall" ? { mode: "computed", zone: 4 } : { mode: "none" },
         deflN: 240,
         packs: [],
         openings: [],
+        ...(kind === "partition" ? { nonBearing: true } : {}),
       } satisfies WallSpec;
     case "post":
       return {
@@ -643,6 +667,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         roofLive: true,
         snow: p.criteria.snow.pg > 0,
         windUplift: 0,
+        windRoof: "gableEnd",
         netSection: 0.85,
         joint: { type: "plate", value: 100, zone: 12, source: "truss plate manufacturer ESR — enter the value" },
         deflection: { preset: "custom", live: 360, total: 240 },
@@ -674,6 +699,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         snow: p.criteria.snow.pg > 0,
         windDown: 0,
         windUplift: 0,
+        windRoof: "gableEnd",
         selfWeight: true,
         netArea: 1,
         U: 1,
@@ -730,7 +756,7 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         device: {
           model: "Tension device — enter the model",
           capacity: 1500,
-          source: "manufacturer catalogue — enter the allowable tension",
+          source: "manufacturer catalog — enter the allowable tension",
           verified: false,
         },
       } satisfies GuardPostSpec;
@@ -903,6 +929,93 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         member: { name: "beam web", t: 0.25, plies: 1, Fu: 65, le: 1.5 },
         weld: { w: 0.25, L: 18, FEXX: 70, theta: 0 },
       } satisfies ConnectionSpec;
+    case "concreteBeam":
+      return {
+        kind: "concreteBeam",
+        ...base,
+        b: 12,
+        h: 18,
+        spans: [16],
+        cover: 1.5,
+        fc: 4000,
+        support: 12,
+        bottom: { size: "#6", count: 3 },
+        top: { size: "#5", count: 2 },
+        stirrup: { size: "#3", end: 7, rest: 7 },
+        area: [],
+        walls: [],
+        extra: [],
+        deflection: { preset: "floor" },
+        sustained: 0.25,
+        selfWeight: true,
+      } satisfies ConcreteBeamSpec;
+    case "concreteSlab":
+      return {
+        kind: "concreteSlab",
+        ...base,
+        h: 6,
+        spans: [12],
+        cover: 0.75,
+        fc: 4000,
+        support: 8,
+        bottom: { size: "#4", spacing: 12 },
+        top: { size: "#4", spacing: 12 },
+        temp: { size: "#4", spacing: 12 },
+        dead: { psf: 15 },
+        live: { use: "living" },
+        extra: [],
+        deflection: { preset: "floor" },
+        sustained: 0.25,
+        selfWeight: true,
+      } satisfies ConcreteSlabSpec;
+    case "concreteColumn":
+      return {
+        kind: "concreteColumn",
+        ...base,
+        b: 12,
+        h: 12,
+        bars: { size: "#6", nb: 2, nh: 2 },
+        ties: { size: "#3", spacing: 12 },
+        cover: 1.5,
+        fc: 4000,
+        height: 9,
+        K: 1,
+        ex: 0,
+        ey: 0,
+        extra: [],
+        selfWeight: true,
+      } satisfies ConcreteColumnSpec;
+    case "slabOnGrade":
+      return {
+        kind: "slabOnGrade",
+        ...base,
+        h: 4,
+        bars: { size: "#4", spacing: 18 },
+        fc: 3000,
+        k: 100,
+        live: { use: "living" },
+        joints: 12,
+        base: "4 in. of clean gravel",
+        vapor: "15 mil vapor retarder",
+      } satisfies SlabOnGradeSpec;
+    case "stair":
+      return {
+        kind: "stair",
+        ...base,
+        rise: 9,
+        risers: 14,
+        treadDepth: 10,
+        width: 3,
+        stringers: 3,
+        material: { kind: "scl", product: "LSL 1.55E", plies: 1, plyWidth: 1.75, d: 14 },
+        cut: true,
+        finish: "1 in. plywood treads and risers",
+        dead: { psf: 10 },
+        live: { use: "stairs" },
+        extra: [],
+        bearing: [3.5, 1.5],
+        deflection: { preset: "floor" },
+      } satisfies StairSpec;
   }
 }
 
@@ -918,6 +1031,7 @@ export function supportCount(m: MemberSpec): number {
     case "rafter":
     case "woodTruss":
     case "steelTruss":
+    case "stair":
       return 2;
     case "truss":
       return m.bearings.length;
@@ -946,10 +1060,12 @@ export function supportCount(m: MemberSpec): number {
     case "connection":
     case "cfsOpening":
     case "handCalc":
+    case "slabOnGrade":
       return 0;
     case "beamBearing":
       return 1;
     case "cfsWall":
+    case "concreteColumn":
       return 1;
     case "steelColumn":
       return 2;
@@ -967,6 +1083,8 @@ export function supportLabels(m: MemberSpec): string[] {
   switch (m.kind) {
     case "rafter":
       return ["Plate", "Ridge"];
+    case "stair":
+      return ["Foot (line)", "Head (line)"];
     case "woodTruss":
       return ["Left heel (line)", "Right heel (line)"];
     case "steelTruss":
@@ -976,6 +1094,7 @@ export function supportLabels(m: MemberSpec): string[] {
     case "wall":
       return ["Base (line)", ...m.packs.map((k) => k.label || `Stud pack at ${k.x} ft`)];
     case "post":
+    case "concreteColumn":
       return ["Base"];
     case "shearWall":
       return ["Base (line, gravity)"];

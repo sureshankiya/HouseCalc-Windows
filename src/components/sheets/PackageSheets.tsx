@@ -1,16 +1,16 @@
 /** Package-level sheets: cover, contents & summary, criteria, loads, schedules, notes, assumption log. */
 
 import { ANCHOR_STEELS } from "@/engine/design/anchors";
+import { Fragment, useContext } from "react";
 import type React from "react";
 import { CD_TABLE_NOTE, asdCombinations, loadDurationFactor } from "@/engine/core/combos";
-import { softwareText } from "@/engine/version";
-import { fmt, fmtFtIn } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, markRanges } from "@/engine/core/fmt";
 import { provenanceLabel } from "@/engine/core/provenance";
 import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/dead";
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS, liveLoad } from "@/engine/loads/live";
 import { snowLoads } from "@/engine/loads/snow";
-import { ccTable } from "@/engine/loads/wind";
+import { ccTable, type RoofShape } from "@/engine/loads/wind";
 import { hardwareLabel } from "@/engine/data/hardware";
 import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
@@ -22,6 +22,7 @@ import {
   DataTable,
   Flag,
   NotesList,
+  PagedContext,
   SectionHead,
   Sheet,
   SheetTitle,
@@ -32,6 +33,8 @@ import {
   scrubText,
   useFinal,
 } from "../report/primitives";
+import { connectionSchedule, typicalJoints } from "@/lib/connections";
+import { headerStuds, WALL_HEAD, wallRow, wallsByLevel } from "@/lib/framingSchedules";
 import { buildModel3D } from "@/lib/model3d";
 import { Figure, PhysicalFigure, RatioLegend } from "./FrameFigures";
 import { issuedAssumptions, issuedSource } from "./blocks";
@@ -72,7 +75,10 @@ export function spansText(r: AnyResult): string {
     case "ledger":
       return "—";
     case "steelColumn":
+    case "concreteColumn":
       return `${fmtFtIn(r.input.height)} high`;
+    case "slabOnGrade":
+      return `joints @ ${fmt(r.input.joints, 0)} ft`;
     case "diaphragm":
       return `${r.input.dir}-direction load`;
     case "masonryWall":
@@ -112,29 +118,27 @@ export function spansText(r: AnyResult): string {
       return `${fmtFtIn(r.input.length)} long`;
     case "connection":
       return r.title;
+    case "stair":
+      return `${fmtFtIn(r.flight.run)} run, ${fmtFtIn(r.input.rise)} rise`;
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
-  if (r.kind === "rafter") return `${base} run${r.input.overhang ? ` + ${fmtFtIn(r.input.overhang)} OH` : ""}`;
+  if (r.kind === "rafter")
+    return `${base} run${r.input.supports?.length ? `, supported at ${r.input.supports.map((x) => fmtFtIn(x)).join(", ")}` : ""}${r.input.overhang ? ` + ${fmtFtIn(r.input.overhang)} OH` : ""}`;
   const lc = "leftCantilever" in r.input ? (r.input.leftCantilever ?? 0) : 0;
   const rc = "rightCantilever" in r.input ? (r.input.rightCantilever ?? 0) : 0;
   return `${lc ? `${fmtFtIn(lc)} OH + ` : ""}${base}${rc ? ` + ${fmtFtIn(rc)} OH` : ""}`;
 }
 
-export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: ProjectDesign; entries: SheetEntry[] }) {
+export function CoverSheet({ m, entries }: { m: SheetMeta; entries: SheetEntry[] }) {
   const p = m.project;
   const c = m.cycle;
   const ft = footers(m);
   const final = useFinal();
-  const counts = new Map<string, number>();
-  for (const o of design.outcomes.values()) {
-    const t = o.result?.title ?? o.spec.kind;
-    counts.set(t, (counts.get(t) ?? 0) + 1);
-  }
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first id="sheet-cover">
       <tr>
-        <td colSpan={2} className="px-3 pt-3 pb-1 text-center text-[18pt] font-bold uppercase tracking-wide">
+        <td colSpan={2} className="px-1 pt-[0.7in] pb-1 text-center text-[22pt] font-bold uppercase">
           Structural calculations
           {entries.some((e) => e.kind === "member-summary") ? (
             <div className="text-[10pt] font-normal normal-case tracking-normal">
@@ -144,13 +148,15 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
         </td>
       </tr>
       <tr>
-        <td colSpan={2} className="px-3 pb-4 text-center text-[12pt] font-bold">
+        <td colSpan={2} className="px-1 pb-[0.5in] text-center text-[14pt] font-bold">
+          <div className="mx-auto mb-3 mt-1 w-[4.6in] border-t-2 border-black" />
           {p.info.name}
-          {p.info.address ? <div className="text-[10.5pt] font-normal">{p.info.address}</div> : null}
+          {p.info.address ? <div className="mt-1 text-[11pt] font-normal">{p.info.address}</div> : null}
+          {p.info.firm ? <div className="mt-4 text-[11pt]">{p.info.firm}</div> : null}
         </td>
       </tr>
       <DataTable
-        head={["Item", "Information"]}
+        head={[]}
         rows={[
           ...(final && p.info.report?.hideClient !== false ? [] : [["Client", p.info.client || "—"]]),
           ["Jurisdiction", p.info.jurisdiction || "—"],
@@ -161,15 +167,32 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
           p.criteria.liveBasis === "IRC"
             ? ["Building / residential code", `${c.building}; ${c.residential}`]
             : ["Building code", c.building],
-          ["Referenced standards", referencedStandards(p, c)],
-          ["Software", softwareText(c.id, final)],
-          ["Scope of this package", [...counts.entries()].map(([k, n]) => `${k} × ${n}`).join("; ") || "—"],
-          ["Sheets in this package", String(entries.length)],
-        ]}
+          [
+            "Referenced standards",
+            // a standard's number and year stay on one line
+            referencedStandards(p, c)
+              .split("; ")
+              .map((s, i, a) => (
+                <Fragment key={s}>
+                  <span className="whitespace-nowrap">
+                    {s}
+                    {i < a.length - 1 ? ";" : ""}
+                  </span>{" "}
+                </Fragment>
+              )),
+          ],
+        ]
+          .filter(([, v]) => !final || v !== "—")
+          .map(([k, v]) => [
+            <b key="k" className="whitespace-nowrap">
+              {k}
+            </b>,
+            v,
+          ])}
       />
       <SectionHead title="Engineer of Record" />
       <tr className="avoid-break">
-        <td colSpan={2} className="px-3 pb-3">
+        <td colSpan={2} className="px-1 pb-3">
           <div className="grid grid-cols-[1fr_1.8in] gap-4">
             <div className="text-[9.5pt] leading-snug">
               {final ? (
@@ -203,6 +226,28 @@ export function CoverSheet({ m, design, entries }: { m: SheetMeta; design: Proje
   );
 }
 
+/** the sheets of the package in two columns, with the first page of each where the pages are known (PDF) */
+function Contents({ entries }: { entries: SheetEntry[] }) {
+  const paged = useContext(PagedContext);
+  const cells = (e?: SheetEntry): React.ReactNode[] => [
+    e?.label ?? "",
+    e?.section ?? "",
+    ...(paged ? [e ? <span key="p" data-page-of={e.key} /> : ""] : []),
+  ];
+  const n = Math.ceil(entries.length / 2);
+  const head = ["Sheet", "Contents", ...(paged ? ["Page"] : [])];
+  const align = (["right", "left", "right"] as const).slice(0, head.length);
+  return (
+    <DataTable
+      caption="Table of contents"
+      head={[...head, ...head]}
+      align={[...align, ...align]}
+      small
+      rows={entries.slice(0, n).map((e, i) => [...cells(e), ...cells(entries[n + i])])}
+    />
+  );
+}
+
 export function SummarySheet({
   m,
   design,
@@ -217,17 +262,14 @@ export function SummarySheet({
   const ft = footers(m);
   const final = useFinal();
   const rows: React.ReactNode[][] = [];
-  let i = 0;
   const listed = entries.flatMap((e) =>
     (e.memberIds ?? (e.memberId ? [e.memberId] : [])).map((id) => ({ id, label: e.label })),
   );
   const model = buildModel3D(m.project, design);
   for (const e of listed) {
     const o = design.outcomes.get(e.id);
-    i += 1;
     if (!o?.result) {
       rows.push([
-        String(i),
         o?.spec.mark ?? "?",
         <Flag key="e">ERROR</Flag>,
         o?.error ?? "",
@@ -240,7 +282,6 @@ export function SummarySheet({
     }
     const r = o.result;
     rows.push([
-      String(i),
       r.mark,
       r.title,
       r.callout,
@@ -253,43 +294,46 @@ export function SummarySheet({
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-summary">
       <SheetTitle title="Contents and summary of member checks" subtitle={<>{m.cycle.label}</>} />
-      <DataTable
-        caption="Table of contents"
-        head={["Sheet", "Contents"]}
-        align={["right", "left"]}
-        small
-        rows={entries.map((e) => [e.label, e.group && e.memberId ? `${e.group}: ${e.title}` : e.title])}
-      />
+      <Contents entries={entries} />
       {model?.members.length ? (
-        <Figure n={1} title="Structural model coloured by governing D/C (isometric)" note={<RatioLegend />}>
+        <Figure n={1} title="Structural model colored by governing D/C (isometric)" note={<RatioLegend />}>
           <PhysicalFigure model={model} dc />
         </Figure>
       ) : null}
       <DataTable
         caption="Framing schedule — summary of member checks"
-        head={["#", "Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}
-        align={["right", "left", "left", "left", "left", "right", "right", "left"]}
+        head={["Mark", "Member", "Size / species / spacing", "Span", "Gov. D/C", "Sheet", "Result"]}
+        align={["left", "left", "left", "left", "right", "right", "left"]}
         small
         rows={rows}
       />
       <SectionHead title="Package checks" />
       {/* final issue prints the passing checks only; open items are in the app's Validation panel */}
-      {(final ? checks.filter((c) => c.ok) : checks).map((c, k) => (
-        <TR
-          key={k}
-          desc={c.ok ? <Status pass>OK</Status> : <Flag>ATTENTION</Flag>}
-          expr={c.ok ? <>{c.text}</> : <Flag>{c.text}</Flag>}
-        />
-      ))}
+      <TextRow>
+        <Status pass>OK</Status> —{" "}
+        {checks
+          .filter((c) => c.ok)
+          .map((c) => c.text)
+          .join("; ")}
+      </TextRow>
+      {final
+        ? null
+        : checks
+            .filter((c) => !c.ok)
+            .map((c, k) => (
+              <TextRow key={k}>
+                <Flag>ATTENTION — {c.text}</Flag>
+              </TextRow>
+            ))}
     </Sheet>
   );
 }
 
 /** Material entries (category, description) for the criteria sheet. */
 export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [string, string][] {
-  const concrete = (rebar = true): [string, string] => [
+  const concrete = (rebar = true, fc = c.fc): [string, string] => [
     "Concrete",
-    `f'c = ${c.fc} psi${rebar ? `; reinforcing ASTM A615 Grade ${c.fy / 1000}` : ""}`,
+    `f'c = ${fc} psi${rebar ? `; reinforcing ASTM A615 Grade ${c.fy / 1000}` : ""}`,
   ];
   if ("design" in r) return [["Wood", r.design.mat.speciesLabel]];
   switch (r.kind) {
@@ -311,6 +355,11 @@ export function materialsOf(r: AnyResult, c: { fc: number; fy: number }): [strin
     case "holdownFooting":
     case "tieIn":
       return [concrete()];
+    case "concreteBeam":
+    case "concreteColumn":
+    case "concreteSlab":
+    case "slabOnGrade":
+      return [concrete(true, r.input.fc)];
     case "retainingWall":
       return r.input.stem.material === "cmu"
         ? [concrete(), ["Masonry", "Concrete masonry units, ASTM C90; grout ASTM C476"]]
@@ -397,6 +446,20 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const cr = p.criteria;
   const wood = materialsUsed(p).wood;
   const wcc = contextOf(p).windCC;
+  const hip = p.members.some(
+    (x) => ("windRoof" in x && x.windRoof?.startsWith("hip")) || (x.kind === "rafter" && x.plan?.roof === "hip"),
+  );
+  // a single slope has its own figure for its own pitch
+  const monoSlopes = p.members.flatMap((x) =>
+    x.kind === "rafter" && !x.gable && x.windRoof ? [+((Math.atan(x.rise / 12) * 180) / Math.PI).toFixed(1)] : [],
+  );
+  const roofShapes: Array<[RoofShape, string, number]> = [
+    ["gable", "gable", wcc?.thetaDeg ?? 0],
+    ...(hip ? [["hip", "hip", wcc?.thetaDeg ?? 0] as [RoofShape, string, number]] : []),
+    ...[...new Set(monoSlopes)]
+      .sort((x, y) => x - y)
+      .map((t): [RoofShape, string, number] => ["mono", "single-slope", t]),
+  ];
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -431,6 +494,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
           )
         }
         tables={["ibc-1607.1", "ibc-1604.3", "asce7-C3.1"]}
+        full
       />
       <SectionHead title="General" />
       <TR desc="Risk Category (IBC Table 1604.5)" expr={<B>{cr.riskCategory}</B>} />
@@ -520,21 +584,23 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
               </>
             }
           />
-          <DataTable
-            caption={`Components and cladding, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
-            head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
-            align={["left", "right", "right", "right"]}
-            small
-            rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi).map((r) => [
-              `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
-              `${f2(r.pos)} / ${f2(r.neg)}`,
-              `+${f1(r.pPos)}`,
-              `−${f1(r.pNeg)}`,
-            ])}
-          />
-          {wcc.thetaDeg > 7 ? (
-            <TextRow italic>Roof C&amp;C for θ &gt; 7° (gable / hip) is not tabulated here.</TextRow>
-          ) : null}
+          {roofShapes.map(([shape, name, theta], i) => (
+            <DataTable
+              key={`${shape}${theta}`}
+              caption={`Components and cladding, ${name} roof at θ = ${f1(theta)}°, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
+              head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
+              align={["left", "right", "right", "right"]}
+              small
+              rows={ccTable(wcc.qEff, 10, theta, wcc.GCpi, { asce7: m.cycle.asce7, shape })
+                .filter((r) => !i || r.surface === "roof")
+                .map((r) => [
+                  `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
+                  `${f2(r.pos)} / ${f2(r.neg)}`,
+                  `+${f1(r.pPos)}`,
+                  `−${f1(r.pNeg)}`,
+                ])}
+            />
+          ))}
         </>
       ) : null}
       <TR
@@ -619,6 +685,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
       ? snowLoads({
           edition: m.cycle.asce7,
           pg: cr.snow.pg,
+          pgSource: cr.snow.pgSource,
           Ce: cr.snow.Ce,
           Ct: cr.snow.Ct,
           Is: cr.snow.Is,
@@ -685,11 +752,11 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
                     "Entered"
                   ),
                 ]),
-                [<b key="s">Itemised sum</b>, <b key="v">{f2(sum)}</b>, ""],
+                [<b key="s">Itemized sum</b>, <b key="v">{f2(sum)}</b>, ""],
                 [
                   <b key="d">Design value</b>,
                   <b key="w">{design}</b>,
-                  a.designValue !== undefined ? "Rounded up for design" : "Itemised sum",
+                  a.designValue !== undefined ? "Rounded up for design" : "Itemized sum",
                 ],
               ]}
             />
@@ -836,9 +903,44 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const cons = [...of("woodConnection"), ...of("steelConnection")];
   const rws = of("retainingWall");
   const gps = of("guardPost");
+  const strp = of("stair");
   const css = of("cfsWall");
   const pus = of("purlin");
   const ops = of("cfsOpening");
+  const cbs = of("concreteBeam");
+  const ccs = of("concreteColumn");
+  const css2 = of("concreteSlab");
+  const sgs = of("slabOnGrade");
+  const joints = typicalJoints(connectionSchedule(p, design));
+  /** hold-downs with the same device, end post and anchor are one row */
+  const holds: {
+    device: string;
+    marks: string[];
+    T: number;
+    allow: number;
+    post: string;
+    fasteners: string;
+    anchor: string;
+  }[] = [];
+  for (const r of sws) {
+    if (!r.holdown) continue;
+    const { item, T } = r.holdown;
+    const a = r.input.holdownAnchor;
+    const e = r.input.endPost;
+    const row = {
+      device: hardwareLabel(item),
+      post: `(${e.plies}) ${e.size}`,
+      fasteners: item.fasteners || "—",
+      anchor: a
+        ? `${fmtInFraction(a.d)}" ${a.steel}, embed ${f0(a.hef)}"${a.reinf ? `, w/ (${a.reinf.n}) ${a.reinf.bar} hooked verticals` : ""}`
+        : `${fmtInFraction(item.anchorDia ?? 0.625)}" ${r.input.sill.type === "framing" ? "rod through the floor to the wall below" : "anchor per manufacturer"}`,
+    };
+    const same = holds.find((h) => (Object.keys(row) as (keyof typeof row)[]).every((k) => h[k] === row[k]));
+    if (same) {
+      same.marks.push(r.mark);
+      same.T = Math.max(same.T, T);
+    } else holds.push({ ...row, marks: [r.mark], T, allow: item.tension ?? 0 });
+  }
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),
     ...sws.flatMap((x) => (x.holdown ? [x.holdown.item.id] : [])),
@@ -881,11 +983,117 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             r.kind === "ceilingJoist" && r.tension?.nail
               ? `Heel: ${r.tension.nail.provided} × ${r.tension.nail.label.split(" (")[0]}`
               : r.kind === "rafter"
-                ? `Seat ${f2(r.input.plateSeat)} in.${r.input.seatCut ? `, birdsmouth ${f2(r.input.seatCut)} in.` : ""}`
-                : `${r.input.bearing.map((b) => f2(b)).join(" / ")} in.`,
+                ? `Seat ${fmtInFraction(r.input.plateSeat)} in.${r.input.seatCut ? `, birdsmouth ${fmtInFraction(r.input.seatCut)} in.` : ""}`
+                : `${r.input.bearing.map((b) => fmtInFraction(b)).join(" / ")} in.`,
             f3(r.governing.ratio),
             pf(r),
           ])}
+        />
+      ) : null}
+      {cbs.length ? (
+        <DataTable
+          caption="Concrete beam schedule"
+          head={[
+            "Mark",
+            "b × h (in.)",
+            "f'c (psi)",
+            "Span",
+            "Bottom bars",
+            "Top bars",
+            "Stirrups",
+            "Cover (in.)",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={cbs.map((r) => [
+            r.mark,
+            `${f0(r.input.b)} × ${f0(r.input.h)}`,
+            f0(r.input.fc),
+            spansText(r),
+            `(${r.input.bottom.count}) ${r.input.bottom.size} cont.`,
+            `(${r.input.top.count}) ${r.input.top.size} cont.`,
+            r.input.stirrup.end === r.input.stirrup.rest
+              ? `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" full length`
+              : `${r.input.stirrup.size} @ ${f0(r.input.stirrup.end)}" for ${fmtFtIn(r.endZone)} each end, @ ${f0(r.input.stirrup.rest)}" bal.`,
+            fmtInFraction(r.input.cover),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {ccs.length ? (
+        <DataTable
+          caption="Concrete column schedule"
+          head={[
+            "Mark",
+            "b × h (in.)",
+            "f'c (psi)",
+            "Height",
+            "Vertical bars",
+            "Ties",
+            "Cover (in.)",
+            "Base reaction max (lb)",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={ccs.map((r) => [
+            r.mark,
+            `${f0(r.input.b)} × ${f0(r.input.h)}`,
+            f0(r.input.fc),
+            fmtFtIn(r.input.height),
+            `(${r.count}) ${r.input.bars.size}, matching dowels`,
+            `${r.input.ties.size} @ ${f0(r.input.ties.spacing)}"`,
+            fmtInFraction(r.input.cover),
+            f0(r.reactions[0].maxDown),
+            f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {css2.length || sgs.length ? (
+        <DataTable
+          caption="Concrete slab schedule"
+          head={[
+            "Mark",
+            "Type",
+            "Thickness (in.)",
+            "f'c (psi)",
+            "Span / joints",
+            "Bottom bars",
+            "Top bars",
+            "Other bars",
+            "Gov. D/C",
+            "Result",
+          ]}
+          small
+          rows={[
+            ...css2.map((r) => [
+              r.mark,
+              "One-way slab",
+              fmtInFraction(r.input.h),
+              f0(r.input.fc),
+              spansText(r),
+              `${r.input.bottom.size} @ ${f0(r.input.bottom.spacing)}"`,
+              `${r.input.top.size} @ ${f0(r.input.top.spacing)}"`,
+              `${r.input.temp.size} @ ${f0(r.input.temp.spacing)}" temp.`,
+              f3(r.governing.ratio),
+              pf(r),
+            ]),
+            ...sgs.map((r) => [
+              r.mark,
+              "Slab on grade",
+              fmtInFraction(r.input.h),
+              f0(r.input.fc),
+              spansText(r),
+              "—",
+              "—",
+              `${r.input.bars.size} @ ${f0(r.input.bars.spacing)}" e.w. mid-depth`,
+              f3(r.governing.ratio),
+              pf(r),
+            ]),
+          ]}
         />
       ) : null}
       {trusses.length ? (
@@ -906,7 +1114,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
       ) : null}
       {wts.length ? (
         <DataTable
-          caption="Truss schedule (designed in HouseCalc)"
+          caption="Wood truss schedule"
           head={[
             "Mark",
             "Type",
@@ -922,7 +1130,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           small
           rows={wts.map((r) => [
             r.mark,
-            r.input.type === "parallel" ? `parallel chord, ${r.input.panels ?? 8} panels` : r.input.type,
+            r.input.type === "parallel"
+              ? `Parallel chord, ${r.input.panels ?? 8} panels`
+              : r.input.type[0].toUpperCase() + r.input.type.slice(1),
             fmtFtIn(r.input.span),
             `${f0(r.input.spacing)} in. o.c.`,
             `${r.input.tc.size} ${r.input.tc.species} ${r.input.tc.grade}`,
@@ -973,63 +1183,49 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           ])}
         />
       ) : null}
-      {beams.length ? (
+      {[
+        { caption: "Beam schedule", rows: beams.filter((r) => r.input.role !== "header"), studs: false },
+        { caption: "Header schedule", rows: beams.filter((r) => r.input.role === "header"), studs: true },
+      ].map(({ caption, rows, studs }) =>
+        rows.length ? (
+          <DataTable
+            key={caption}
+            caption={caption}
+            head={[
+              "Mark",
+              "Type",
+              "Size / grade",
+              "Span",
+              "Bearing (in.)",
+              ...(studs ? ["Studs each side"] : []),
+              "Reactions, max down (lb)",
+              "Gov. D/C",
+              "Result",
+            ]}
+            small
+            rows={rows.map((r) => [
+              r.mark,
+              r.title,
+              r.callout,
+              spansText(r),
+              r.input.bearing.map((b) => fmtInFraction(b)).join(" / "),
+              ...(studs ? [headerStuds(p, r.mark)] : []),
+              r.reactions.map((x) => `${x.name} ${f0(x.maxDown)}`).join("; "),
+              f3(r.governing.ratio),
+              pf(r),
+            ])}
+          />
+        ) : null,
+      )}
+      {wallsByLevel(p, walls).map((t) => (
         <DataTable
-          caption="Beam / header schedule"
-          head={[
-            "Mark",
-            "Type",
-            "Size / grade",
-            "Span",
-            "Bearing (in.)",
-            "Reactions, max down (lb)",
-            "Gov. D/C",
-            "Result",
-          ]}
+          key={t.level}
+          caption={`Wall schedule (stud walls)${t.level ? ` — ${t.level}` : ""}`}
+          head={[...WALL_HEAD, "Gov. D/C", "Result"]}
           small
-          rows={beams.map((r) => [
-            r.mark,
-            r.title,
-            r.callout,
-            spansText(r),
-            r.input.bearing.map((b) => f2(b)).join(" / "),
-            r.reactions.map((x) => `${x.name} ${f0(x.maxDown)}`).join("; "),
-            f3(r.governing.ratio),
-            pf(r),
-          ])}
+          rows={t.walls.map((r) => [...wallRow(p, design, r), f3(r.governing.ratio), pf(r)])}
         />
-      ) : null}
-      {walls.length ? (
-        <DataTable
-          caption="Wall schedule (bearing walls)"
-          head={[
-            "Wall type",
-            "Stud size",
-            "Spacing",
-            "Species / grade",
-            "Top plate",
-            "Bottom plate",
-            "Stud packs / openings",
-            "Gov. D/C",
-            "Result",
-          ]}
-          small
-          rows={walls.map((r) => [
-            r.mark,
-            r.input.size,
-            `${f0(r.input.spacing)} in. o.c.`,
-            `${r.input.species} ${r.input.grade}`,
-            `(${r.input.topPlates}) ${r.input.size}`,
-            `(${r.input.bottomPlates}) ${r.input.size}${r.input.bottomPlates ? " PT where on concrete" : ""}`,
-            [
-              ...r.packs.map((k) => `(${k.n}) studs @ ${fmtFtIn(k.x ?? 0)}`),
-              ...r.input.openings.map((o) => `${o.label}: (${o.kings}) kings`),
-            ].join("; ") || "—",
-            f3(r.governing.ratio),
-            pf(r),
-          ])}
-        />
-      ) : null}
+      ))}
       {posts.length ? (
         <DataTable
           caption="Post schedule"
@@ -1050,10 +1246,10 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             fmtFtIn(r.input.height),
             f0(r.reactions[0].maxDown),
             r.reactions[0].minNet < 0 ? f0(-r.reactions[0].minNet) : "—",
-            cns
-              .filter((c) => c.input.sourceMark === r.mark)
-              .map((c) => c.item.model)
-              .join(", ") || "per schedule",
+            joints
+              .filter((j) => j.supported.includes(r.mark) || j.receivers.includes(r.mark))
+              .map((j) => `${j.mark} ${j.hardware}`)
+              .join("; ") || "per schedule",
             f3(r.governing.ratio),
             pf(r),
           ])}
@@ -1083,7 +1279,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             `${f0(Math.max(r.vS, r.vW))} / ${f0(r.vS >= r.vW ? r.vAllowS : r.vAllowW)}`,
             r.holdown ? r.holdown.item.model : "—",
             r.input.sill.type === "framing"
-              ? "Sole plate, see ST"
+              ? `Sole plate, ${sts.find((t) => t.input.interface === "sole-plate" && t.demand.sourceText.startsWith(`${r.mark} `))?.mark ?? "see ST"}`
               : `${r.input.sill.type === "cast-in" ? `${fmtInFraction(r.input.sill.d)}" A.B.` : (r.input.sill.label ?? "PIA")} @ ${f0(r.input.sill.spacing)}"`,
             pf(r),
           ])}
@@ -1108,23 +1304,65 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           ])}
         />
       ) : null}
-      {sws.some((r) => r.holdown) ? (
+      {holds.length ? (
         <DataTable
           caption="Hold-down schedule"
-          head={["Mark", "Device", "Location (wall ends)", "Tension T (lb)", "Allowable (lb)", "Anchor"]}
+          head={[
+            "Hold-down",
+            "Each end of",
+            "Max. tension T (lb)",
+            "Allowable (lb)",
+            "End post",
+            "Fasteners",
+            "Anchor",
+          ]}
           small
-          rows={sws
-            .filter((r) => r.holdown)
-            .map((r) => [
-              r.holdown!.item.model,
-              hardwareLabel(r.holdown!.item),
-              `Both ends of ${r.mark}`,
-              f0(r.holdown!.T),
-              f0(r.holdown!.item.tension ?? 0),
-              r.input.holdownAnchor
-                ? `${fmtInFraction(r.input.holdownAnchor.d)}" ${r.input.holdownAnchor.steel}, h_ef ${f0(r.input.holdownAnchor.hef)}"`
-                : `${fmtInFraction(r.holdown!.item.anchorDia ?? 0.625)}" anchor per manufacturer`,
-            ])}
+          rows={holds.map((h) => [
+            h.device,
+            markRanges(h.marks).join(", "),
+            f0(h.T),
+            f0(h.allow),
+            h.post,
+            h.fasteners,
+            h.anchor,
+          ])}
+        />
+      ) : null}
+      {joints.length ? (
+        <DataTable
+          caption="Connection schedule"
+          head={[
+            "Mark",
+            "Connection",
+            "Supported",
+            "Supported by",
+            "Hardware, plates and bolts",
+            "Fasteners",
+            "Max. load, ASD",
+            "Calculation",
+          ]}
+          widths={[5, 10, 12, 13, 22, 18, 10, 10]}
+          small
+          rows={joints.map((j) => [
+            j.mark,
+            j.name,
+            markRanges(j.supported).join(", "),
+            markRanges(j.receivers).join(", "),
+            j.hardware,
+            j.fasteners ?? "—",
+            [j.down > 0.5 ? `${f0(j.down)} ${j.unit}` : "", j.uplift > 0.5 ? `${f0(j.uplift)} ${j.unit} uplift` : ""]
+              .filter(Boolean)
+              .join("; ") || "—",
+            j.designs.length
+              ? markRanges(j.designs).join(", ")
+              : j.status === "by design"
+                ? "with the member"
+                : j.status === "schedule"
+                  ? "typical detail"
+                  : j.status === "suggested"
+                    ? "allowable per catalog"
+                    : "to be selected",
+          ])}
         />
       ) : null}
       {cns.length ? (
@@ -1151,14 +1389,16 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           rows={ftgs.map((r) => [
             r.mark,
             r.input.type === "strip"
-              ? `${f0(r.input.B * 12)}" W × ${f0(r.input.h)}" D continuous`
-              : `${f0(r.input.B * 12)}" × ${f0((r.input.L ?? r.input.B) * 12)}" × ${f0(r.input.h)}" D`,
+              ? `${fmtFtIn(r.input.B)} W × ${f0(r.input.h)}" D continuous`
+              : `${fmtFtIn(r.input.B)} × ${fmtFtIn(r.input.L ?? r.input.B)} × ${f0(r.input.h)}" D`,
             [
               r.input.rebar
                 ? r.input.type === "strip"
                   ? `${r.input.rebar.size} @ ${f0(r.input.rebar.spacing ?? 12)}" transverse`
                   : `(${r.input.rebar.count}) ${r.input.rebar.size} each way`
-                : "plain",
+                : r.input.longitudinal
+                  ? ""
+                  : "plain concrete",
               r.input.longitudinal
                 ? `(${r.input.longitudinal.top}) ${r.input.longitudinal.size} T & (${r.input.longitudinal.bottom}) ${r.input.longitudinal.size} B`
                 : "",
@@ -1208,9 +1448,9 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
           rows={bps.map((r) => [
             r.mark,
             r.input.sourceMark ? `${r.input.sourceMark} (${r.col.name})` : r.col.name,
-            `${f2(r.input.plate.N)}" × ${f2(r.input.plate.B)}" × ${fmtInFraction(r.input.plate.tp)}"`,
-            `(${r.input.rod.nx * r.input.rod.ny}) ${fmtInFraction(r.input.rod.d)}" ${r.rodSteel.label} @ ${f2(r.input.rod.sx)}" × ${f2(r.input.rod.sy)}"`,
-            rich(`h_ef ${f2(r.input.rod.hef)}" ${r.input.rod.type}`),
+            `${fmtInFraction(r.input.plate.N)}" × ${fmtInFraction(r.input.plate.B)}" × ${fmtInFraction(r.input.plate.tp)}"`,
+            `(${r.input.rod.nx * r.input.rod.ny}) ${fmtInFraction(r.input.rod.d)}" ${r.rodSteel.label} @ ${fmtInFraction(r.input.rod.sx)}" × ${fmtInFraction(r.input.rod.sy)}"`,
+            `${fmtInFraction(r.input.rod.hef)}" ${r.input.rod.type}`,
             `${fmtInFraction(r.input.weld.w)}" fillet all round`,
             pf(r),
           ])}
@@ -1352,7 +1592,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
       ) : null}
       {cons.length ? (
         <DataTable
-          caption="Connection schedule"
+          caption="Bolted, nailed and welded connections designed"
           head={["Mark", "Type", "Connection", "Load from", "Gov. D/C", "Result"]}
           small
           rows={cons.map((r) => [
@@ -1451,6 +1691,23 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             String(r.input.sagRods),
             r.nested.length ? `${fmtFtIn(r.input.lap ?? 0)} each side` : "—",
             f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {strp.length ? (
+        <DataTable
+          caption="Stair schedule"
+          head={["Mark", "Stringers", "Risers", "Treads", "Width", "Run", "Under the notches", "Result"]}
+          small
+          rows={strp.map((r) => [
+            r.mark,
+            `(${r.input.stringers}) ${r.design.mat.label}${r.input.cut ? ", cut" : ""} @ ${fmtInFraction(r.spacing * 12)}"`,
+            `${r.input.risers} @ ${fmtInFraction(r.flight.r)}"`,
+            `${r.flight.treads} @ ${fmtInFraction(r.flight.t)}"`,
+            fmtFtIn(r.input.width),
+            fmtFtIn(r.flight.run),
+            r.input.cut ? `${f2(r.throat)}"` : "—",
             pf(r),
           ])}
         />
@@ -1562,7 +1819,13 @@ export function GeneralNotesSheet({ m, design }: { m: SheetMeta; design: Project
         <DataTable
           head={["Mark", "Note"]}
           small
-          rows={specific.map((x) => [x.mark, x.note.includes("VERIFY") ? <Flag key="f">{x.note}</Flag> : rich(x.note)])}
+          rows={[...new Set(specific.map((x) => x.note))].map((note) => [
+            specific
+              .filter((x) => x.note === note)
+              .map((x) => x.mark)
+              .join(", "),
+            note.includes("VERIFY") ? <Flag key="f">{note}</Flag> : rich(note),
+          ])}
         />
       ) : (
         <TextRow italic>No specific notes.</TextRow>

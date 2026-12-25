@@ -351,7 +351,7 @@ export function convertDrawingData(text: string): DrawingDataResult {
     );
     if (blank.length)
       notes.push(
-        `Hardware not in the HouseCalc catalogue — listed with blank capacities; enter the allowable loads, fasteners and ICC-ES report: ${blank.map((h) => `${h.model} (${h.sheets.join(", ") || "notes"})`).join("; ")}.`,
+        `Hardware not in the HouseCalc catalog — listed with blank capacities; enter the allowable loads, fasteners and ICC-ES report: ${blank.map((h) => `${h.model} (${h.sheets.join(", ") || "notes"})`).join("; ")}.`,
       );
   } else {
     set("hardware", "[]", "Hardware: none called out by model on the drawings");
@@ -432,7 +432,7 @@ export function convertDrawingData(text: string): DrawingDataResult {
           }),
         ]);
       } else {
-        notes.push(`${mark}: size "${size}" not recognised — member skipped.`);
+        notes.push(`${mark}: size "${size}" not recognized — member skipped.`);
         continue;
       }
       lines.push(["role", /flush/i.test(note + size) ? "flush" : /drop/i.test(note) ? "dropped" : "beam"]);
@@ -574,7 +574,7 @@ export function convertDrawingData(text: string): DrawingDataResult {
         const B = w ? Number(w) : n[0];
         const h = d ? Number(d) : n[1];
         if (!B || !h) {
-          notes.push(`Footing ${mark}: size "${size}" not recognised — skipped.`);
+          notes.push(`Footing ${mark}: size "${size}" not recognized — skipped.`);
           continue;
         }
         lines.push(["type", "strip"], ["B", String(B / 12)], ["h", String(h)]);

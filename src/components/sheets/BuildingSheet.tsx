@@ -20,12 +20,12 @@ import { DesignBasis, f0, f2, f3, footers, rich, titleFields, type SheetMeta } f
 const f4 = (v: number) => fmt(v, 4);
 const pct = (v: number) => `${fmt(100 * v, 1)}%`;
 const CASE_TEXT: Record<CaseId, string> = {
-  "EX+": "ELF, X direction, centre of mass +0.05 L_y",
-  "EX-": "ELF, X direction, centre of mass −0.05 L_y",
-  "EY+": "ELF, Y direction, centre of mass +0.05 L_x",
-  "EY-": "ELF, Y direction, centre of mass −0.05 L_x",
-  WX: "Wind (MWFRS), X direction, at the plan centre",
-  WY: "Wind (MWFRS), Y direction, at the plan centre",
+  "EX+": "ELF, X direction, center of mass +0.05 L_y",
+  "EX-": "ELF, X direction, center of mass −0.05 L_y",
+  "EY+": "ELF, Y direction, center of mass +0.05 L_x",
+  "EY-": "ELF, Y direction, center of mass −0.05 L_x",
+  WX: "Wind (MWFRS), X direction, at the plan center",
+  WY: "Wind (MWFRS), Y direction, at the plan center",
 };
 
 export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
@@ -69,7 +69,6 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const pdWorst = r.pdelta.reduce((a, d) => (d.theta > a.theta ? d : a));
   const torWorst = r.torsion.reduce((a, d) => (d.ratio > a.ratio ? d : a));
   const over = r.compare.filter((l) => l.modelE > 1.01 * l.designE || l.modelW > 1.01 * l.designW);
-  const flexible = (p.lateral?.distribution ?? "flexible") === "flexible";
   const windCases = r.cases.filter((x) => x.kind === "wind");
 
   return (
@@ -89,7 +88,7 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <TR
         desc="Diaphragms"
         expr={rich(
-          "Rigid, one per level; three DOFs at the centre of mass: translations U_X and U_Y, rotation R_Z (diaphragm constraint)",
+          "Rigid, one per level; three DOFs at the center of mass: translations U_X and U_Y, rotation R_Z (diaphragm constraint)",
         )}
       />
       <TR
@@ -107,7 +106,7 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <TR
         desc={rich("Plan; C_d; I_e; Δ_a")}
         expr={rich(
-          `L_x = ${f2(inp.plan.Lx)} ft, L_y = ${f2(inp.plan.Ly)} ft; C_d = ${fmt(inp.Cd, 1)}; I_e = ${fmt(inp.Ie, 2)}; Δ_a = ${fmt(inp.driftFactor, 3)} h_sx (Table 12.12-1)`,
+          `L_x = ${f2(inp.plan.Lx)} ft, L_y = ${f2(inp.plan.Ly)} ft${inp.stories.map((s) => (s.plan && (s.plan.Lx !== inp.plan.Lx || s.plan.Ly !== inp.plan.Ly) ? ` (${s.name}: ${f2(s.plan.Lx)} × ${f2(s.plan.Ly)} ft)` : "")).join("")}; C_d = ${fmt(inp.Cd, 1)}; I_e = ${fmt(inp.Ie, 2)}; Δ_a = ${fmt(inp.driftFactor, 3)} h_sx (Table 12.12-1)`,
         )}
       />
       <TR
@@ -148,10 +147,16 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         small
         head={["Story", "Line", "Dir.", "Position (ft)", "k (lb/in)"]}
         align={["left", "left", "center", "right", "right"]}
-        rows={inp.lines.map((l) => [name(l.storyId), l.name, l.dir, f2(l.pos), f0(l.k)])}
+        rows={inp.lines.map((l) => [
+          name(l.storyId),
+          l.name,
+          l.skew ? `${fmt(l.skew.angle, 1)}°` : l.dir,
+          l.skew ? `${f2(l.skew.at.x)}, ${f2(l.skew.at.y)}` : f2(l.pos),
+          f0(l.k),
+        ])}
       />
       <DataTable
-        caption="Story stiffness and centre of rigidity"
+        caption="Story stiffness and center of rigidity"
         small
         head={["Story", "Σk_X (lb/in)", "Σk_Y (lb/in)", "CR x, y (ft)", "e_x, e_y (ft)"].map((h) => rich(h))}
         align={["left", "right", "right", "right", "right"]}
@@ -251,7 +256,7 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <TR
         desc="Design story drift"
         expr={rich(
-          "Δ = C_d δ_xe / I_e (Eq. 12.8-15), δ_xe = largest story drift at the plan edges over the ELF cases (≥ the drift at the centre of mass)",
+          "Δ = C_d δ_xe / I_e (Eq. 12.8-15), δ_xe = largest story drift at the plan edges over the ELF cases (≥ the drift at the center of mass)",
         )}
       />
       <DataTable
@@ -291,10 +296,16 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
         <TextRow>
           <Flag>
             Torsional irregularity Type {torWorst.type} in the rigid-diaphragm model. Table 12.3-1 applies Type 1a / 1b
-            only where the diaphragms are rigid or semirigid
-            {flexible ? "; the shear walls are designed with the flexible-diaphragm distribution" : ""}. Where the
-            diaphragms are idealised as rigid, apply the referenced sections (amplification A_x, §12.8.4.3) — EOR to
-            confirm.
+            only where the diaphragms are rigid or semirigid.{" "}
+            {
+              {
+                flexible: "The shear walls are designed with the flexible-diaphragm distribution.",
+                rigid: "The shear walls are designed with the accidental torsion multiplied by Aₓ (§12.8.4.3).",
+                envelope:
+                  "The shear walls are designed for the larger force of the flexible distribution and of the rigid distribution with Aₓ (§12.8.4.3).",
+                semirigid: "The referenced sections apply (amplification Aₓ, §12.8.4.3).",
+              }[p.lateral?.distribution ?? "flexible"]
+            }
           </Flag>
         </TextRow>
       ) : null}
@@ -426,8 +437,8 @@ export function BuildingSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <LimitationNotes
         notes={[
           "Wall-line stiffness is the secant stiffness of the designed shear walls at their strength-level demand, from the shear wall deflection computed in each wall design (SDPWS).",
-          "The diaphragms are modelled rigid. A flexible-diaphragm design (tributary distribution) is valid where the diaphragm idealisation of §12.3.1 permits it; this model then serves as a cross-check of the line forces.",
-          "Wind is applied at the plan centre without the torsional wind load cases; check them where the building is not exempt.",
+          "The diaphragms are modeled rigid. A flexible-diaphragm design (tributary distribution) is valid where the diaphragm idealization of §12.3.1 permits it; this model then serves as a cross-check of the line forces.",
+          "Wind is applied at the plan center without the torsional wind load cases; check them where the building is not exempt.",
           "Story drift is checked under the ELF forces with T = T_a. The ELF base shear governs; no response-spectrum analysis is performed.",
           "Mass is uniform over the rectangular plan at each level. P_x uses unfactored dead and floor live loads; roof snow is included only as far as it is entered in the seismic weight.",
         ]}

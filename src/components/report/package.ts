@@ -7,15 +7,20 @@
  */
 
 import { inputChecks } from "@/lib/inputChecks";
+import { BEAMS, POSTS, STANDING } from "@/lib/kinds";
+import { findLoadPath, type RawHit } from "@/lib/loadPath";
+import { footOnFraming } from "@/lib/stairs";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
-import type { MemberSpec, Project, ProjectDesign } from "@/engine/project";
+import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
+import { onLine } from "@/engine/project/skew";
 
 export type SheetKind =
   | "cover"
   | "summary"
   | "criteria"
   | "loads"
+  | "model"
   | "lateral"
   | "member"
   | "member-summary"
@@ -34,7 +39,7 @@ export interface SheetEntry {
   /** contents line */
   title: string;
   memberId?: string;
-  /** summary report: the members on a results sheet */
+  /** the members on a results sheet (summary report) or covered by a typical calculation (the governing one first) */
   memberIds?: string[];
   group?: string;
   sheetNo: number;
@@ -113,6 +118,21 @@ export function levelGroups(p: Project): Array<{ key: string; title: string; mem
   return groups;
 }
 
+/** the 3D structural model sheet: from two walls, beams or posts placed on plan */
+export const modelAvailable = (p: Project) =>
+  p.members.filter((m) => m.plan && (STANDING.has(m.kind) || BEAMS.has(m.kind))).length >= 2;
+const modelSheet = (p: Project) =>
+  p.modelReport !== false && modelAvailable(p)
+    ? [
+        {
+          key: "model",
+          kind: "model" as const,
+          section: "3D structural model",
+          title: "3D structural model — framing, bearing and shear walls, foundation",
+        },
+      ]
+    : [];
+
 export type ReportFormat = NonNullable<NonNullable<Project["info"]["report"]>["format"]>;
 
 /** summary report: cover, contents and member summary, criteria, result cards by level, schedules */
@@ -126,6 +146,7 @@ function summaryPackage(p: Project): SheetEntry[] {
       title: "Table of contents, member summary and package checks",
     },
     { key: "criteria", kind: "criteria", section: "Design criteria", title: "Design criteria" },
+    ...modelSheet(p),
     ...levelGroups(p).map((g) => ({
       key: `results-${g.key}`,
       kind: "member-summary" as const,
@@ -144,6 +165,33 @@ function summaryPackage(p: Project): SheetEntry[] {
   return out.map((s, i) => ({ ...s, sheetNo: i + 1, label: String(i + 1) }));
 }
 
+/** members of one design: same kind and callout but for their lengths (a wall also by its lateral load) */
+const designKey = (r: AnyResult) =>
+  [
+    r.kind,
+    r.title,
+    r.kind === "handCalc" ? r.id : "",
+    r.kind === "wall" ? (r.wind ? "wind" : "") : "",
+    (r.kind === "connector" ? r.callout.replace(/ at .*$/, "") : r.callout).replace(/[\d.]+(′-[\d/-]+[″"]| ft\b)/g, ""),
+  ].join("|");
+
+/** typical report: the members covered by each calculation sheet, by the id of the one that governs */
+export function typicalGroups(p: Project, design: ProjectDesign): Map<string, string[]> {
+  const groups = new Map<string, AnyResult[]>();
+  for (const m of p.members) {
+    const r = design.outcomes.get(m.id)?.result;
+    if (r) groups.set(designKey(r), [...(groups.get(designKey(r)) ?? []), r]);
+  }
+  return new Map(
+    [...groups.values()].map((g) => {
+      const top = g.reduce((a, b) =>
+        a.pass !== b.pass ? (a.pass ? b : a) : b.governing.ratio > a.governing.ratio ? b : a,
+      );
+      return [top.id, [top.id, ...g.filter((r) => r !== top).map((r) => r.id)]];
+    }),
+  );
+}
+
 export function buildPackage(p: Project, design: ProjectDesign, format: ReportFormat = "full"): SheetEntry[] {
   if (format === "summary") return summaryPackage(p);
   const out: Omit<SheetEntry, "sheetNo" | "label">[] = [
@@ -156,6 +204,7 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
     },
     { key: "criteria", kind: "criteria", section: "Design criteria", title: "Design criteria" },
     { key: "loads", kind: "loads", section: "Design loads", title: "Dead, live, roof live and snow loads" },
+    ...modelSheet(p),
   ];
   if (p.lateral?.enabled)
     out.push({
@@ -171,18 +220,22 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       section: "Building lateral analysis",
       title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
     });
+  const typical = format === "typical" ? typicalGroups(p, design) : undefined;
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
       const o = design.outcomes.get(m.id);
+      const covers = typical?.get(m.id);
+      if (typical && o?.result && !covers) continue;
       const title = o?.result
         ? `${m.mark} — ${o.result.title}: ${o.result.callout}`
         : `${m.mark} — ${o?.error ? "ERROR" : "not designed"}`;
       out.push({
         key: `m-${m.id}`,
         kind: "member",
-        section: `${m.mark} — ${o?.result?.title ?? m.kind}`,
+        section: `${m.mark} — ${o?.result?.title ?? m.kind}${covers && covers.length > 1 ? ` (typical of ${covers.length})` : ""}`,
         title,
         memberId: m.id,
+        ...(covers && covers.length > 1 ? { memberIds: covers } : {}),
         group: g.title,
       });
     }
@@ -266,6 +319,14 @@ export function refResolver(p: Project, entries: SheetEntry[], pages?: Record<st
     });
 }
 
+/** these end the load path: on the soil, on the wall they are anchored to */
+const ENDS = new Set<MemberSpec["kind"]>(["retainingWall", "beamBearing", "guardPost"]);
+/** bolted, welded or cast at their ends: the joint takes tension without a wood connector (see the connection schedule) */
+const HELD = new Set<MemberSpec["kind"]>([
+  ...(["steelBeam", "steelColumn", "steelTruss", "purlin", "guardPost"] as const),
+  ...(["masonryWall", "concreteBeam", "concreteColumn", "concreteSlab"] as const),
+]);
+
 export interface PackageCheck {
   ok: boolean;
   text: string;
@@ -291,6 +352,27 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
   const tied = new Set(
     p.members.flatMap((m) => (m.kind === "connector" || m.kind === "uplift" ? [`${m.sourceId}:${m.support}`] : [])),
   );
+  // a wind uplift path ties the walls and headers from its source down
+  const onPath = new Set(p.members.flatMap((m) => (m.kind === "uplift" ? [m.sourceId] : [])));
+  for (let n = 0; n < onPath.size;) {
+    n = onPath.size;
+    for (const m of p.members)
+      if (
+        (m.kind === "wall" || (m.kind === "beam" && m.role === "header")) &&
+        m.links.some((l) => onPath.has(l.sourceId))
+      )
+        onPath.add(m.id);
+  }
+  for (const m of p.members) if (m.kind === "uplift") onPath.delete(m.sourceId);
+  // a repeated member (typical post, pad) is linked at its governing location only: the others are in the geometry
+  let hits: RawHit[] | undefined;
+  const typical = (id: string, support: number) =>
+    (hits ??= p.members.some((m) => m.plan) ? findLoadPath(p, design).hits : []).some(
+      (h) =>
+        h.src.m.id === id &&
+        h.support === support &&
+        (h.covered || h.recv.m.links.some((l) => l.sourceId === id || h.recv.m.plan?.also?.length)),
+    );
   const uncarried: string[] = [];
   const untied: string[] = [];
   for (const o of outcomes) {
@@ -302,8 +384,13 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "ledger") return;
       // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
       if (o.result!.kind === "shearWall") return;
-      if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`)) uncarried.push(`${o.result!.mark} ${r.name}`);
-      if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`)) untied.push(`${o.result!.mark} ${r.name}`);
+      // its foot on the slab
+      if (o.spec.kind === "stair" && !i && !footOnFraming(p, o.spec)) return;
+      if (ENDS.has(o.result!.kind) || (o.spec.kind === "wall" && o.spec.nonBearing)) return;
+      if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`) && !typical(o.spec.id, i))
+        uncarried.push(`${o.result!.mark} ${r.name}`);
+      if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`) && !onPath.has(o.spec.id) && !HELD.has(o.spec.kind))
+        untied.push(`${o.result!.mark} ${r.name}`);
     });
   }
   const out: PackageCheck[] = [
@@ -342,9 +429,7 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
     if (design.lateralError) out.push({ ok: false, text: `Lateral analysis: ${design.lateralError}` });
     for (const w of design.lateral?.warnings ?? []) out.push({ ok: false, text: `Lateral: ${w}` });
     const lines = design.lateral?.lines ?? [];
-    const empty = lines.filter(
-      (l) => !p.members.some((m) => (m.kind === "shearWall" || m.kind === "shearPanel") && m.lineId === l.line.id),
-    );
+    const empty = lines.filter((l) => !p.members.some((m) => onLine(m, l.line.id)));
     out.push({
       ok: empty.length === 0,
       text: empty.length
@@ -421,4 +506,4 @@ export function validationItems(p: Project, design: ProjectDesign): ValidationIt
 
 /** the 3D frame analysis needs at least two beams / posts placed on plan */
 export const frameAvailable = (p: Project) =>
-  p.members.filter((m) => m.plan && ["beam", "steelBeam", "post", "steelColumn"].includes(m.kind)).length >= 2;
+  p.members.filter((m) => m.plan && (BEAMS.has(m.kind) || POSTS.has(m.kind))).length >= 2;

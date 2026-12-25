@@ -33,6 +33,9 @@ export const liveUseSchema = z.enum([
   "none",
 ]);
 
+/** where on the roof a rafter or truss sits, for its C&C wind (loads/wind.ts RoofWindAt) */
+export const roofWindSchema = z.enum(["gableEnd", "gable", "hipEnd", "hip"]);
+
 export const deadRefSchema = z.object({
   assemblyId: z.string().optional(),
   psf: nonneg.optional(),
@@ -76,7 +79,9 @@ export const extraLoadSchema = z.object({
   kind: z.enum(["line", "point", "drift"]),
   type: loadTypeSchema,
   label: z.string(),
+  /** line: plf at x1, and at x2 when it varies along the member */
   w: num.optional(),
+  w2: num.optional(),
   x1: nonneg.optional(),
   x2: nonneg.optional(),
   P: num.optional(),
@@ -98,6 +103,11 @@ export const linkedLoadSchema = z.object({
   x2: nonneg.optional(),
   /** multiplier, e.g. 2 for rafters bearing from both sides of a ridge beam */
   factor: pos.default(1),
+  /**
+   * line: the part of the reaction per foot at x1 and at x2, straight between them (jack rafters get shorter
+   * along a hip or valley); default all of it
+   */
+  taper: z.tuple([nonneg, nonneg]).optional(),
 });
 
 export const deflectionSchema = z.object({
@@ -128,12 +138,17 @@ const common = {
    * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
    * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a
    * framing area; z the elevation of the base (post, wall), top (beam, joist area, truss bearing) or
-   * top of footing; dir the span direction of a framing area; rise the peak rise of a truss / rafter area;
-   * roof the roof form of a rafter area (hip: all four sides slope); a retaining wall holds its soil on
+   * top of footing; dir the span direction of a framing area; angle its own X and Y turned from the plan's,
+   * degrees counter-clockwise (x1, y1 and x2, y2 stay its opposite corners); rise the peak rise of a truss /
+   * rafter area; roof the roof form of a rafter area (hip: all four sides slope; shed: one slope, up from the
+   * side of (x1, y1) to the side of (x2, y2)); a stair goes up along dir, from its foot at the side of
+   * (x1, y1) and elevation z to its head at the side of (x2, y2); a retaining wall holds its soil on
    * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
    * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z;
    * s0: for a beam drawn longer than its design span (part of it seated on a wall), where the design's
-   * first support sits along (x1, y1) → (x2, y2), ft (default: the design span centred on the line)
+   * first support sits along (x1, y1) → (x2, y2), ft (default: the design span centred on the line);
+   * into: id of the larger rafter roof this rafter roof runs into (a wing or a dormer): the two meet at valleys,
+   * each framed only where its own surface is the higher one
    */
   plan: z
     .object({
@@ -143,8 +158,10 @@ const common = {
       y2: num.optional(),
       z: num.default(0),
       dir: z.enum(["X", "Y"]).optional(),
+      angle: num.optional(),
       rise: nonneg.optional(),
-      roof: z.enum(["gable", "hip"]).optional(),
+      roof: z.enum(["gable", "hip", "shed"]).optional(),
+      into: z.string().optional(),
       s0: nonneg.optional(),
       also: z
         .array(z.object({ x1: num, y1: num, x2: num.optional(), y2: num.optional(), z: num.optional() }))
@@ -199,11 +216,17 @@ export const rafterSpecSchema = z.object({
   ridge: z.enum(["beam", "board"]),
   plateSeat: pos,
   ridgeSeat: nonneg,
+  /** purlins, beams or walls under the rafters between the plate and the ridge: horizontal distance from the plate, ft */
+  supports: z.array(pos).max(2).optional(),
+  /** seat length on them, in (default 1.5) */
+  supportSeat: pos.optional(),
   seatCut: nonneg,
   dead: deadRefSchema,
   roofLive: z.boolean(),
   snow: z.boolean(),
   windPressure: num.optional(),
+  /** roof C&C wind computed by zone (ASCE 7 Fig. 30.3-2, 30.3-5) instead of the typed pressure */
+  windRoof: roofWindSchema.optional(),
   deflection: deflectionSchema,
   Kcr: pos.optional(),
   luBottom: nonneg,
@@ -294,8 +317,10 @@ export const wallAboveSchema = z.object({
 export const beamSpecSchema = z.object({
   kind: z.literal("beam"),
   ...common,
-  role: z.enum(["beam", "header", "ridge", "flush", "dropped"]),
+  role: z.enum(["beam", "header", "ridge", "flush", "dropped", "hip", "valley", "purlin"]),
   material: woodMaterialSchema,
+  /** a sloped beam: rise in 12 from end 1 up to end 2; the spans are horizontal */
+  pitch: nonneg.optional(),
   spans: z.array(pos).min(1).max(3),
   leftCantilever: nonneg.optional(),
   rightCantilever: nonneg.optional(),
@@ -347,6 +372,8 @@ export const wallSpecSchema = z.object({
   topPlates: z.number().int().min(1).max(3),
   bottomPlates: z.number().int().min(1).max(2),
   length: pos,
+  /** a partition: its own weight and the 5 psf interior lateral load, nothing from above */
+  nonBearing: z.boolean().optional(),
   sheathing: z.enum(["both", "one", "none"]),
   blocking: nonneg.optional(),
   self: deadRefSchema,
@@ -502,8 +529,11 @@ export const shearWallSpecSchema = z.object({
     .min(1)
     .max(2),
   stud: z.object({ species: speciesSchema, grade: gradeSchema, size: z.string(), spacing: pos }),
-  endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(4), holeDia: nonneg }),
+  /** built-up post of up to 5 plies (NDS 15.3) */
+  endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(5), holeDia: nonneg }),
   top: z.object({ D: nonneg, L: nonneg, Lr: nonneg, S: nonneg }),
+  /** the bearing wall this shear wall is a part of, from x ft along it: its line loads act on top, unless `top` is entered */
+  topFrom: z.object({ id: z.string(), x: nonneg }).optional(),
   self: deadRefSchema,
   overturning: z.enum(["full", "endpost"]),
   holdownId: z.string().optional(),
@@ -528,6 +558,8 @@ export const shearWallSpecSchema = z.object({
       plate: pos,
       cracked: z.boolean(),
       omega: z.boolean(),
+      /** hooked vertical bars beside the anchor (ACI 318-19 17.5.2.1) */
+      reinf: z.object({ bar: z.string(), n: pos, s: pos, clrTop: nonneg }).optional(),
     })
     .optional(),
   ka: pos.optional(),
@@ -544,6 +576,13 @@ export const shearWallSpecSchema = z.object({
   windService: z.object({ factor: pos, limitN: pos }),
   /** start position along the wall line, ft (for the collector force profile) */
   x: nonneg.optional(),
+  /**
+   * a wall at an angle (degrees from X) works along its line `lineId` by its projected length, and along a second
+   * line at right angles to it (`lineId`, `x` here) where one passes. `at`: its middle, ft from the building corner
+   */
+  skew: z
+    .object({ angle: num, at: z.object({ x: num, y: num }), lineId: z.string().optional(), x: nonneg.optional() })
+    .optional(),
   /** force transfer around one opening (FTAO) */
   opening: z.object({ L1: pos, Lo: pos, L2: pos, ha: pos, hb: nonneg, strapId: z.string().optional() }).optional(),
   /** perforated shear wall (SDPWS 4.3.3.5): full-height segments with the openings between them */
@@ -836,6 +875,8 @@ export const holdownFootingSpecSchema = z.object({
   kind: z.literal("holdownFooting"),
   ...common,
   sourceId: z.string(),
+  /** more shear walls of the line on the same length of footing: one rigid body under all of them */
+  alsoIds: z.array(z.string()).optional(),
   Lf: pos,
   B: pos,
   h: pos,
@@ -989,6 +1030,28 @@ export const retainingWallSpecSchema = z.object({
   extra: z.array(extraLoadSchema).default([]),
 });
 
+export const stairSpecSchema = z.object({
+  kind: z.literal("stair"),
+  ...common,
+  rise: pos,
+  risers: z.number().int().min(2).max(60),
+  treadDepth: pos,
+  width: pos,
+  stringers: z.number().int().min(2).max(12),
+  material: woodMaterialSchema,
+  cut: z.boolean(),
+  treads: z.object({ species: speciesSchema, grade: gradeSchema, size: z.string() }).optional(),
+  finish: z.string(),
+  dead: deadRefSchema,
+  live: liveRefSchema,
+  extra: z.array(extraLoadSchema).default([]),
+  bearing: z.array(pos).min(1),
+  deflection: deflectionSchema,
+  Kcr: pos.optional(),
+  wetService: z.boolean().optional(),
+  incised: z.boolean().optional(),
+});
+
 export const guardPostSpecSchema = z.object({
   kind: z.literal("guardPost"),
   ...common,
@@ -1042,6 +1105,8 @@ export const lintelSpecSchema = z.object({
   kind: z.literal("lintel"),
   ...common,
   opening: pos,
+  /** height of the opening under the lintel, ft (none: down to the base of the wall); for the 3D model */
+  openingHeight: pos.optional(),
   bearing: pos,
   h: pos,
   b: pos,
@@ -1343,6 +1408,7 @@ export const woodTrussSpecSchema = z.object({
   roofLive: z.boolean(),
   snow: z.boolean(),
   windUplift: nonneg,
+  windRoof: roofWindSchema.optional(),
   netSection: pos,
   joint: z.union([
     z.object({ type: z.literal("plate"), value: pos, zone: pos, source: z.string() }),
@@ -1401,12 +1467,93 @@ export const steelTrussSpecSchema = z.object({
   snow: z.boolean(),
   windDown: nonneg,
   windUplift: nonneg,
+  windRoof: roofWindSchema.optional(),
   selfWeight: z.boolean(),
   netArea: pos.max(1),
   U: pos.max(1),
   /** tension end connection of chords and webs (absent: the entered A_n / A_g and U) */
   tensionConn: z.object({ chord: trussTensionSchema, web: trussTensionSchema }).optional(),
   deflection: deflectionSchema,
+});
+
+/** the parts a concrete beam and a one-way slab share; h, cover, support (width along the span) in in. */
+const flexuralSchema = {
+  spans: z.array(pos).min(1).max(3),
+  leftCantilever: nonneg.optional(),
+  rightCantilever: nonneg.optional(),
+  fixedLeft: z.boolean().optional(),
+  fixedRight: z.boolean().optional(),
+  extra: z.array(extraLoadSchema).default([]),
+  h: pos,
+  cover: pos,
+  fc: pos,
+  support: pos,
+  deflection: deflectionSchema,
+  /** share of the live load that stays on */
+  sustained: nonneg.max(1).default(0.25),
+  selfWeight: z.boolean().default(true),
+};
+const beamBarsSchema = z.object({ size: z.string(), count: z.number().int().min(2).max(12) });
+const slabBarsSchema = z.object({ size: z.string(), spacing: pos });
+
+/** CB: reinforced concrete beam (ACI 318-19) */
+export const concreteBeamSpecSchema = z.object({
+  kind: z.literal("concreteBeam"),
+  ...common,
+  ...flexuralSchema,
+  b: pos,
+  bottom: beamBarsSchema,
+  top: beamBarsSchema,
+  stirrup: z.object({ size: z.string(), end: pos, rest: pos }),
+  area: z.array(areaLoadSchema).default([]),
+  walls: z.array(wallAboveSchema).default([]),
+});
+
+/** S: reinforced concrete one-way slab, per foot of width */
+export const concreteSlabSpecSchema = z.object({
+  kind: z.literal("concreteSlab"),
+  ...common,
+  ...flexuralSchema,
+  bottom: slabBarsSchema,
+  top: slabBarsSchema,
+  temp: slabBarsSchema,
+  dead: deadRefSchema,
+  live: liveRefSchema,
+});
+
+/** CC: tied rectangular concrete column, b along X and h along Y on plan (in) */
+export const concreteColumnSpecSchema = z.object({
+  kind: z.literal("concreteColumn"),
+  ...common,
+  b: pos,
+  h: pos,
+  bars: z.object({ size: z.string(), nb: z.number().int().min(2).max(8), nh: z.number().int().min(2).max(8) }),
+  ties: z.object({ size: z.string(), spacing: pos }),
+  cover: pos,
+  fc: pos,
+  height: pos,
+  K: pos,
+  ex: nonneg,
+  ey: nonneg,
+  extra: z.array(extraLoadSchema).default([]),
+  selfWeight: z.boolean().default(true),
+});
+
+/** SG: slab on grade */
+export const slabOnGradeSpecSchema = z.object({
+  kind: z.literal("slabOnGrade"),
+  ...common,
+  h: pos,
+  bars: slabBarsSchema,
+  fc: pos,
+  /** modulus of subgrade reaction, pci */
+  k: pos,
+  live: liveRefSchema,
+  wheel: z.object({ P: nonneg, area: pos }).optional(),
+  /** control joints, ft o.c. */
+  joints: pos,
+  base: z.string(),
+  vapor: z.string(),
 });
 
 export const memberSpecSchema = z.discriminatedUnion("kind", [
@@ -1448,6 +1595,11 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   beamBearingSpecSchema,
   angleBraceSpecSchema,
   connectionSpecSchema,
+  concreteBeamSpecSchema,
+  concreteColumnSpecSchema,
+  concreteSlabSpecSchema,
+  slabOnGradeSpecSchema,
+  stairSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1468,6 +1620,9 @@ export const hardwareItemSchema = z.object({
   deflection: nonneg.optional(),
   anchorDia: pos.optional(),
   minPost: pos.optional(),
+  size: z.object({ seat: pos.optional(), post: pos.optional(), H: pos.optional() }).optional(),
+  end: z.boolean().optional(),
+  slope: z.boolean().optional(),
   panel: z
     .object({
       type: z.enum(["prefab", "portal"]),
@@ -1492,6 +1647,8 @@ export const weightItemSchema = z.object({
   psf: nonneg.optional(),
   sloped: z.boolean().optional(),
   W: nonneg.optional(),
+  /** taken from the 3D model (lateral.fromModel), replaced when it changes */
+  fromModel: z.boolean().optional(),
 });
 
 export const wallLineOpeningSchema = z.object({
@@ -1509,6 +1666,13 @@ export const wallLineOpeningSchema = z.object({
 
 export const lateralSchema = z.object({
   enabled: z.boolean(),
+  /**
+   * plan size, roof, stories, seismic weights and wall lines are taken from the placed members and follow them
+   * (src/lib/lateralModel.ts); origin: the plan point of the building corner that line positions and
+   * shear wall x are measured from (absent: 0, 0)
+   */
+  fromModel: z.boolean().optional(),
+  origin: z.object({ x: num, y: num }).optional(),
   system: z.enum(["wsp", "other"]),
   rho: pos,
   TL: pos,
@@ -1526,6 +1690,8 @@ export const lateralSchema = z.object({
       name: z.string(),
       height: pos,
       items: z.array(weightItemSchema).default([]),
+      /** rectangle of the diaphragm above, ft from the building corner, where it is not the whole plan */
+      plan: z.object({ x: num, y: num, Lx: pos, Ly: pos }).optional(),
       /** apparent shear stiffness of the diaphragm above, kips/in (SDPWS Table 4.2A), semi-rigid analysis */
       diaphragmGa: pos.optional(),
     }),
@@ -1538,8 +1704,9 @@ export const lateralSchema = z.object({
       dir: z.enum(["X", "Y"]),
       trib: pos,
       pos: nonneg.optional(),
-      /** wall line length, ft (elevation of the line on the shear-wall sheets) */
+      /** wall line length, ft (elevation of the line on the shear-wall sheets), and its start from the building corner */
       length: pos.optional(),
+      start: nonneg.optional(),
       /** door / window openings along the line, ft from the line start */
       openings: z.array(wallLineOpeningSchema).optional(),
       /** braced frame line: n tension-only X-braced bays of width b and height h, ft */
@@ -1596,6 +1763,38 @@ export const drawingSchema = z.object({
   sheets: z.record(z.string()).default({}),
 });
 
+/** a plan under a level of the 3D model, to trace over by hand; the file stays in this browser (src/lib/pdfStore.ts) */
+export const underlaySchema = z.object({
+  id: z.string(),
+  levelId: z.string(),
+  /** key of the stored file, its name, and the page of a PDF */
+  file: z.string(),
+  name: z.string(),
+  page: z.number().int().positive().default(1),
+  /** plan point of the lower left corner of the sheet, ft; ft per unit of the file (PDF point, pixel, DXF unit) */
+  x: num,
+  y: num,
+  scale: pos,
+  /** degrees, counter-clockwise */
+  rot: num.default(0),
+  opacity: z.number().min(0).max(1).default(0.8),
+  show: z.boolean().default(true),
+  /** drawing snaps to its lines */
+  snap: z.boolean().default(true),
+});
+
+/** a building section: a line on plan, seen with its first point on the left (src/lib/sectionCut.ts) */
+export const sectionLineSchema = z.object({
+  /** the letter in the section marker */
+  name: z.string().min(1),
+  x1: num,
+  y1: num,
+  x2: num,
+  y2: num,
+  /** finish grade, ft; absent: from the depth the footings are designed for, where the model agrees with it */
+  grade: num.optional(),
+});
+
 export const reviewItemSchema = z.object({
   id: z.string(),
   drawingId: z.string(),
@@ -1633,6 +1832,12 @@ export const projectSchema = z.object({
     approvedBy: z.string().default(""),
     date: z.string().default(""),
     revision: z.string().default("0"),
+    /** engineering firm and its logo (image data URL) in the title-block corner; absent = no such cell */
+    firm: z.string().optional(),
+    logo: z
+      .string()
+      .regex(/^data:image\/(png|jpeg);base64,/)
+      .optional(),
     /** construction type per the architectural drawings (printed on S0 general notes; blank = omitted) */
     constructionType: z.string().optional(),
     /** printed issue (absent = "final"): "final" = issued calculations (no VERIFY / review wording); "check" = working copy */
@@ -1643,8 +1848,13 @@ export const projectSchema = z.object({
         hideClient: z.boolean().optional(),
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
-        /** full = every calculation sheet (default); summary = short report, one result card per member */
-        format: z.enum(["full", "summary"]).optional(),
+        /**
+         * full = every calculation sheet (default); typical = one calculation sheet per design, for its member
+         * with the highest D/C; summary = short report, one result card per member
+         */
+        format: z.enum(["full", "typical", "summary"]).optional(),
+        /** 3D frame analysis sheet: list every node and element of the analysis input */
+        frameInput: z.boolean().optional(),
         /** member note box colour (CSS colour; absent = black) */
         noteColor: z.string().optional(),
       })
@@ -1685,6 +1895,8 @@ export const projectSchema = z.object({
       class: z.enum(["1", "2", "3", "4", "5"]).optional(),
       density: pos.default(120),
       frostDepth: nonneg.optional(),
+      /** modulus of subgrade reaction k_s, lb/in³, for footings on soil springs (absent: from the bearing value) */
+      ks: pos.optional(),
       /** fill compaction for the foundation notes (blank = "90 % relative compaction (ASTM D1557)") */
       compaction: z.string().optional(),
     }),
@@ -1722,20 +1934,29 @@ export const projectSchema = z.object({
     .record(
       z.object({
         on: z.boolean().optional(),
-        cat: z.enum(["foundation", "lateral", "wall", "floor", "roof", "steel"]).optional(),
+        cat: z.enum(["foundation", "lateral", "wall", "floor", "roof", "concrete", "steel"]).optional(),
       }),
     )
     .optional(),
   lateral: lateralSchema.optional(),
   /** print the 3D frame analysis sheet in the calculation package (absent / false: the package without it) */
   frameReport: z.boolean().optional(),
+  /** 3D frame: footings on soil springs (absent: rigid supports) */
+  footingSprings: z.boolean().optional(),
+  /** print the 3D structural model sheet (absent / true: when the project has members placed on plan) */
+  modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */
   buildingReport: z.boolean().optional(),
-  /** add the framing plans drawn from the 3D model (foundation, wall layout, floor / roof framing) to the permit set */
+  /** add the framing plans and building sections drawn from the 3D model to the permit set */
   framingPlans: z.boolean().optional(),
+  /** building sections cut through the 3D model */
+  sections: z.array(sectionLineSchema).optional(),
   /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
   grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
+  /** named sets of members of the 3D model, to select, show or hide together */
+  groups: z.array(z.object({ name: z.string().min(1), ids: z.array(z.string()) })).optional(),
   drawings: z.array(drawingSchema).default([]),
+  underlays: z.array(underlaySchema).optional(),
   review: z.array(reviewItemSchema).default([]),
   notes: z.string().default(""),
   /** drawing import: open items, conflicts and assumptions (shown in the app, not printed) */
@@ -1754,6 +1975,7 @@ export const projectSchema = z.object({
 
 export type Project = z.infer<typeof projectSchema>;
 export type MemberSpec = z.infer<typeof memberSpecSchema>;
+export type SectionLine = z.infer<typeof sectionLineSchema>;
 export type JoistSpec = z.infer<typeof joistSpecSchema>;
 export type RafterSpec = z.infer<typeof rafterSpecSchema>;
 export type CeilingJoistSpec = z.infer<typeof ceilingJoistSpecSchema>;
@@ -1790,8 +2012,13 @@ export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
 export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
 export type HandCalcSpec = z.infer<typeof handCalcSpecSchema>;
+export type StairSpec = z.infer<typeof stairSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
+export type ConcreteBeamSpec = z.infer<typeof concreteBeamSpecSchema>;
+export type ConcreteColumnSpec = z.infer<typeof concreteColumnSpecSchema>;
+export type ConcreteSlabSpec = z.infer<typeof concreteSlabSpecSchema>;
+export type SlabOnGradeSpec = z.infer<typeof slabOnGradeSpecSchema>;
 export type LateralSpec = z.infer<typeof lateralSchema>;
 export type WallLineOpening = z.infer<typeof wallLineOpeningSchema>;
 export type HardwareSpec = z.infer<typeof hardwareItemSchema>;

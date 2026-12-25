@@ -7,9 +7,13 @@
 
 import { fmtFtIn } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
-import { autoLink } from "./loadPath";
+import { lateralFromModel, ownShearWalls, takeLateral } from "./lateralModel";
+import { autoLink, placedLinks, unlinked, type RawHit } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
+import { addPacks, overOpening } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
+import { followRoofs } from "./modelRoof";
+import { fitStairs } from "./stairs";
 
 /** every location as a member of its own, id "<id>#<k>", so each is checked */
 const byLocation = (p: Project): Project => ({
@@ -37,26 +41,14 @@ const locK = (c: LengthCheck) => Number(c.id.slice(c.id.lastIndexOf("#") + 1));
 const fieldOf = (c: LengthCheck) => (c.field === "spans" ? "span" : c.field);
 const count = (m: MemberSpec) => 1 + (m.plan?.also?.length ?? 0);
 
-const placedLinks = (p: Project) => {
-  const on = new Set(p.members.filter((m) => m.plan).map((m) => m.id));
-  return (m: MemberSpec) => (on.has(m.id) ? m.links.filter((l) => on.has(l.sourceId)) : []);
-};
-const unlinked = (p: Project): Project => {
-  const placed = placedLinks(p);
-  return {
-    ...p,
-    members: p.members.map((m) => {
-      const drop = new Set(placed(m));
-      return drop.size ? ({ ...m, links: m.links.filter((l) => !drop.has(l)) } as MemberSpec) : m;
-    }),
-  };
-};
 const linkKeys = (p: Project) => {
   const placed = placedLinks(p);
   const r = (v?: number) => (v === undefined ? "" : v.toFixed(1));
   return p.members
     .flatMap((m) =>
-      placed(m).map((l) => [m.id, l.sourceId, l.support, l.kind, l.factor, r(l.x), r(l.x1), r(l.x2)].join("|")),
+      placed(m).map((l) =>
+        [m.id, l.sourceId, l.support, l.kind, l.factor, r(l.x), r(l.x1), r(l.x2), l.taper?.map(r)].join("|"),
+      ),
     )
     .sort()
     .join();
@@ -71,21 +63,83 @@ export function isConnected(p: Project): boolean {
   return v;
 }
 
-/** the load path of the placed members taken again from the geometry; links to members off the model stay */
-export function reconnect(p: Project): Project {
-  const { project } = autoLink(unlinked(p));
+/** a stud pack made here whose beam or post has moved away or is deleted, or that a door or window has taken the place of */
+const stale = (m: MemberSpec, before: (MemberSpec | undefined)[]) => {
+  if (m.kind !== "wall") return undefined;
+  const loaded = (w: MemberSpec | undefined, x: number) =>
+    !!w?.links.some((l) => l.kind === "point" && Math.abs((l.x ?? 0) - x) <= 1);
+  const packs = m.packs.filter(
+    (k) =>
+      !/^\(\d+\) studs under /.test(k.label ?? "") ||
+      (!overOpening(m, k.x) && (loaded(m, k.x) || !before.some((w) => loaded(w, k.x)))),
+  );
+  return packs.length < m.packs.length ? { ...m, packs } : undefined;
+};
+
+const STEEL = new Set<MemberSpec["kind"]>(["steelBeam", "steelColumn"]);
+const CONCRETE = new Set<MemberSpec["kind"]>(["masonryWall", "concreteBeam", "concreteColumn", "footing"]);
+/** the bearing check of a steel beam for what is under it on the model: steel, concrete, or the post drawn there */
+function seated(p: Project, hits: RawHit[]): Project {
+  const under = new Map(hits.map((h) => [`${h.src.m.id}|${h.support}`, h.recv.m]));
+  const members = p.members.map((m) => {
+    if (m.kind !== "steelBeam" || !m.plan) return m;
+    const n = Math.max(m.bearing.length, m.spans.length + 1);
+    const bearing = Array.from({ length: n }, (_, k) => {
+      const now = m.bearing[k] ?? m.bearing[m.bearing.length - 1];
+      const r = under.get(`${m.id}|${k}`);
+      const support =
+        r && (STEEL.has(r.kind) ? ("steel" as const) : CONCRETE.has(r.kind) ? ("concrete" as const) : undefined);
+      if (support) return now.support === support ? now : { lb: now.lb, support };
+      if (r?.kind !== "post" || r.material.kind !== "sawn") return now;
+      const { species, grade, size } = r.material;
+      return { lb: now.lb, support: "post" as const, species, grade, size };
+    });
+    return JSON.stringify(bearing) === JSON.stringify(m.bearing) ? m : { ...m, bearing };
+  });
+  return members.some((m, i) => m !== p.members[i]) ? { ...p, members } : p;
+}
+
+/**
+ * The load path of the placed members taken again from the geometry; links to members off the model stay.
+ * A point load on a stud wall gets its (2) studs: without them the wall has no design, and what it carries
+ * does not reach the members below. before: the project ahead of the edit, with the links to members deleted in it.
+ */
+export function reconnect(p: Project, before = p): Project {
+  let { project, hits } = autoLink(unlinked(p));
+  const was = [p, before].map((q) => new Map(q.members.map((m) => [m.id, m])));
+  const less = project.members.map(
+    (m) =>
+      stale(
+        m,
+        was.map((w) => w.get(m.id)),
+      ) ?? m,
+  );
+  if (less.some((m, i) => m !== project.members[i]))
+    ({ project, hits } = autoLink(unlinked({ ...project, members: less })));
+  // a wall that gets its design passes point loads on to the wall below: once per story
+  for (let i = 0; i < 12; i++) {
+    const r = addPacks(
+      project,
+      project.members.filter((m) => m.plan).map((m) => m.id),
+      true,
+    );
+    if (!r.packs.length) break;
+    ({ project, hits } = autoLink(unlinked(r.project)));
+  }
+  project = seated(project, hits);
   connected.set(project, true);
   return project;
 }
 
+const spansText = (v: number[]) =>
+  v
+    .filter(Boolean)
+    .map((x) => fmtFtIn(x))
+    .join(" + ");
 /** the drawn length of a check, a beam on several supports as its spans */
 export const drawnText = (c: LengthCheck) =>
-  c.layout
-    ? [c.layout.left, ...c.layout.spans, c.layout.right]
-        .filter(Boolean)
-        .map((v) => fmtFtIn(v))
-        .join(" + ")
-    : fmtFtIn(c.field === "run" ? c.drawn * 2 : c.drawn);
+  c.layout ? spansText([c.layout.left, ...c.layout.spans, c.layout.right]) : fmtFtIn(c.drawn);
+export const designText = (c: LengthCheck) => (c.now ? spansText(c.now) : fmtFtIn(c.design));
 
 /**
  * Design lengths that agreed with the model before the edit, set from it again. A mark drawn at several
@@ -136,13 +190,60 @@ function settle(before: Project, after: Project, sizesOnly = false): { project: 
   return { project: p, notes: [...new Set(notes)] };
 }
 
-/** an edit of the model, with the design lengths and the load path brought along */
-export function follow(before: Project, after: Project): { project: Project; notes: string[] } {
-  if (after === before) return { project: after, notes: [] };
-  const r = settle(before, after);
-  return isConnected(before) ? { ...r, project: reconnect(r.project) } : r;
+const shearWalls = (p: Project) => p.members.filter((m) => m.kind === "shearWall" && m.plan).length;
+
+/** projects brought along already */
+const followed = new WeakSet<Project>();
+/** the lateral model brought along; the links between the members are as they were */
+function withLateral(r: { project: Project; notes: string[] }): { project: Project; notes: string[] } {
+  const l = lateralFromModel(r.project);
+  const v = connected.get(r.project);
+  if (v !== undefined) connected.set(l.project, v);
+  followed.add(l.project);
+  return { project: l.project, notes: [...r.notes, ...l.notes] };
 }
 
-/** any other edit: a size changed in the properties changes the clear height of the walls and posts below */
-export const followSizes = (before: Project, after: Project): Project =>
-  after.members === before.members || !after.members.some((m) => m.plan) ? after : settle(before, after, true).project;
+/**
+ * An edit of the model, with the design lengths, the load path and the lateral model (when it is taken from
+ * the model) brought along. The first shear wall drawn switches the lateral analysis on: it has no design without.
+ */
+export function follow(before: Project, edited: Project): { project: Project; notes: string[] } {
+  if (edited === before) return { project: edited, notes: [] };
+  const roofed = fitStairs(followRoofs(before, edited));
+  const first = !edited.lateral?.enabled && shearWalls(edited) > 0 && !shearWalls(before);
+  const after = first ? takeLateral(roofed) : roofed;
+  const r = settle(before, after.lateral?.fromModel ? ownShearWalls(after) : after);
+  if (first) r.notes.unshift("wind and seismic analysis on, from the drawn walls, floors and roof");
+  if (!isConnected(before)) return withLateral(r);
+  const project = reconnect(r.project, before);
+  const had = new Map(r.project.members.map((m) => [m.id, m.kind === "wall" ? m.packs.length : 0]));
+  for (const m of project.members)
+    if (m.kind === "wall" && m.packs.length > had.get(m.id)!)
+      r.notes.push(
+        `${m.mark} ${m.packs
+          .slice(had.get(m.id))
+          .map((k) => `${k.label} at ${fmtFtIn(k.x)}`)
+          .join(", ")}`,
+      );
+  return withLateral({ ...r, project });
+}
+
+/**
+ * Any other edit: a size changed in the properties changes the clear height of the walls and posts below, and
+ * the lateral model taken from the members.
+ */
+export function followSizes(before: Project, after: Project): Project {
+  if (after === before || !after.members.some((m) => m.plan)) return after;
+  if (followed.has(after)) return after;
+  const was = new Map(before.members.map((m) => [m.id, m]));
+  // what a roof carries and rests on changes with its slopes, and the length of a flight with its risers and treads
+  const moved = after.members.some((m) => {
+    const o = was.get(m.id);
+    if (m.kind === "stair") return !!m.plan && m !== o;
+    if (m.kind !== "rafter" || o?.kind !== "rafter") return false;
+    return m.plan !== o.plan || (!!m.plan && (m.rise !== o.rise || m.size !== o.size));
+  });
+  if (moved || (after.lateral?.fromModel && ownShearWalls(after) !== after)) return follow(before, after).project;
+  const project = after.members === before.members ? after : settle(before, after, true).project;
+  return withLateral({ project, notes: [] }).project;
+}

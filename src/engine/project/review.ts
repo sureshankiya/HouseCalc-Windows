@@ -91,6 +91,24 @@ export function targetFields(m: MemberSpec): TargetField[] {
       return [...common, { field: "h", label: "Wall height (ft)", numeric: true }];
     case "steelBeam":
       return [...common, ...spans(m.spans.length), { field: "shape", label: "Steel shape", numeric: false }];
+    case "concreteBeam":
+      return [
+        ...common,
+        ...spans(m.spans.length),
+        { field: "b", label: "Width (in)", numeric: true },
+        { field: "h", label: "Depth (in)", numeric: true },
+      ];
+    case "concreteSlab":
+      return [...common, ...spans(m.spans.length), { field: "h", label: "Slab thickness (in)", numeric: true }];
+    case "slabOnGrade":
+      return [...common, { field: "h", label: "Slab thickness (in)", numeric: true }];
+    case "concreteColumn":
+      return [
+        ...common,
+        { field: "height", label: "Column height (ft)", numeric: true },
+        { field: "b", label: "Width b (in)", numeric: true },
+        { field: "h", label: "Depth h (in)", numeric: true },
+      ];
     case "steelColumn":
       return [
         ...common,
@@ -193,6 +211,15 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "designation", label: "Stud designation (SSMA)", numeric: false },
         { field: "spacing", label: "Stud spacing (in)", numeric: true },
         { field: "height", label: "Stud height (ft)", numeric: true },
+      ];
+    case "stair":
+      return [
+        ...common,
+        { field: "rise", label: "Rise, floor to floor (ft)", numeric: true },
+        { field: "risers", label: "Risers", numeric: true },
+        { field: "treadDepth", label: "Tread depth (in)", numeric: true },
+        { field: "width", label: "Width (ft)", numeric: true },
+        { field: "stringers", label: "Stringers", numeric: true },
       ];
     case "guardPost":
       return [

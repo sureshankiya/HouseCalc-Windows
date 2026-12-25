@@ -25,7 +25,7 @@ import {
   loadDurationFactor,
   type Combination,
 } from "../core/combos";
-import { fmt } from "../core/fmt";
+import { fmt, fmtInFraction } from "../core/fmt";
 import { LOAD_TYPES, loadVector, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { lumberData, type Grade, type Species } from "../data/sawn";
@@ -1388,7 +1388,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
     assumptions.push(
       fromDefault(
         "Pier",
-        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centred — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
+        `${pier.bx} × ${pier.by} in., ${pier.height} in. high, (${pier.bars.n}) ${pier.bars.size} verticals${pier.hookTop ? " hooked at the top" : ""}, ${pier.tie.size} ties @ ${pier.tie.s} in., ${pier.clr} in. clear; plate centered — edges ${edges.join(" / ")} in., h_a = ${ha} in.`,
         "engineer",
       ),
     );
@@ -1410,7 +1410,7 @@ export function designBasePlateMember(ctx: DesignContext, i: BasePlateMemberInpu
     mark: i.mark,
     kind: "basePlate",
     title: "Column base plate and anchor rods",
-    callout: `${N} × ${B} × ${i.plate.tp} in. plate, (${n}) ${i.rod.d} in. anchor rods`,
+    callout: `PL ${fmtInFraction(i.plate.tp)}″ × ${fmtInFraction(B)}″ × ${fmtInFraction(N)}″ ${pg.label}, (${n}) ${fmtInFraction(i.rod.d)}″ Ø anchor rods, ${fmtInFraction(i.rod.hef)}″ embed (h_ef)`,
     pass: checks.every((c) => c.pass),
     governing: governingCheck(checks),
     checks,

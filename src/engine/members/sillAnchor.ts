@@ -16,7 +16,7 @@
  */
 
 import { getCycle } from "../core/codes";
-import { fmt } from "../core/fmt";
+import { fmt, fmtInFraction } from "../core/fmt";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { dowelYieldSingle } from "../design/dowel";
 import { governingCheck, type Check } from "../design/wood";
@@ -256,7 +256,7 @@ export function designSillAnchor(ctx: DesignContext, s: SillAnchorInput): SillAn
       "IRC R301.2.2",
     ),
   ];
-  const callout = `${fmtBolt(s.bolt.d)} anchor bolts @ ${fmt(s.bolt.spacing, 0)} in o.c., ${fmt(s.bolt.embed, 0)} in embedment, ${fmt(s.sill.t, 2)} in ${s.sill.species} sill`;
+  const callout = `${fmtBolt(s.bolt.d)} anchor bolts @ ${fmt(s.bolt.spacing, 0)} in. o.c., ${fmt(s.bolt.embed, 0)} in. embedment, ${fmtInFraction(s.sill.t)} in. ${s.sill.species} sill`;
   const governing = governingCheck(checks);
   return {
     id: s.id,

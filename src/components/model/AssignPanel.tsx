@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { FLOORS } from "@/lib/kinds";
 import { sectionOptions } from "@/lib/autosize";
 import { assignLoad, assignSection, clearLoads, LOAD_KINDS, type LoadInput } from "@/lib/modelDraw";
 import { parseLength } from "@/lib/modelEdit";
@@ -85,7 +86,7 @@ export function AssignPanel({
   const [type, setType] = useState<LoadType>("D");
   const [v, setV] = useState({ w: "", x1: "", x2: "", dead: "", live: "", trib: "" });
   const [note, setNote] = useState("");
-  const own = main.kind === "joist" || main.kind === "ijoist";
+  const own = FLOORS.has(main.kind);
 
   const run = (what: string, fn: (p: Project) => { project: Project; n: number }) => {
     let n = 0;

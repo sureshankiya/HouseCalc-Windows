@@ -136,7 +136,16 @@ function BearingPlateRows({ sc }: { sc: StudCheck }) {
   );
 }
 
-function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: string }) {
+const packRatio = (p: StudCheck) => Math.max(p.col.axialGov.axial, p.col.governing.ratio, p.bearing.ratio);
+
+/** packs of the same number of studs, the one with the highest D/C first: it prints in full, the others in a table */
+function governingPacks(packs: StudCheck[]): StudCheck[][] {
+  const by = new Map<number, StudCheck[]>();
+  for (const p of packs) by.set(p.n, [...(by.get(p.n) ?? []), p]);
+  return [...by.values()].map((g) => g.sort((a, b) => packRatio(b) - packRatio(a)));
+}
+
+function StudBlock({ r, sc, title, same = [] }: { r: WallResult; sc: StudCheck; title: string; same?: StudCheck[] }) {
   const col = sc.col;
   return (
     <>
@@ -154,10 +163,10 @@ function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: stri
       />
       {sc.windPlf > 0 ? (
         <TR
-          desc="Out-of-plane wind (strength level)"
+          desc={r.interior ? "Interior lateral load, out of plane" : "Out-of-plane wind (strength level)"}
           expr={
             <>
-              w<sub>W</sub>
+              w<sub>{r.interior ? "L" : "W"}</sub>
               {eq(`${f1(sc.windPlf)} lb/ft`)} on l = {f3(r.studLength)} ft
             </>
           }
@@ -177,6 +186,23 @@ function StudBlock({ r, sc, title }: { r: WallResult; sc: StudCheck; title: stri
       ) : null}
       <SubHead title="Bearing on the plate — NDS 3.10.2" />
       <BearingPlateRows sc={sc} />
+      {same.length ? (
+        <DataTable
+          caption={`Other (${sc.n})-stud packs — same studs, length and bracing; the calculation above governs`}
+          head={["Pack", "At (ft)", "Axial P (lb)", "fc / Fc'", "Combined (Eq. 3.9-3)", "Bearing fc⊥ / Fc⊥'", "Result"]}
+          align={["left", "right", "right", "right", "right", "right", "left"]}
+          small
+          rows={same.map((p) => [
+            p.label,
+            p.x === undefined ? "—" : f2(p.x),
+            f0(p.col.axialGov.P),
+            f3(p.col.axialGov.axial),
+            p.col.governing.fb > 0 ? f3(p.col.governing.interaction) : "—",
+            f3(p.bearing.ratio),
+            <Status key="s" pass={packRatio(p) <= 1} />,
+          ])}
+        />
+      ) : null}
     </>
   );
 }
@@ -187,7 +213,7 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
     <Frame
       m={m}
       r={r}
-      title={`Wood stud bearing wall design (${m.cycle.nds})`}
+      title={`Wood stud ${w.nonBearing ? "non-bearing" : "bearing"} wall design (${m.cycle.nds})`}
       subtitle={
         <>
           In accordance with ANSI/AWC {m.cycle.nds} using the ASD method — member {index} of {total}: {r.mark}
@@ -275,6 +301,14 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
           ) : null}
           <TR desc="Design pressure (strength level)" expr={<>p{eq(`${f2(r.wind.p)} psf`)}</>} />
         </>
+      ) : r.interior ? (
+        <>
+          <SectionHead title="Out-of-plane lateral load — IBC §1607.16" />
+          <TR
+            desc="Interior walls and partitions, minimum horizontal"
+            expr={<>p{eq(`${f2(r.interior)} psf`)} (live load)</>}
+          />
+        </>
       ) : (
         <TextRow italic>No out-of-plane wind on this wall (interior wall or wind not applied).</TextRow>
       )}
@@ -285,16 +319,23 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
         title="Reactions delivered at the base (unfactored, by load type)"
       />
       <StudBlock r={r} sc={r.typical} title={`${r.typical.label} — ${r.typical.mat.label}`} />
-      {r.packs.map((p) => (
+      {governingPacks(r.packs).map(([p, ...same]) => (
         <StudBlock
           key={p.label}
           r={r}
           sc={p}
           title={`${p.label} — (${p.n}) ${r.input.size} stud pack, ${p.mat.label}`}
+          same={same}
         />
       ))}
-      {r.kings.map((p) => (
-        <StudBlock key={p.label} r={r} sc={p} title={`${p.label} — wind from half the opening`} />
+      {governingPacks(r.kings).map(([p, ...same]) => (
+        <StudBlock
+          key={p.label}
+          r={r}
+          sc={p}
+          title={`${p.label} — ${r.interior ? "lateral load" : "wind"} from half the opening`}
+          same={same}
+        />
       ))}
       {r.headers.map((h) => {
         const o = h.opening;
@@ -346,12 +387,16 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
           </div>
         );
       })}
-      {r.wind ? (
+      {r.wind || r.interior ? (
         <>
           <SectionHead title="Out-of-plane deflection — IBC Table 1604.3" />
           <TR
-            desc="Service wind on the stud (0.42 × C&C)"
-            expr={<>w = 0.42 × p × s{eq(`${f2(r.deflection.w)} lb/ft`)}</>}
+            desc={r.interior ? "Lateral load on the stud" : "Service wind on the stud (0.42 × C&C)"}
+            expr={
+              <>
+                w = {r.interior ? "" : "0.42 × "}p × s{eq(`${f2(r.deflection.w)} lb/ft`)}
+              </>
+            }
           />
           <TR
             desc="First-order deflection"
@@ -421,7 +466,14 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
       <SpecificNotes flags={r.flags} />
       <LimitationNotes
         notes={[
-          "Each ASCE 7 §2.4 ASD combination checked with its C_D; wind acts out of plane on the studs only in the wind combinations.",
+          r.interior
+            ? "Each ASCE 7 §2.4 ASD combination checked with its C_D; the interior lateral load acts as a live load."
+            : "Each ASCE 7 §2.4 ASD combination checked with its C_D; wind acts out of plane on the studs only in the wind combinations.",
+          ...(w.nonBearing
+            ? [
+                "Top plate held 1/2 in. clear of the framing above and laterally tied to it, so the wall takes no floor or roof load.",
+              ]
+            : []),
           "Studs are pinned at the plates; the governing segment of the wall is checked for the typical stud.",
           "In-plane shear (shear-wall action) is checked on the shear wall sheets.",
         ]}
@@ -627,14 +679,14 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
     <Frame
       m={m}
       r={r}
-      title="Connector design — catalogue allowable loads"
+      title="Connector design — catalog allowable loads"
       subtitle={
         <>
           Checked for every ASD combination with its load-duration column — member {index} of {total}: {r.mark}
         </>
       }
     >
-      <DesignBasis m={m} material={<>Manufacturer catalogue / ICC-ES evaluation report</>} tables={["hardware"]} />
+      <DesignBasis m={m} material={<>Manufacturer catalog / ICC-ES evaluation report</>} tables={["hardware"]} />
       <SectionHead title="Connector" />
       <TR desc="Mark / location" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />
       <TR
@@ -659,7 +711,7 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
             {h.uplift !== undefined ? `; uplift ${h.uplift} lb (160)` : ""}
             {h.F1 !== undefined ? `; F1 ${h.F1} lb` : ""}
             {h.tension !== undefined ? `; tension ${h.tension} lb (160)` : ""}
-            {h.checked ? "" : <Flag> — VERIFY against the current catalogue</Flag>}
+            {h.checked ? "" : <Flag> — VERIFY against the current catalog</Flag>}
           </>
         }
       />
@@ -677,7 +729,7 @@ export function ConnectorSheet({ m, r, index, total }: SheetProps<ConnectorResul
       <SpecificNotes flags={r.flags} />
       <LimitationNotes
         notes={[
-          "Catalogue values apply only with all specified fasteners installed and the framing sizes listed by the manufacturer.",
+          "Catalog values apply only with all specified fasteners installed and the framing sizes listed by the manufacturer.",
         ]}
       />
     </Frame>
@@ -707,7 +759,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
     >
       <DesignBasis
         m={m}
-        material={<>Manufacturer catalogue / ICC-ES evaluation report; APA (portal frames)</>}
+        material={<>Manufacturer catalog / ICC-ES evaluation report; APA (portal frames)</>}
         tables={["hardware"]}
       />
       <SectionHead title="Panel" />
@@ -721,7 +773,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
             V<sub>s</sub> = {f0(pn.Vs)} lb; V<sub>w</sub> = {f0(pn.Vw)} lb
             {pn.drift ? `; drift ${f3(pn.drift)} in. at V_s` : ""}
             {pn.anchorT ? `; anchor tension ${f0(pn.anchorT)} lb` : ""}
-            {h.checked ? "" : <Flag> — VERIFY against the current catalogue / report</Flag>}
+            {h.checked ? "" : <Flag> — VERIFY against the current catalog / report</Flag>}
           </>
         }
       />
@@ -801,7 +853,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
       title={`Foundation analysis & design (${m.cycle.aci318})`}
       subtitle={
         <>
-          {strip ? "Continuous footing, analysed per foot of wall" : "Pad footing"} — member {index} of {total}:{" "}
+          {strip ? "Continuous footing, analyzed per foot of wall" : "Pad footing"} — member {index} of {total}:{" "}
           {r.mark}
         </>
       }
@@ -911,7 +963,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           />
           <TR
             desc="Calculation below"
-            expr={<>Governing location (largest D/C); the other locations are summarised above</>}
+            expr={<>Governing location (largest D/C); the other locations are summarized above</>}
           />
         </>
       ) : null}
@@ -1119,11 +1171,17 @@ function wallLineView(p: Project, memberId: string): { x?: number; line?: WallLi
   const me = p.members.find((k): k is ShearWallSpec => k.kind === "shearWall" && k.id === memberId);
   const lineId = me?.lineId;
   const l = p.lateral?.lines.find((x) => x.id === lineId);
-  if (!me || !l) return {};
+  // a wall at an angle stands beside its lines, not in their elevation
+  if (!me || !l || me.skew) return {};
+  // the elevation starts at the first wall of the line, x at the building corner
+  const start = l.start ?? 0;
   const segments = p.members
-    .filter((k): k is ShearWallSpec => k.kind === "shearWall" && k.lineId === lineId && k.x !== undefined)
-    .map((k) => ({ mark: k.mark, x: k.x!, b: k.b, holdown: !!k.holdownId, opening: k.opening }));
-  return { x: me.x, line: { name: l.name, length: l.length, openings: l.openings ?? [], segments } };
+    .filter((k): k is ShearWallSpec => k.kind === "shearWall" && k.lineId === lineId && k.x !== undefined && !k.skew)
+    .map((k) => ({ mark: k.mark, x: k.x! - start, b: k.b, holdown: !!k.holdownId, opening: k.opening }));
+  return {
+    x: me.x === undefined ? undefined : me.x - start,
+    line: { name: l.name, length: l.length, openings: l.openings ?? [], segments },
+  };
 }
 
 function PerforatedBlock({ r }: { r: ShearWallResult }) {
@@ -1221,6 +1279,12 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
   const s = r.input;
   const d = r.demand;
   const col = r.compression.col;
+  const F = d.stacked ? " + F_u" : "";
+  const spec = m.project.members.find((x): x is ShearWallSpec => x.id === r.id && x.kind === "shearWall");
+  const host =
+    spec && !spec.links.length && !Object.values(spec.top).some((v) => v > 0)
+      ? m.project.members.find((x) => x.id === spec.topFrom?.id)?.mark
+      : undefined;
   return (
     <Frame
       m={m}
@@ -1250,14 +1314,56 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
       <SectionHead title="Panel details" />
       <TR desc="Member" expr={<B>{`${r.mark} — ${r.title}`}</B>} />
       {s.description ? <TR desc="Description" expr={<>{s.description}</>} /> : null}
-      <TR
-        desc="Wall line"
-        expr={
-          <>
-            {d.lineName} — share of the line force {f1(d.share * 100)} %
-          </>
-        }
-      />
+      {d.skew ? (
+        <>
+          <DataTable
+            caption={`Wall at ${f1(d.skew.angle)}° to X: force along the wall V = share × line force / cos θ (strength)`}
+            head={["Wall line", "Dir.", "cos θ", "b cos θ (ft)", "Share (%)", "E_h (lb)", "W (lb)"].map((h) => rich(h))}
+            align={["left", "center", "right", "right", "right", "right", "right"]}
+            small
+            rows={[
+              ...d.skew.lines.map((l) => [
+                l.name,
+                l.dir,
+                f3(l.cos),
+                f2(s.b * l.cos),
+                f1(l.share * 100),
+                f0(l.Eh),
+                f0(l.W),
+              ]),
+              ...(d.skew.spring
+                ? [
+                    [
+                      "Rigid diaphragm, spring along the wall",
+                      "—",
+                      "—",
+                      "—",
+                      "—",
+                      f0(d.skew.spring.Eh),
+                      f0(d.skew.spring.W),
+                    ],
+                  ]
+                : []),
+              ["Design force", "", "", "", "", <B key="e">{f0(d.Eh)}</B>, <B key="w">{f0(d.W)}</B>],
+            ]}
+          />
+          {d.skew.lines.length > 1 || d.skew.spring ? (
+            <TextRow italic>
+              Nonparallel system (ASCE 7 Table 12.3-1, Type 5): seismic 100% of one direction with 30% of the other
+              (§12.5.3.1); wind one direction, or 75% of both together (Fig. 27.3-8, Case 3).
+            </TextRow>
+          ) : null}
+        </>
+      ) : (
+        <TR
+          desc="Wall line"
+          expr={
+            <>
+              {d.lineName} — share of the line force {f1(d.share * 100)} %
+            </>
+          }
+        />
+      )}
       <TR
         desc="Panel height / length"
         expr={
@@ -1347,7 +1453,16 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           </>
         }
       />
-      <LoadLines lines={r.loadLines} title="Loading on the wall" />
+      <LoadLines
+        lines={
+          host
+            ? r.loadLines.map((l) =>
+                l.label.endsWith("on top of wall") ? { ...l, expr: `line load of bearing wall ${host}` } : l,
+              )
+            : r.loadLines
+        }
+        title="Loading on the wall"
+      />
       {r.psw ? (
         <PerforatedBlock r={r} />
       ) : r.ftao ? (
@@ -1454,14 +1569,25 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           <>
             {rich(
               r.psw
-                ? `T = V h / (C_o ΣL_i) − w_D s / 2 (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o ΣL_i = ${f3(r.psw.Co * r.psw.sumL)} ft; C = V h / (C_o ΣL_i) + w s / 2`
+                ? `T = V h / (C_o ΣL_i) − w_D s / 2${F} (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o ΣL_i = ${f3(r.psw.Co * r.psw.sumL)} ft; C = V h / (C_o ΣL_i) + w s / 2${F}`
                 : s.overturning === "full"
-                  ? `T = (V h − w_D b² / 2) / a, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2`
-                  : `T = V h / b − w_D s / 2 (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2`,
+                  ? `T = (V h − w_D b² / 2) / a${F}, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`
+                  : `T = V h / b − w_D s / 2${F} (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`,
             )}
           </>
         }
       />
+      {d.stacked ? (
+        <TR
+          desc={`Overturning of ${d.stacked.mark} above, chord force`}
+          expr={
+            <>
+              {rich("F_u")}: seismic ρQ<sub>E</sub> {f0(d.stacked.E)} lb, wind W {f0(d.stacked.W)} lb (strength; with
+              the load factor of each combination); w<sub>D</sub> includes the dead load of the walls above
+            </>
+          }
+        />
+      ) : null}
       <DataTable
         caption="Chord forces per ASD combination"
         head={["Combination", "V (lb)", "w gravity (plf)", "T (lb)", "C (lb)"]}
@@ -1500,16 +1626,6 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
             }
             pass={r.holdown.ratio <= 1}
           />
-          {d.stacked ? (
-            <TR
-              desc="Uplift from wall above"
-              expr={
-                <>
-                  {d.stacked.mark}: seismic {f0(d.stacked.Ts)} lb, wind {f0(d.stacked.Tw)} lb (included)
-                </>
-              }
-            />
-          ) : null}
         </>
       ) : null}
       {r.rod && s.rod ? (
@@ -1592,6 +1708,21 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
           />
+          {r.hdAnchor.t.reinf ? (
+            <TR
+              desc="Anchor reinforcement — 17.5.2.1"
+              expr={
+                <>
+                  ({r.hdAnchor.t.reinf.bars.n}) {r.hdAnchor.t.reinf.bars.bar} hooked verticals at{" "}
+                  {f1(r.hdAnchor.t.reinf.bars.s)} in from the anchor; over the breakout surface{" "}
+                  {f1(r.hdAnchor.t.reinf.avail)} in {r.hdAnchor.t.reinf.avail >= r.hdAnchor.t.reinf.ldh ? "≥" : "<"} ℓ
+                  <sub>dh</sub> = {f1(r.hdAnchor.t.reinf.ldh)} in; 0.75 A<sub>s</sub> f<sub>y</sub> = 0.75 ×{" "}
+                  {f2(r.hdAnchor.t.reinf.As)} × {f0(r.hdAnchor.t.reinf.bars.fy)}
+                  {eq(`${f0(r.hdAnchor.t.reinf.phiN)} lb`)}
+                </>
+              }
+            />
+          ) : null}
           <TR
             desc="Pullout — 17.6.3"
             expr={

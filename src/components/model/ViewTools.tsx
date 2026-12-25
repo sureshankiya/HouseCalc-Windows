@@ -63,6 +63,20 @@ export function Triad({ svg }: { svg: RefObject<SVGSVGElement | null> }) {
   );
 }
 
+/** what the colors of the model stand for */
+export function KeyLegend({ items }: { items: [name: string, color: string][] }) {
+  return (
+    <div className="pointer-events-none absolute bottom-2 right-2 space-y-0.5 rounded border border-border bg-white/95 p-1.5 text-[10px]">
+      {items.map(([name, color]) => (
+        <div key={name} className="flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 border border-neutral-400" style={{ background: color }} />
+          {name}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** contour scale of the results */
 export function Legend({ title, colors, ticks }: { title: string; colors: string[]; ticks: string[] }) {
   return (
@@ -107,16 +121,18 @@ export function IconButton({
 }
 
 /** a menu of options under its button; closes when focus leaves it */
-export function Popover({ label, children }: { label: string; children: ReactNode }) {
+export function Popover({ label, children, right }: { label: string; children: ReactNode; right?: boolean }) {
   return (
     <details
-      className="relative text-xs"
+      className="relative shrink-0 text-xs"
       onBlur={(e) => {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
       }}
     >
       <summary className="cursor-pointer select-none block rounded px-2 py-1 hover:bg-muted">{label}</summary>
-      <div className="absolute left-0 top-full z-20 mt-1 flex w-60 flex-col gap-2 rounded-md border border-border bg-card p-3 shadow-lg">
+      <div
+        className={`absolute ${right ? "right-0" : "left-0"} top-full z-20 mt-1 flex w-60 flex-col gap-2 rounded-md border border-border bg-card p-3 shadow-lg`}
+      >
         {children}
       </div>
     </details>

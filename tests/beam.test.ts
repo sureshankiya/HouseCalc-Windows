@@ -64,6 +64,15 @@ describe("beam solver — closed-form checks", () => {
     expect(re.min[0]).toBeCloseTo(-62.5, 2);
   });
 
+  it("partial snow on two spans (ASCE 7 §7.5.1): full on one with half on the other, or full on both", () => {
+    const a = analyseBeam({ spans: [10, 10] }, EI, [{ type: "S", kind: "udl", x1: 0, x2: 20, w1: 100 }]);
+    const env = patternEnvelope(a, "S", "M");
+    // end reaction (0.375 + 0.4375) / 2 wL, its square over 2w the moment
+    expect(reactionEnvelope(a, "S").max.map((r) => Math.round(r * 100) / 100)).toEqual([406.25, 1250, 406.25]);
+    expect(max(env.max)).toBeCloseTo(406.25 ** 2 / 200, 0);
+    expect(min(env.min)).toBeCloseTo(-1250, 1);
+  });
+
   it("linear (triangular) load on a simple span: R = wL/6 and wL/3, Mmax = wL²/(9√3)", () => {
     const a = analyseBeam({ spans: [12] }, EI, [{ type: "D", kind: "linear", x1: 0, x2: 12, w1: 0, w2: 300 }]);
     const r = a.byType.D;

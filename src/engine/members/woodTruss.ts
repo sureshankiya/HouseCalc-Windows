@@ -45,12 +45,14 @@ import {
   resolveDeflection,
   resolveRoofLive,
   resolveSnow,
+  trussWind,
   type DeadRef,
   type DeflectionInput,
   type DesignContext,
   type LoadLine,
   asce7Of,
 } from "./common";
+import type { RoofWindAt } from "../loads/wind";
 import type { MemberReaction, MemberResultBase } from "./types";
 
 export interface TrussLumber {
@@ -88,6 +90,8 @@ export interface WoodTrussInput {
   snow: boolean;
   /** net wind uplift on the horizontal projection, psf, strength level (upward positive) */
   windUplift: number;
+  /** C&C wind by zone from the site wind, both directions (replaces windUplift) */
+  windRoof?: RoofWindAt;
   netSection: number;
   joint:
     | { type: "plate"; value: number; zone: number; source: string }
@@ -189,12 +193,12 @@ export interface WoodTrussResult extends MemberResultBase {
 const groupKey = (g: MemberGroup): "TC" | "BC" | "WEB" => (g === "TC" ? "TC" : g === "BC" ? "BC" : "WEB");
 
 /** Equivalent nodal loads from a line load q(x) (plf, horizontal) on a chord's nodes (tributary halves). */
-function nodal(g: TrussGeometry, ids: number[], q: (x: number) => number, out: NodalLoad[], sign = -1) {
+function nodal(g: TrussGeometry, ids: number[], q: (x: number, h: number) => number, out: NodalLoad[], sign = -1) {
   const xs = ids.map((id) => g.nodes[id].x);
   ids.forEach((id, i) => {
     let F = 0;
-    if (i > 0) F += q((xs[i - 1] + 3 * xs[i]) / 4) * ((xs[i] - xs[i - 1]) / 2);
-    if (i < ids.length - 1) F += q((3 * xs[i] + xs[i + 1]) / 4) * ((xs[i + 1] - xs[i]) / 2);
+    if (i > 0) F += q((xs[i - 1] + 3 * xs[i]) / 4, (xs[i] - xs[i - 1]) / 4) * ((xs[i] - xs[i - 1]) / 2);
+    if (i < ids.length - 1) F += q((3 * xs[i] + xs[i + 1]) / 4, (xs[i + 1] - xs[i]) / 4) * ((xs[i + 1] - xs[i]) / 2);
     out[id].fy += sign * F;
   });
 }
@@ -291,7 +295,18 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
   const wS = (sn?.balanced ?? 0) * trib;
   const unbal = sn?.unbalanced.applies ? sn.unbalanced : undefined;
   const wL = t.atticLive * trib;
-  const wW = t.windUplift * trib;
+  const zoned = t.windRoof
+    ? trussWind(ctx, t.windRoof, {
+        thetaDeg: (theta * 180) / Math.PI,
+        span: t.span,
+        spacing: trib,
+        overhang: g.overhang,
+      })
+    : undefined;
+  const wUp = zoned ? zoned.up : () => t.windUplift * trib;
+  /** mean uplift over the truss */
+  const wW = wUp(t.span / 2, t.span / 2 + g.overhang);
+  const wWd = zoned?.down ?? 0;
   lines.push({
     type: "D",
     label: `Roof dead — ${rd.label}`,
@@ -352,7 +367,8 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
         ref: sn.refs.unbal,
       });
   }
-  if (wW)
+  if (zoned) lines.push(...zoned.lines);
+  else if (wW)
     lines.push({
       type: "W",
       label: "Net wind uplift (strength), upward",
@@ -365,7 +381,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
   const blank = (): NodalLoad[] => g.nodes.map(() => ({ fx: 0, fy: 0 }));
   const tcIds = g.topChordNodes;
   const bcIds = g.bottomChordNodes;
-  const cases: Record<LoadType | "Su", NodalLoad[]> = {
+  const cases: Record<LoadType | "Su" | "Wd", NodalLoad[]> = {
     D: blank(),
     L: blank(),
     Lr: blank(),
@@ -373,6 +389,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     W: blank(),
     E: blank(),
     Su: blank(),
+    Wd: blank(),
   };
   nodal(g, tcIds, () => wD, cases.D);
   nodal(g, bcIds, () => wDc, cases.D);
@@ -388,7 +405,8 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
         (x < t.span / 2 ? unbal.windward : unbal.leeward + (sur && x <= t.span / 2 + sur.length ? sur.pd : 0)) * trib,
       cases.Su,
     );
-  nodal(g, tcIds, () => wW, cases.W, +1);
+  nodal(g, tcIds, wUp, cases.W, +1);
+  nodal(g, tcIds, () => wWd, cases.Wd);
   let self = 0;
   for (const m of g.members) {
     const w = matOf(m.group).selfWeight * m.length;
@@ -397,6 +415,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     cases.D[m.b].fy -= w / 2;
   }
   const ohSlope = g.overhangSlope;
+  const wOh = g.overhang > 0 ? wUp(-g.overhang / 2, g.overhang / 2) : 0;
   if (g.overhang > 0) {
     const tailSelf = mats.TC.selfWeight * ohSlope;
     self += 2 * tailSelf;
@@ -405,7 +424,8 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
       cases.D[id].fy -= wD * g.overhang + tailSelf;
       cases.Lr[id].fy -= wLr * g.overhang;
       cases.S[id].fy -= wS * g.overhang;
-      cases.W[id].fy += wW * g.overhang;
+      cases.W[id].fy += wOh * g.overhang;
+      cases.Wd[id].fy -= wWd * g.overhang;
     }
     if (unbal) {
       cases.Su[ends[0]].fy -= unbal.windward * trib * g.overhang;
@@ -420,7 +440,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     unit: "lb",
   });
   const sol = Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, solveTruss(g, v)])) as Record<
-    LoadType | "Su",
+    LoadType | "Su" | "Wd",
     ReturnType<typeof solveTruss>
   >;
 
@@ -434,26 +454,31 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!wW, includeSeismic: false }),
     present,
   );
-  type Case = { combo: Combination; unbal: boolean; label: string; CD: number };
+  type Case = { combo: Combination; unbal: boolean; push: boolean; label: string; CD: number };
   const allCases: Case[] = [];
   for (const c of base) {
     const CD = loadDurationFactor(c, present);
-    allCases.push({ combo: c, unbal: false, label: c.label, CD });
-    if (unbal && c.factors.S) allCases.push({ combo: c, unbal: true, label: `${c.label} (unbalanced S)`, CD });
+    for (const push of wWd && c.factors.W ? [false, true] : [false]) {
+      const label = push ? `${c.label} (W down)` : c.label;
+      allCases.push({ combo: c, unbal: false, push, label, CD });
+      if (unbal && c.factors.S) allCases.push({ combo: c, unbal: true, push, label: `${label} (unbalanced S)`, CD });
+    }
   }
   const forceOf = (k: number, cs: Case) => {
     let F = 0;
     for (const tp of LOAD_TYPES) {
       const f = cs.combo.factors[tp] ?? 0;
       if (!f) continue;
-      F += f * (tp === "S" && cs.unbal ? sol.Su.forces[k] : sol[tp].forces[k]);
+      F += f * sol[tp === "S" && cs.unbal ? "Su" : tp === "W" && cs.push ? "Wd" : tp].forces[k];
     }
     return F;
   };
-  const wTop = (cs: Case, x: number) => {
+  /** load on the top chord over x ± h (an overhang: x at its middle), plf */
+  const wTop = (cs: Case, x: number, h: number) => {
     const f = cs.combo.factors;
     const s = cs.unbal && unbal ? (x < t.span / 2 ? unbal.windward : unbal.leeward) * trib : wS;
-    return (f.D ?? 0) * wD + (f.Lr ?? 0) * wLr + (f.S ?? 0) * s - (f.W ?? 0) * wW;
+    const w = cs.push ? -wWd : wUp(x, h);
+    return (f.D ?? 0) * wD + (f.Lr ?? 0) * wLr + (f.S ?? 0) * s - (f.W ?? 0) * w;
   };
   const CM = 1;
 
@@ -521,7 +546,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     const l = m.length; // ft along the chord
     for (const cs of allCases) {
       const F = forceOf(k, cs);
-      const w = wTop(cs, xm) * cos * cos + (cs.combo.factors.D ?? 0) * M.selfWeight * cos;
+      const w = wTop(cs, xm, (l * cos) / 2) * cos * cos + (cs.combo.factors.D ?? 0) * M.selfWeight * cos;
       const Mom = (Math.abs(w) * l * l) / 8;
       const fb = (Mom * 12) / M.S;
       const Fb = M.Fb * cs.CD * M.CF * Cr * CM;
@@ -600,14 +625,17 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     let maxDownCombo = "";
     let minNet = Infinity;
     let minNetCombo = "";
+    const push = { ...byType, W: sol.Wd[s.key] };
     for (const c of base) {
       const v = combine(byType, c);
-      if (v > maxDown) [maxDown, maxDownCombo] = [v, c.label];
+      const vd = wWd ? combine(push, c) : v;
+      if (Math.max(v, vd) > maxDown) [maxDown, maxDownCombo] = vd > v ? [vd, `${c.label} (W down)`] : [v, c.label];
       if (v < minNet) [minNet, minNetCombo] = [v, c.label];
     }
     const perFoot = zeroLoads();
     for (const tp of LOAD_TYPES) perFoot[tp] = (byType[tp] * 12) / t.spacing;
-    return { support: i, name: s.name, x: s.x, byType, perFoot, maxDown, maxDownCombo, minNet, minNetCombo };
+    const Wdown = wWd ? { P: push.W, w: (push.W * 12) / t.spacing } : undefined;
+    return { support: i, name: s.name, x: s.x, byType, perFoot, Wdown, maxDown, maxDownCombo, minNet, minNetCombo };
   });
   const Rgov = reactions.reduce((a, b) => (b.maxDown > a.maxDown ? b : a));
   const Cb = bearingAreaFactor(t.bearingLen, false);
@@ -628,7 +656,8 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
   let tail: WoodTrussResult["tail"];
   if (g.overhang > 0) {
     for (const cs of allCases) {
-      const w = wTop(cs, 0) * cos * cos + (cs.combo.factors.D ?? 0) * mats.TC.selfWeight * cos;
+      const w =
+        wTop(cs, -g.overhang / 2, g.overhang / 2) * cos * cos + (cs.combo.factors.D ?? 0) * mats.TC.selfWeight * cos;
       const Mom = (Math.abs(w) * ohSlope * ohSlope) / 2;
       const fb = (Mom * 12) / mats.TC.S;
       const Fb = mats.TC.Fb * cs.CD * mats.TC.CF * Cr;
@@ -864,6 +893,7 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     );
   }
   if (sn?.unbalanced.applies) assumptions.push(fromDefault("Unbalanced snow", sn.unbalanced.note, sn.refs.unbal));
+  if (zoned) assumptions.push(zoned.entry);
   if (reactions.some((r) => r.minNet < -1))
     flags.push("Net uplift at the heels — tie each truss to the wall (connector check by CN-#)");
   if (!wW) flags.push("No wind uplift entered — enter the net uplift pressure to check reversal and heel ties");

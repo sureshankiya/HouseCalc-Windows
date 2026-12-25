@@ -6,14 +6,25 @@
 
 import { fmt } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { BEAMS, POSTS } from "./kinds";
+import { JACKS } from "./loadPath";
+import { flight } from "@/engine/members/stair";
 
 const TOL = 0.05; // ft
 
 /** length that x positions of loads run over, ft (undefined: the member has none) */
 export function loadLength(m: MemberSpec): number | undefined {
   if (m.kind === "wall") return m.length;
-  if (m.kind === "beam" || m.kind === "steelBeam" || m.kind === "joist" || m.kind === "ijoist")
+  if (
+    m.kind === "beam" ||
+    m.kind === "steelBeam" ||
+    m.kind === "joist" ||
+    m.kind === "ijoist" ||
+    m.kind === "concreteBeam" ||
+    m.kind === "concreteSlab"
+  )
     return m.spans.reduce((s, v) => s + v, 0) + (m.leftCantilever ?? 0) + (m.rightCantilever ?? 0);
+  if (m.kind === "stair") return flight(m).run;
   if (m.kind === "ceilingJoist") return m.spans.reduce((s, v) => s + v, 0);
   return undefined;
 }
@@ -55,24 +66,27 @@ export function inputChecks(p: Project, m: MemberSpec): string[] {
       else line(`Reaction from ${mark(l.sourceId)}`, l.x1, l.x2);
   }
   for (const l of m.links)
-    if (l.factor < 1 - 1e-6)
+    if (l.factor < 1 - 1e-6 && l.label !== JACKS)
       out.push(
         `Only ${fmt(l.factor * 100, 0)}% of the ${mark(l.sourceId)} reaction is carried (factor ${fmt(l.factor, 2)}): confirm`,
       );
 
   // the same load entered twice: a tributary strip taken from the joists and their reaction as well
-  const seen = new Set<string>();
+  // (two places of one mark may well meet at a point: the two valleys of a dormer)
+  const seen = new Map<string, number>();
   for (const l of m.links) {
     const src = mark(l.sourceId);
     if (x.area?.some((a) => a.label.startsWith(`${src}, half of`)))
       out.push(`${src} is entered as an area load and carried as a reaction too: its load may count twice`);
     const key = [l.sourceId, l.support, l.kind, l.x, l.x1, l.x2].join("|");
-    if (seen.has(key)) out.push(`The same ${src} reaction is carried twice`);
-    seen.add(key);
+    const n = (seen.get(key) ?? 0) + 1;
+    const places = 1 + (p.members.find((s) => s.id === l.sourceId)?.plan?.also?.length ?? 0);
+    if (n > places) out.push(`The same ${src} reaction is carried twice`);
+    seen.set(key, n);
   }
 
   const none = !x.area?.length && !x.walls?.length && !x.extra?.length && !m.links.length;
-  const loaded = ["beam", "steelBeam", "wall", "post", "steelColumn"].includes(m.kind);
+  const loaded = BEAMS.has(m.kind) || POSTS.has(m.kind) || (m.kind === "wall" && !m.nonBearing);
   if (none && (loaded || (m.kind === "footing" && !m.locations?.length)))
     out.push("No load entered or carried from another member: checked for its own weight only");
   else if (

@@ -171,7 +171,7 @@ export function ssmaSection(designation: string, lip: number): CfsSection {
   const B = flangeCode === 162 ? 1.625 : flangeCode === 137 ? 1.375 : flangeCode === 125 ? 1.25 : flangeCode / 100;
   const mils = Number(m[3]);
   const t = SSMA_DESIGN_THICKNESS[mils] ?? mils / 1000 / 0.95;
-  const rc = 1.5 * t + t / 2; // centre-line corner radius
+  const rc = 1.5 * t + t / 2; // center-line corner radius
   const h = D - t;
   const b = B - t;
   const c = lip - t / 2;
@@ -260,14 +260,16 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     });
   const Pe = (Math.PI ** 2 * E_STEEL * Ix) / (w.K * L) ** 2;
   const present: Partial<Record<LoadType, boolean>> = { D: true, W: w.W > 0 };
+  // roof wind on the stud: the push counts, the relief of the uplift does not
   for (const tp of LOAD_TYPES) if (perStud[tp] > 0) present[tp] = true;
   const combos = relevantCombinations(
-    asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: w.W > 0, includeSeismic: false }),
+    asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: false }),
     present,
   );
   const rows: CfsComboRow[] = combos.map((c) => {
     let P = 0;
-    for (const tp of LOAD_TYPES) if (tp !== "W" && tp !== "E") P += (c.factors[tp] ?? 0) * perStud[tp];
+    for (const tp of LOAD_TYPES)
+      if (tp !== "E") P += (c.factors[tp] ?? 0) * (tp === "W" ? Math.max(0, perStud.W) : perStud[tp]);
     const wq = (c.factors.W ?? 0) * wW; // plf
     const H = w.height;
     let M = (wq * H * H * 12) / 8; // lb-in

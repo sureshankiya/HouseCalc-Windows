@@ -32,7 +32,9 @@ import {
   type NewMemberKind,
   type Project,
 } from "../src/engine/project";
+import { lateralFromModel } from "../src/lib/lateralModel";
 import { packageChecks, validationItems } from "../src/components/report/package";
+import { hillsideHouseProject } from "../src/lib/hillsideHouse";
 
 const EXAMPLES = {
   new: () => newProject(),
@@ -40,6 +42,7 @@ const EXAMPLES = {
   sanMiguel: sanMiguelProject,
   eastLincoln: eastLincolnTrussProject,
   deck: deckExampleProject,
+  hillside: hillsideHouseProject,
 };
 
 let project: Project = exampleProject();
@@ -72,7 +75,8 @@ function merge(base: unknown, patch: unknown): unknown {
 function commit(candidate: unknown): string[] | undefined {
   const r = projectSchema.safeParse(candidate);
   if (!r.success) return r.error.issues.slice(0, 10).map(issueText);
-  project = r.data;
+  // a lateral model taken from the 3D model follows the drawn members here too
+  project = lateralFromModel(r.data).project;
   return undefined;
 }
 
@@ -123,10 +127,10 @@ tool(
   "load_project",
   {
     description:
-      "Open a HouseCalc project: a *.housecalc.json file (path) or a built-in project (example: new | example | sanMiguel | eastLincoln | deck). Replaces the project in memory.",
+      "Open a HouseCalc project: a *.housecalc.json file (path) or a built-in project (example: new | example | sanMiguel | eastLincoln | deck | hillside). Replaces the project in memory.",
     inputSchema: {
       path: z.string().optional(),
-      example: z.enum(["new", "example", "sanMiguel", "eastLincoln", "deck"]).optional(),
+      example: z.enum(["new", "example", "sanMiguel", "eastLincoln", "deck", "hillside"]).optional(),
     },
   },
   async ({ path, example }) => {
@@ -264,7 +268,7 @@ tool(
   async ({ member }) => {
     const m = findMember(member);
     if (!m) return fail(`No member '${member}'.`);
-    project = { ...project, members: project.members.filter((x) => x.id !== m.id) };
+    project = lateralFromModel({ ...project, members: project.members.filter((x) => x.id !== m.id) }).project;
     const linkedFrom = project.members.filter((x) => x.links.some((l) => l.sourceId === m.id)).map((x) => x.mark);
     return ok({ deleted: m.mark, stillLinkedFrom: linkedFrom });
   },
@@ -360,8 +364,8 @@ tool(
   "export_pdf",
   {
     description:
-      "Print the calculation report of the project in memory to PDF: format full (every calculation sheet) or summary (short report); default: the project's setting (US Letter, the app's print layout) in a headless browser. Default path: next to the project file. Needs the static app build (bun run build:static).",
-    inputSchema: { path: z.string().optional(), format: z.enum(["full", "summary"]).optional() },
+      "Print the calculation report of the project in memory to PDF: format full (every calculation sheet), typical (one calculation per design) or summary (short report); default: the project's setting (US Letter, the app's print layout) in a headless browser. Default path: next to the project file. Needs the static app build (bun run build:static).",
+    inputSchema: { path: z.string().optional(), format: z.enum(["full", "typical", "summary"]).optional() },
   },
   async ({ path, format }) => {
     const target = path ? resolve(path) : filePath?.replace(/(\.housecalc)?\.json$/i, "") + ".pdf";
@@ -384,7 +388,7 @@ tool(
         ),
       );
       await page.goto("http://housecalc.local/", { waitUntil: "networkidle" });
-      await page.getByRole("button", { name: /Full package|Summary report/ }).click();
+      await page.getByRole("button", { name: /(Full|Typical) package|Summary report/ }).click();
       await page.locator("article.report-root").first().waitFor();
       await page.waitForTimeout(1500);
       const sheets = await page.locator("article.report-root").count();

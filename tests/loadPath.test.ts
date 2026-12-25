@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { designProject } from "@/engine/project/design";
 import { padenDriveProject } from "@/engine/project/padenDrive";
-import type { MemberSpec, Project } from "@/engine/project/schema";
+import type { MemberSpec, Project, WallSpec } from "@/engine/project/schema";
+import { checkModel } from "@/lib/modelCheck";
+import { addOpening, drawOn } from "@/lib/modelDraw";
+import { levelRows } from "@/lib/modelEdit";
+import { reconnect } from "@/lib/modelFollow";
+import { storyLevels } from "@/lib/modelGroup";
+import { newProject } from "@/engine/project";
 import { applyLinks, findLoadPath, takedown } from "@/lib/loadPath";
 
 const strip = (p: Project): Project => ({ ...p, members: p.members.map((m) => ({ ...m, links: [] }) as MemberSpec) });
@@ -118,15 +124,81 @@ describe("model builder", () => {
 describe("connection schedule", () => {
   it("lists every joint with its connection and per-connection demand; never assumes a capacity", async () => {
     const { connectionSchedule } = await import("@/lib/connections");
-    const p = padenDriveProject();
+    const caps = (h: { kind: string }) => h.kind === "post-cap";
+    const listed = padenDriveProject();
+    // a hardware list without allowables for post caps: the hardware is left to select
+    const p = {
+      ...listed,
+      hardware: listed.hardware.map((h) => (caps(h) ? { ...h, down: undefined, uplift: undefined } : h)),
+    };
     const js = connectionSchedule(p, designProject(p));
     expect(js).toHaveLength(20);
     const cap = js.find((j) => j.sourceMark === "B-2" && j.receiverMark === "P-1")!;
     expect(cap.type).toBe("Post cap");
     expect(cap.down.R).toBeGreaterThan(1000);
-    // the catalogue list has no allowables entered for post caps: the hardware is left to select
     expect(cap.status).toBe("select");
+    // with the published allowables: the lightest end cap for the beam and post it joins
+    const made = connectionSchedule(listed, designProject(listed)).find(
+      (j) => j.mark === cap.mark && j.code === "cap",
+    )!;
+    expect(made.hardwareId).toBe("ECCQ66");
+    expect(made.dc!).toBeCloseTo(made.down.R / 18905, 6);
     expect(js.find((j) => j.sourceMark === "P-1")!.type).toBe("Post base");
     expect(js.find((j) => j.sourceMark === "T-1")!.kind).toBe("tie");
+  });
+});
+
+describe("a header drawn in a wall", () => {
+  it("takes the loads over the opening, the wall takes the rest, and the jambs take the header", () => {
+    let p: Project = newProject("House");
+    p = { ...p, structures: [{ ...p.structures[0], levels: storyLevels([9, 9]) }] };
+    const rows = levelRows(p);
+    const draw = (kind: string, level: number, a: [number, number], b: [number, number], offset = 0) => {
+      const { id: levelId, z, height } = rows[level];
+      const o = { levelId, z, height, offset, dir: "Y" as const, section: "", marks: "typical" as const };
+      const r = drawOn(p, kind, [{ a, b }], o);
+      p = r.project;
+      return r.refs[0].id;
+    };
+    const joists = draw("joist", 1, [0, 0], [20, 14]);
+    const wall = draw("wall", 0, [0, 0], [20, 0]);
+    draw("wall", 0, [0, 14], [20, 14]);
+    p = addOpening(p, { id: wall, k: 0 }, 10, { type: "door", width: 8, head: 7, sill: 0 }).project;
+    const plate = p.members.find((m): m is WallSpec => m.id === wall && m.kind === "wall")!.plateHeight;
+    const header = draw("header", 0, [6, 0], [14, 0], plate - 0.25);
+    p = reconnect(p);
+    const from = (id: string, src: string) =>
+      p.members.find((m) => m.id === id)!.links.filter((l) => l.sourceId === src);
+    const lengths = (id: string, L: number) => from(id, joists).reduce((s, l) => s + (l.x2 ?? L) - (l.x1 ?? 0), 0);
+    expect(lengths(header, 8)).toBeCloseTo(8, 2);
+    expect(lengths(wall, 20)).toBeCloseTo(12, 2);
+    expect(from(wall, header).map((l) => l.kind)).toEqual(["point", "point"]);
+    // as drawn before headers took these loads: Check model names the header, connecting again gives it its loads
+    const old = { ...p, members: p.members.map((m) => (m.id === header ? { ...m, links: [] } : m)) as MemberSpec[] };
+    const named = (q: Project) => checkModel(q, designProject(q)).filter((f) => f.kind === "Load path").length;
+    expect([named(p), named(old), named(reconnect(old))]).toEqual([0, 1, 0]);
+  });
+
+  it("6 in. from a corner it is still the header of its own wall, not a beam on the crossing one", () => {
+    let p: Project = newProject("House");
+    p = { ...p, structures: [{ ...p.structures[0], levels: storyLevels([9, 9]) }] };
+    const rows = levelRows(p);
+    const draw = (kind: string, level: number, a: [number, number], b: [number, number], offset = 0) => {
+      const { id: levelId, z, height } = rows[level];
+      const o = { levelId, z, height, offset, dir: "Y" as const, section: "", marks: "typical" as const };
+      const r = drawOn(p, kind, [{ a, b }], o);
+      p = r.project;
+      return r.refs[0].id;
+    };
+    draw("wall", 0, [0, -14], [0, 0]);
+    const wall = draw("wall", 0, [0, 0], [0, 16]);
+    draw("wall", 0, [-20, 0], [0, 0]);
+    const above = draw("wall", 1, [0, 0], [0, 16]);
+    const plate = p.members.find((m): m is WallSpec => m.id === wall && m.kind === "wall")!.plateHeight;
+    const header = draw("header", 0, [0, 0.5], [0, 3.5], plate - 0.25);
+    p = reconnect(p);
+    const links = (id: string) => p.members.find((m) => m.id === id)!.links;
+    expect(links(header).map((l) => [l.sourceId, l.kind])).toEqual([[above, "line"]]);
+    expect(links(wall).filter((l) => l.sourceId === header)).toHaveLength(2);
   });
 });

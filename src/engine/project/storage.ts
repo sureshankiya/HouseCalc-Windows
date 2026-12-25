@@ -74,7 +74,15 @@ const officeDefaultsSchema = projectSchema
     drawingIndex: true,
     hardware: true,
   })
-  .extend({ info: projectSchema.shape.info.pick({ preparedBy: true, checkedBy: true, approvedBy: true }) });
+  .extend({
+    info: projectSchema.shape.info.pick({
+      preparedBy: true,
+      checkedBy: true,
+      approvedBy: true,
+      firm: true,
+      logo: true,
+    }),
+  });
 /** design criteria of one jurisdiction, saved from a project and applied to later ones */
 const presetSchema = projectSchema.pick({ cycleId: true, criteria: true });
 const officeSchema = z.object({
@@ -111,7 +119,13 @@ export const officeDefaultsOf = (p: Project): NonNullable<Office["defaults"]> =>
   detailSheets: p.detailSheets,
   drawingIndex: p.drawingIndex,
   hardware: p.hardware,
-  info: { preparedBy: p.info.preparedBy, checkedBy: p.info.checkedBy, approvedBy: p.info.approvedBy },
+  info: {
+    preparedBy: p.info.preparedBy,
+    checkedBy: p.info.checkedBy,
+    approvedBy: p.info.approvedBy,
+    firm: p.info.firm,
+    logo: p.info.logo,
+  },
 });
 
 /** a project with the office defaults applied; hardware already in the project is kept, missing items are added */

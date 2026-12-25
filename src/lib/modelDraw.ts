@@ -9,6 +9,8 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { minJacks, minKings } from "@/engine/members/wall";
 import { sectionOptions } from "./autosize";
+import { BEAMS, FLOORS, POSTS } from "./kinds";
+import { areaBox } from "./model3d";
 import { matchMembers, sameLoc, sectionOf } from "./modelGroup";
 import {
   addLocation,
@@ -90,7 +92,11 @@ export function sampleMember(p: Project, kind: DrawKind, levelId: string, sectio
 
 function withSection(p: Project, m: MemberSpec, section: string): MemberSpec {
   if (!section) return m;
-  if (!section.startsWith("like:")) return sectionOptions(m).find((o) => o.label === section)?.member ?? m;
+  if (!section.startsWith("like:")) {
+    const o = sectionOptions(m).find((x) => x.label === section);
+    if (!o) throw new Error(`${section} is not in the section list of this kind of member`);
+    return o.member;
+  }
   const id = section.slice(5);
   const both = (["section", "loads"] as const).reduce((q, w) => matchMembers(q, id, [m.id], w).project, {
     ...p,
@@ -98,6 +104,15 @@ function withSection(p: Project, m: MemberSpec, section: string): MemberSpec {
   });
   return both.members.find((x) => x.id === m.id)!;
 }
+
+/** another member of the kind is drawn between the same points at the elevation */
+export const occupied = (p: Project, kind: MemberSpec["kind"], at: { a: P2; b: P2; z: number }) =>
+  locations(p).some(
+    (l) =>
+      l.m.kind === kind &&
+      Math.abs(l.z - at.z) < 0.1 &&
+      ((near(l.a, at.a) && near(l.b, at.b)) || (near(l.a, at.b) && near(l.b, at.a))),
+  );
 
 /**
  * Draw a kind (or "loc:<id>": more locations of an existing member) at each target. A target that
@@ -123,7 +138,9 @@ export function drawOn(
     let ref: LocRef | undefined;
     let next = q;
     const key = b ? (shape === "area" ? `${r3(b[0] - t.a[0])}x${r3(b[1] - t.a[1])}` : dist(t.a, b).toFixed(2)) : "";
-    const same = loc ?? (o.marks === "typical" ? made.find((m) => m.key === key)?.id : undefined);
+    // a shear wall has the force of its own line and place: a mark each
+    const same =
+      loc ?? (o.marks === "typical" && sample.kind !== "shearWall" ? made.find((m) => m.key === key)?.id : undefined);
     if (same) {
       const m = q.members.find((x) => x.id === same)!;
       next = addLocation(q, same, t.a, b, loc ? (m.plan ? undefined : o.z + (o.offset ?? 0)) : undefined);
@@ -137,13 +154,7 @@ export function drawOn(
       ref = { id: r.id, k: 0 };
     }
     const at = locations(next).find((l) => sameLoc(l, ref!))!;
-    const taken = locations(q).some(
-      (l) =>
-        l.m.kind === sample.kind &&
-        Math.abs(l.z - at.z) < 0.1 &&
-        ((near(l.a, at.a) && near(l.b, at.b)) || (near(l.a, at.b) && near(l.b, at.a))),
-    );
-    if (taken) {
+    if (occupied(q, sample.kind, at)) {
       skipped++;
       continue;
     }
@@ -174,13 +185,18 @@ export function moveJoint(
     if (l.z < z[0] || l.z > z[1]) continue;
     const pts: [P2, P2] = [[...l.a], [...l.b]];
     if (shapeOfMember(p, l.id) === "area") {
-      const i = [0, 1].find((k) => Math.abs(pts[k][0] - at[0]) <= TOL);
-      const j = [0, 1].find((k) => Math.abs(pts[k][1] - at[1]) <= TOL);
+      // in the area's own axes, so that it stays a rectangle
+      const box = areaBox(l.m.plan, l.a, l.b);
+      const [own, from, by] = [pts.map(box.of), box.of(at), box.of(to)];
+      const i = [0, 1].find((k) => Math.abs(own[k][0] - from[0]) <= TOL);
+      const j = [0, 1].find((k) => Math.abs(own[k][1] - from[1]) <= TOL);
       if (i === undefined || j === undefined) continue;
-      pts[i][0] += d[0];
-      pts[j][1] += d[1];
-      if (Math.abs(pts[0][0] - pts[1][0]) < 0.25 || Math.abs(pts[0][1] - pts[1][1]) < 0.25)
+      own[i][0] += by[0] - from[0];
+      own[j][1] += by[1] - from[1];
+      if (Math.abs(own[0][0] - own[1][0]) < 0.25 || Math.abs(own[0][1] - own[1][1]) < 0.25)
         throw new Error(`${l.m.mark} would have no width: move the joint less, or delete the area first`);
+      pts[0] = box.at(...own[0]);
+      pts[1] = box.at(...own[1]);
     } else {
       const ends = [near(l.a, at, TOL), near(l.b, at, TOL)];
       if (!ends[0] && !ends[1]) continue;
@@ -211,7 +227,7 @@ export function alignToGrid(p: Project, refs: LocRef[], tol = 0.5): { project: P
   let n = 0;
   for (const r of refs) {
     const l = locations(p).find((x) => sameLoc(x, r));
-    if (!l) continue;
+    if (!l || l.m.plan?.angle) continue;
     const [a, b] = [l.a, l.b].map((v): P2 => [put(v[0], 0), put(v[1], 1)]);
     if (near(a, l.a, 1e-6) && near(b, l.b, 1e-6)) continue;
     if (l.m.plan?.x2 !== undefined && dist(a, b) < 0.25) continue;
@@ -219,6 +235,56 @@ export function alignToGrid(p: Project, refs: LocRef[], tol = 0.5): { project: P
     n++;
   }
   return { project: q, n };
+}
+
+/**
+ * Extend or trim a location to the line through a and b: the end nearer to the line goes on it; a member the
+ * line crosses loses the part `pick` is on. A framing area moves the side that runs along the line.
+ */
+export function extendTo(p: Project, ref: LocRef, a: P2, b: P2, pick: P2): Project {
+  const l = locations(p).find((x) => sameLoc(x, ref));
+  if (!l) return p;
+  const shape = shapeOfMember(p, l.id);
+  if (shape === "point") throw new Error(`${l.m.mark} has no length to extend`);
+  if (l.m.kind === "stair")
+    throw new Error(`${l.m.mark}: a flight is as long as its treads. Change them in Properties`);
+  const cross = (u: P2, v: P2) => u[0] * v[1] - u[1] * v[0];
+  /** the end to move, of two on a line with the target t between or beyond them, and the point picked at s */
+  const end = (from: number, to: number, t: number, s: number) => {
+    const crossed = t > Math.min(from, to) + 0.25 && t < Math.max(from, to) - 0.25;
+    if (crossed) return (s < t ? from < to : from > to) ? 0 : 1;
+    return Math.abs(from - t) <= Math.abs(to - t) ? 0 : 1;
+  };
+  const round = (v: P2): P2 => [r3(v[0]), r3(v[1])];
+  let pts: [P2, P2] = [l.a, l.b];
+  if (shape === "area") {
+    const box = areaBox(l.m.plan, l.a, l.b);
+    const own = [l.a, l.b].map((q) => box.of(q));
+    const [A, B, at] = [a, b, pick].map((q) => box.of(q));
+    const d = [Math.abs(B[0] - A[0]), Math.abs(B[1] - A[1])];
+    // the axis the line is square to
+    const ax = d[0] < 0.02 * d[1] ? 0 : d[1] < 0.02 * d[0] ? 1 : undefined;
+    if (ax === undefined) throw new Error(`No side of ${l.m.mark} runs along that line`);
+    const t = (A[ax] + B[ax]) / 2;
+    own[end(own[0][ax], own[1][ax], t, at[ax])][ax] = t;
+    if (Math.abs(own[0][ax] - own[1][ax]) < 0.25) throw new Error(`${l.m.mark} would have no width`);
+    pts = [box.at(...own[0]), box.at(...own[1])];
+  } else {
+    const L = dist(l.a, l.b);
+    const u: P2 = [(l.b[0] - l.a[0]) / L, (l.b[1] - l.a[1]) / L];
+    const n = dist(a, b);
+    const v: P2 = [(b[0] - a[0]) / n, (b[1] - a[1]) / n];
+    if (Math.abs(cross(u, v)) < 0.05) throw new Error(`${l.m.mark} runs along that line and does not meet it`);
+    const t = cross([a[0] - l.a[0], a[1] - l.a[1]], v) / cross(u, v);
+    const s = (pick[0] - l.a[0]) * u[0] + (pick[1] - l.a[1]) * u[1];
+    const k = end(0, L, t, s);
+    if (Math.abs(k ? t : L - t) < 0.25) throw new Error(`${l.m.mark} would have no length`);
+    pts = [...pts];
+    pts[k] = [l.a[0] + t * u[0], l.a[1] + t * u[1]];
+  }
+  const [q0, q1] = pts.map(round);
+  if (near(q0, l.a, 0.005) && near(q1, l.b, 0.005)) throw new Error(`${l.m.mark} already ends on that line`);
+  return setLocation(p, ref, q0, q1, l.z);
 }
 
 // ---------------------------------------------------------------- wall openings
@@ -284,7 +350,7 @@ const clip = <T extends Part>(v: T, s0: number, s1: number, L: number): T[] => {
   return [{ ...v, x1: lo - s0 < 0.01 ? undefined : r3(lo - s0), x2: s1 - hi < 0.01 ? undefined : r3(hi - s0) }];
 };
 type Item = Part & { kind?: string; x?: number };
-const cutItems = <T extends Item>(v: T[], s0: number, s1: number, L: number): T[] =>
+export const cutItems = <T extends Item>(v: T[], s0: number, s1: number, L: number): T[] =>
   v.flatMap((e) => {
     if (e.kind === "drift")
       throw new Error("A snow drift load is on this member: divide or join it after removing the load");
@@ -549,9 +615,9 @@ export type LoadInput =
   | { kind: "area"; dead: number; live: number; trib?: number; label?: string };
 
 export const LOAD_KINDS: Record<LoadInput["kind"], ReadonlySet<MemberSpec["kind"]>> = {
-  line: new Set(["beam", "steelBeam", "wall", "joist", "ijoist", "ceilingJoist"]),
-  point: new Set(["beam", "steelBeam", "wall", "joist", "ijoist", "ceilingJoist", "post", "steelColumn", "footing"]),
-  area: new Set(["beam", "steelBeam", "wall", "joist", "ijoist"]),
+  line: new Set([...BEAMS, ...FLOORS, "wall", "ceilingJoist"]),
+  point: new Set([...BEAMS, ...FLOORS, ...POSTS, "wall", "ceilingJoist", "footing"]),
+  area: new Set([...BEAMS, ...FLOORS, "wall"]),
 };
 
 /** add a load to every member of the ids that can take it; the number changed */
@@ -560,7 +626,7 @@ export function assignLoad(p: Project, ids: string[], load: LoadInput): { projec
   return swap(p, ids, (m) => {
     if (!LOAD_KINDS[load.kind].has(m.kind) || !("extra" in m)) return undefined;
     if (load.kind === "area") {
-      if (m.kind === "joist" || m.kind === "ijoist")
+      if (FLOORS.has(m.kind) && "live" in m)
         return { ...m, dead: { psf: load.dead }, live: { ...m.live, psf: load.live } } as MemberSpec;
       if (!("area" in m) || !(load.trib && load.trib > 0)) return undefined;
       const item = {

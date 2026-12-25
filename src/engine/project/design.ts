@@ -14,12 +14,21 @@ import { getCycle } from "../core/codes";
 import { LOAD_TYPES, zeroLoads, type LoadVector } from "../core/loads";
 import { fromDefault } from "../core/provenance";
 import { soilClass } from "../data/soil";
-import { analyseLateral, bayForces, type Dir, type LateralResult } from "../lateral/analysis";
-import { rigidDistribution, type RigidStoryResult } from "../lateral/rigid";
+import {
+  analyseLateral,
+  bayForces,
+  storyPlan,
+  type Dir,
+  type LateralResult,
+  type LineForce,
+  type PlanRect,
+} from "../lateral/analysis";
+import { rigidDistribution, type RigidLine, type RigidLineForce, type RigidStoryResult } from "../lateral/rigid";
+import { along, bothWays, onLine } from "./skew";
 import { semiRigidDistribution } from "../lateral/semiRigid";
 import { resolveWood } from "../design/wood";
 import { driftLimitFactor } from "../loads/seismic";
-import { GCPI, velocityPressure } from "../loads/wind";
+import { endZoneA, GCPI, velocityPressure } from "../loads/wind";
 import {
   designBeam,
   designCeilingJoist,
@@ -52,11 +61,22 @@ import { designWoodTruss, type WoodTrussResult } from "../members/woodTruss";
 import { designSteelTruss, type SteelTrussResult } from "../members/steelTruss";
 import { designRetainingWall, type RetainingWallResult } from "../members/retainingWall";
 import { designGuardPost, type GuardPostResult } from "../members/guardPost";
+import { designStair, type StairResult } from "../members/stair";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
 import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
 import { designAngleBrace, type AngleBraceResult } from "../members/angleBrace";
 import { designConnection, type ConnectionResult } from "../members/connection";
+import {
+  designConcreteBeam,
+  designConcreteColumn,
+  designConcreteSlab,
+  designSlabOnGrade,
+  type ConcreteBeamResult,
+  type ConcreteColumnResult,
+  type ConcreteSlabResult,
+  type SlabOnGradeResult,
+} from "../members/concreteFrame";
 import { designCrawlSpace, type CrawlSpaceResult } from "../members/crawlSpace";
 import { designCfsWall, type CfsWallResult } from "../members/cfsWall";
 import { designPurlin, type PurlinResult } from "../members/purlin";
@@ -113,7 +133,12 @@ export type AnyResult =
   | BeamBearingResult
   | CrawlSpaceResult
   | AngleBraceResult
-  | ConnectionResult;
+  | ConnectionResult
+  | ConcreteBeamResult
+  | ConcreteColumnResult
+  | ConcreteSlabResult
+  | SlabOnGradeResult
+  | StairResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -123,6 +148,8 @@ export interface DesignOutcome {
   dependsOn: string[];
   /** loads created from links, as applied */
   linked: ExtraLoad[];
+  /** the same with the roof wind pushing down, where it reaches this member */
+  linkedDown?: ExtraLoad[];
 }
 
 export interface ProjectDesign {
@@ -177,6 +204,7 @@ export function contextOf(p: Project): DesignContext {
       h,
       expr: vp.expr,
       GCpi: GCPI[p.criteria.wind.enclosure ?? "enclosed"],
+      a: p.lateral ? endZoneA(Math.min(p.lateral.Lx, p.lateral.Ly), h) : undefined,
     },
     hardware: p.hardware,
     concrete: { fc: p.criteria.concrete.fc, fy: p.criteria.concrete.fy },
@@ -188,11 +216,12 @@ export function dependencies(m: MemberSpec): string[] {
   if (m.kind === "ceilingJoist" && m.tensionFrom) ids.add(m.tensionFrom);
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
+  if (m.kind === "shearWall" && m.topFrom) ids.add(m.topFrom.id);
   if (m.kind === "basePlate" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "steelBeam" && m.collector) ids.add(m.collector.diaphragmId);
   if (m.kind === "beamBearing" && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "uplift") ids.add(m.sourceId);
-  if (m.kind === "holdownFooting") ids.add(m.sourceId);
+  if (m.kind === "holdownFooting") for (const id of [m.sourceId, ...(m.alsoIds ?? [])]) ids.add(id);
   if ((m.kind === "woodConnection" || m.kind === "steelConnection") && m.sourceId) ids.add(m.sourceId);
   if (m.kind === "transfer" && m.source.kind === "wall") ids.add(m.source.id);
   if (m.kind === "footing") for (const loc of m.locations ?? []) for (const l of loc.links) ids.add(l.sourceId);
@@ -242,6 +271,8 @@ function connectionLoad(
   return { R: r.byType, source: `${src.result.mark} reaction ${r.name}`, src: src.result };
 }
 
+const TAPERED = new Set<string>(["beam", "steelBeam", "joist", "ijoist", "wall"]);
+
 function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>): ExtraLoad[] {
   const out: ExtraLoad[] = [];
   for (const l of m.links) {
@@ -261,20 +292,27 @@ function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcom
             label,
             P,
             x: l.x ?? 0,
+            ...(r.over ? { over: r.over } : {}),
             source: { memberId: l.sourceId, support: l.support },
           });
       }
     } else {
       if (!r.perFoot)
         throw new Error(`Line link from ${src.result.mark} ${r.name}: not a line reaction — use a point link`);
+      const [f1, f2] = l.taper ?? [1, 1];
       for (const t of LOAD_TYPES) {
-        const w = r.perFoot[t] * l.factor;
-        if (Math.abs(w) > 1e-9)
+        const w0 = r.perFoot[t] * l.factor;
+        if (Math.abs(w0) * Math.max(f1, f2) > 1e-9)
           out.push({
             kind: "line",
             type: t,
             label,
-            w,
+            // only beams, joists and stud walls take a load that varies along them; the others its larger end
+            ...(f1 === f2
+              ? { w: w0 * f1 }
+              : TAPERED.has(m.kind)
+                ? { w: w0 * f1, w2: w0 * f2 }
+                : { w: w0 * Math.max(f1, f2) }),
             x1: l.x1,
             x2: l.x2,
             source: { memberId: l.sourceId, support: l.support },
@@ -310,21 +348,75 @@ function shearWallDemand(
     );
   const lf = lateral.lines.find((x) => x.line.id === s.lineId);
   if (!lf) throw new Error("Wall line not found — assign the shear wall to a wall line");
-  const total = p.members.reduce((a, m) => a + (isLineMember(m) && m.lineId === s.lineId ? lineWeight(p, m) : 0), 0);
-  const share = total > 0 ? lineWeight(p, s) / total : 0;
+  /** force along the wall from one of its lines: its share by capacity along the line, over the cosine between them */
+  const from = (l: LineForce) => {
+    const dir = l.line.dir;
+    // a rigid diaphragm gives the walls at an angle forces of their own (springs), so they leave the line
+    const sprung = l.skewed && !(s.kind === "shearWall" && s.skew);
+    const sharing = p.members.filter(isLineMember).filter((m) => onLine(m, l.line.id));
+    const weigh = (ms: typeof sharing) => ms.reduce((a, m) => a + lineWeight(p, m) * along(m, dir), 0);
+    const total = weigh(sharing);
+    const cos = along(s, dir);
+    const share = total > 0 ? (lineWeight(p, s) * cos) / total : 0;
+    const flex = l.skewed ? l.flex : l;
+    let [Eh, W] = [(flex.Eh * share) / cos, (flex.W * share) / cos];
+    if (sprung && l.rigid) {
+      const part = lineWeight(p, s) / weigh(sharing.filter((m) => !(m.kind === "shearWall" && m.skew)));
+      const r = { Eh: (l.rigid.Eh - l.skewed!.Eh) * part, W: (l.rigid.W - l.skewed!.W) * part };
+      [Eh, W] = l.method === "envelope" ? [Math.max(Eh, r.Eh), Math.max(W, r.W)] : [r.Eh, r.W];
+    }
+    return { share, Eh, W };
+  };
+  const main = from(lf);
+  let { Eh, W } = main;
+  const { share } = main;
+  let skew: ShearWallDemand["skew"];
+  if (s.kind === "shearWall" && s.skew) {
+    const other = lateral.lines.find((x) => x.line.id === s.skew!.lineId);
+    const second = other && from(other);
+    const spring = lateral.skewed?.[s.id];
+    if (second) {
+      Eh = bothWays("seismic", main.Eh, second.Eh, true);
+      W = bothWays("wind", main.W, second.W, true);
+    }
+    if (spring)
+      [Eh, W] = lf.method === "envelope" ? [Math.max(Eh, spring.Eh), Math.max(W, spring.W)] : [spring.Eh, spring.W];
+    skew = {
+      angle: s.skew.angle,
+      lines: [
+        { name: lf.line.name, dir: lf.line.dir, cos: along(s, lf.line.dir), ...main },
+        ...(other && second
+          ? [{ name: other.line.name, dir: other.line.dir, cos: along(s, other.line.dir), ...second }]
+          : []),
+      ],
+      spring,
+    };
+  }
   const story = p.lateral.stories.find((x) => x.id === lf.line.storyId)!;
   let stacked: ShearWallDemand["stacked"];
   if (s.kind === "shearWall" && s.upliftFrom) {
     const up = outcomes.get(s.upliftFrom)?.result;
     if (!up || up.kind !== "shearWall") throw new Error("Stacked wall above has an error or is not a shear wall");
-    stacked = { mark: up.mark, Ts: up.Tmax.seismic, Tw: up.Tmax.wind, Tu: up.hdAnchor?.Tu ?? 0 };
+    // its shear over its height and the floor depth between the two walls, as a couple of its chords
+    const { demand: d, input: u } = up;
+    const h = (u.h + Math.max(0, story.height - s.h)) / up.arm;
+    stacked = {
+      mark: up.mark,
+      arm: up.arm,
+      E: d.Eh * h + (d.stacked?.E ?? 0),
+      QE: d.QE * h + (d.stacked?.QE ?? 0),
+      W: d.W * h + (d.stacked?.W ?? 0),
+      Ts: up.Tmax.seismic,
+      Tw: up.Tmax.wind,
+    };
   }
   return {
-    lineName: lf.line.name,
+    lineName: skew ? skew.lines.map((l) => l.name).join(" and ") : lf.line.name,
     share,
-    Eh: lf.Eh * share,
-    QE: (lf.Eh / lateral.rho) * share,
-    W: lf.W * share,
+    Eh,
+    QE: Eh / lateral.rho,
+    W,
+    skew,
     rho: lateral.rho,
     SDS: p.criteria.seismic.SDS,
     Cd: lateral.system.Cd,
@@ -349,9 +441,22 @@ const lineWeight = (p: Project, m: ShearWallSpec | ShearPanelSpec) =>
         p.hardware.find((h) => h.id === m.panelId),
       );
 
-/** Gravity on top of a shear wall: entered plus linked loads (line w; point P spread over the wall). */
-function shearWallTop(s: ShearWallSpec, linked: ExtraLoad[]) {
+/**
+ * Gravity on top of a shear wall: entered plus linked loads (line w; point P spread over the wall), plus the line
+ * loads of the bearing wall it is a part of, averaged over its length, unless a load is entered (point loads stay on
+ * their stud packs).
+ */
+function shearWallTop(p: Project, s: ShearWallSpec, linked: ExtraLoad[], outcomes: Map<string, DesignOutcome>) {
   const top = { ...s.top };
+  if (s.topFrom && !Object.values(s.top).some((v) => v > 0)) {
+    const { id, x } = s.topFrom;
+    const wall = outcomes.get(id)?.result;
+    if (wall?.kind !== "wall") throw new Error(`Bearing wall ${markOf(p, id)} it is a part of has an error`);
+    for (const g of wall.segments) {
+      const on = Math.min(g.x2, x + s.b) - Math.max(g.x1, x);
+      if (on > 0) for (const t of ["D", "L", "Lr", "S"] as const) top[t] += (Math.max(0, g.w[t]) * on) / s.b;
+    }
+  }
   for (const e of linked) {
     const w = e.kind === "line" ? (e.w ?? 0) : (e.P ?? 0) / s.b;
     if (e.type === "D" || e.type === "L" || e.type === "Lr" || e.type === "S") top[e.type] += w;
@@ -360,6 +465,68 @@ function shearWallTop(s: ShearWallSpec, linked: ExtraLoad[]) {
 }
 
 const DRIFT_KINDS = new Set<string>(["joist", "ijoist", "beam", "steelBeam", "wall"]);
+
+/** members designed from their own entries, the criteria and the linked loads alone */
+const SELF_CONTAINED = new Set<MemberSpec["kind"]>([
+  "joist",
+  "rafter",
+  "ijoist",
+  "beam",
+  "wall",
+  "post",
+  "footing",
+  "concreteBeam",
+  "concreteSlab",
+  "concreteColumn",
+  "slabOnGrade",
+  "steelColumn",
+  "masonryWall",
+  "retainingWall",
+  "ledger",
+  "lintel",
+  "truss",
+  "woodTruss",
+  "steelTruss",
+  "purlin",
+  "cfsWall",
+  "cfsOpening",
+  "crawlSpace",
+  "guardPost",
+  "stair",
+  "connection",
+  "tieIn",
+  "handCalc",
+]);
+const isAlone = (m: MemberSpec) =>
+  m.kind === "steelBeam" ? !m.collector : SELF_CONTAINED.has(m.kind) && !(m.kind === "footing" && m.locations?.length);
+/**
+ * Results of unchanged members, so an edit designs again only what it reaches. The key is everything the
+ * design reads; other criteria empty it.
+ */
+const designed = new Map<string, AnyResult>();
+let designedFor = "";
+
+function designMember(
+  p: Project,
+  ctx: DesignContext,
+  m: MemberSpec,
+  linked: ExtraLoad[],
+  outcomes: Map<string, DesignOutcome>,
+  lateral: LateralResult | undefined,
+): AnyResult {
+  const alone = isAlone(m);
+  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked]) : "";
+  const known = alone ? designed.get(key) : undefined;
+  if (known) return known;
+  const r = designOne(p, ctx, m, linked, outcomes, lateral);
+  markExisting(m, r);
+  markPending(m, r);
+  if (alone) {
+    if (designed.size >= 1000) designed.delete(designed.keys().next().value!);
+    designed.set(key, r);
+  }
+  return r;
+}
 
 function designOne(
   p: Project,
@@ -375,6 +542,14 @@ function designOne(
     case "joist":
       return designJoist(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "rafter":
+      // the parts of these roofs have rafters of many lengths, their reactions shared out as jack rafters
+      if (
+        m.supports?.length &&
+        (m.plan?.roof === "hip" || m.plan?.into || p.members.some((x) => x.plan?.into === m.id))
+      )
+        throw new Error(
+          `${m.mark}: supports between the plate and the ridge are for gable and one-slope roofs that no other roof joins`,
+        );
       return designRafter(ctx, m);
     case "ceilingJoist":
       return designCeilingJoist(ctx, {
@@ -435,7 +610,11 @@ function designOne(
       return designFootingSet(ctx, base, types, locs);
     }
     case "shearWall":
-      return designShearWall(ctx, { ...m, top: shearWallTop(m, linked) }, shearWallDemand(p, m, lateral, outcomes));
+      return designShearWall(
+        ctx,
+        { ...m, top: shearWallTop(p, m, linked, outcomes) },
+        shearWallDemand(p, m, lateral, outcomes),
+      );
     case "shearPanel":
       return designShearPanel(ctx, m, shearWallDemand(p, m, lateral, outcomes));
     case "steelBeam": {
@@ -524,9 +703,12 @@ function designOne(
         },
       });
     case "holdownFooting": {
-      const src = outcomes.get(m.sourceId)?.result;
-      if (!src) throw new Error(`Shear wall ${markOf(p, m.sourceId)} has an error or is missing`);
-      if (src.kind !== "shearWall") throw new Error(`${src.mark} is not a shear wall`);
+      const [wall, ...more] = [m.sourceId, ...(m.alsoIds ?? [])].map((id) => {
+        const src = outcomes.get(id)?.result;
+        if (!src) throw new Error(`Shear wall ${markOf(p, id)} has an error or is missing`);
+        if (src.kind !== "shearWall") throw new Error(`${src.mark} is not a shear wall`);
+        return src;
+      });
       const sc = p.criteria.soil.class ? soilClass(p.criteria.soil.class) : undefined;
       return designHoldownFooting(ctx, {
         ...m,
@@ -543,7 +725,8 @@ function designOne(
         soilSource: sc
           ? `IBC Table 1806.2, class ${sc.id}`
           : "IBC Table 1806.2 (class not set — 0.25 / 100 psf/ft assumed)",
-        wall: src,
+        wall,
+        more,
       });
     }
     case "woodTruss":
@@ -573,6 +756,8 @@ function designOne(
     }
     case "guardPost":
       return designGuardPost(ctx, m);
+    case "stair":
+      return designStair(ctx, m);
     case "cfsWall":
       return designCfsWall(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "purlin":
@@ -628,6 +813,19 @@ function designOne(
     }
     case "connection":
       return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
+    case "concreteBeam":
+      return designConcreteBeam(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+    case "concreteSlab":
+      return designConcreteSlab(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+    case "concreteColumn":
+      return designConcreteColumn(ctx, {
+        ...m,
+        fy: p.criteria.concrete.fy,
+        fcFooting: p.criteria.concrete.fc,
+        extra: [...m.extra, ...linked],
+      });
+    case "slabOnGrade":
+      return designSlabOnGrade(ctx, { ...m, fy: p.criteria.concrete.fy, qa: p.criteria.soil.bearing });
     case "beamBearing": {
       const R = { ...m.R };
       let beam = m.beam;
@@ -657,10 +855,12 @@ function designOne(
   }
 }
 
-/** Plan dimensions: span direction (perpendicular to the load) and depth (parallel to it). */
-const planOf = (p: Project, dir: Dir) => {
-  const lat = p.lateral!;
-  return dir === "X" ? { Dspan: lat.Ly, Dpar: lat.Lx } : { Dspan: lat.Lx, Dpar: lat.Ly };
+/** The diaphragm above a story: span direction (perpendicular to the load) and depth (parallel to it), with their starts. */
+const planOf = (p: Project, dir: Dir, storyId: string) => {
+  const q = storyPlan(p.lateral!, storyId);
+  return dir === "X"
+    ? { Dspan: q.Ly, Dpar: q.Lx, span0: q.y, par0: q.x }
+    : { Dspan: q.Lx, Dpar: q.Ly, span0: q.x, par0: q.y };
 };
 
 /** Effective length of a shear wall for line sharing and collectors (FTAO: the piers). */
@@ -691,7 +891,8 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
   const missing = lines.filter((l) => l.pos === undefined);
   if (missing.length)
     throw new Error(`Diaphragm: enter the plan position of wall line(s) ${missing.map((l) => l.name).join(", ")}`);
-  const { Dspan, Dpar } = planOf(p, d.dir);
+  const { Dspan, Dpar, span0, par0 } = planOf(p, d.dir, d.storyId);
+  const from = <T extends { x?: number }>(w: T): T => ({ ...w, x: w.x === undefined ? undefined : w.x - par0 });
   return {
     storyName: sf.name,
     Fpx: sf.Fpx,
@@ -704,26 +905,29 @@ function diaphragmDemand(p: Project, d: DiaphragmSpec, lateral: LateralResult | 
     lines: lines.map((l) => ({
       id: l.id,
       name: l.name,
-      pos: l.pos!,
+      pos: Math.max(0, l.pos! - span0),
       walls: p.members
-        .filter((m): m is ShearWallSpec | ShearPanelSpec => isLineMember(m) && m.lineId === l.id)
+        .filter((m): m is ShearWallSpec | ShearPanelSpec => isLineMember(m) && onLine(m, l.id))
         .flatMap((w) =>
           w.kind === "shearPanel"
             ? [{ mark: w.mark, L: panelLength(p, w), x: w.x }]
-            : // FTAO wall: its two full-height piers (the opening is spanned by the strap / header)
-              w.opening
-              ? [
-                  { mark: `${w.mark} pier 1`, L: w.opening.L1, x: w.x },
-                  {
-                    mark: `${w.mark} pier 2`,
-                    L: w.opening.L2,
-                    x: w.x === undefined ? undefined : w.x + w.opening.L1 + w.opening.Lo,
-                  },
-                ]
-              : w.perforated
-                ? perforatedSegments(w)
-                : [{ mark: w.mark, L: wallLength(w), x: w.x }],
-        ),
+            : w.skew
+              ? [{ mark: w.mark, L: wallLength(w) * along(w, l.dir), x: w.lineId === l.id ? w.x : w.skew.x }]
+              : // FTAO wall: its two full-height piers (the opening is spanned by the strap / header)
+                w.opening
+                ? [
+                    { mark: `${w.mark} pier 1`, L: w.opening.L1, x: w.x },
+                    {
+                      mark: `${w.mark} pier 2`,
+                      L: w.opening.L2,
+                      x: w.x === undefined ? undefined : w.x + w.opening.L1 + w.opening.Lo,
+                    },
+                  ]
+                : w.perforated
+                  ? perforatedSegments(w)
+                  : [{ mark: w.mark, L: wallLength(w), x: w.x }],
+        )
+        .map(from),
     })),
     Omega0: lateral.system.Omega0,
     lightFrame: p.lateral.system === "wsp",
@@ -745,7 +949,7 @@ function transferDemand(
   const src = t.source;
   const lf = lateral?.lines.find((x) => x.line.id === src.lineId);
   if (!lf || !p.lateral) throw new Error("Shear transfer: wall line not found or lateral analysis off");
-  const { Dpar } = planOf(p, lf.line.dir);
+  const { Dpar } = planOf(p, lf.line.dir, lf.line.storyId);
   return { sourceText: `${lf.line.name} over ${fmtFt(Dpar)}`, vS: lf.Easd / Dpar, vW: lf.Wasd / Dpar };
 }
 
@@ -807,8 +1011,87 @@ function markPending(m: MemberSpec, r: AnyResult) {
   r.flags.unshift(`REQUIRED INPUT — ${list.join("; ")}: template values in use; results are not valid until entered.`);
 }
 
+/** a source as the members under it feel it when the roof wind pushes down */
+function pushedDown(o: DesignOutcome): DesignOutcome {
+  if (!o.result?.reactions.some((r) => r.Wdown)) return o;
+  const reactions = o.result.reactions.map((r) =>
+    r.Wdown
+      ? {
+          ...r,
+          byType: { ...r.byType, W: r.Wdown.P },
+          perFoot: r.perFoot && { ...r.perFoot, W: r.Wdown.w ?? r.perFoot.W },
+        }
+      : r,
+  );
+  return { ...o, result: { ...o.result, reactions } as AnyResult };
+}
+
+/**
+ * A member under a roof whose wind lifts and pushes: designed once for each direction. Every check keeps the worse
+ * of the two, the sheet prints the direction that governs, and the reactions carry both on.
+ */
+function bothWinds(up: AnyResult, down: AnyResult): AnyResult {
+  const tag = (combo: string, way: "up" | "down") => (/W/.test(combo) ? `${combo} (W ${way})` : combo);
+  const show = down.governing.ratio > up.governing.ratio + 1e-9 ? "down" : "up";
+  const [main, other] = show === "down" ? [down, up] : [up, down];
+  const way = show === "down" ? "up" : "down";
+  // the same check of the other run: its name, and its turn where a name repeats
+  const key = (list: AnyResult["checks"], i: number) =>
+    `${list[i].name}|${list.slice(0, i).filter((c) => c.name === list[i].name).length}`;
+  const rest = new Map(other.checks.map((c, i) => [key(other.checks, i), c]));
+  let changed = false;
+  const checks = main.checks.map((c, i) => {
+    const k = key(main.checks, i);
+    const o = rest.get(k);
+    rest.delete(k);
+    if (!o || o.ratio <= c.ratio + 1e-9) return c;
+    changed = true;
+    return { ...o, combo: tag(o.combo, way) };
+  });
+  // a check of the other run alone, unless nothing acts in it
+  const more = [...rest.values()].filter((c) => c.ratio > 1e-9);
+  for (const c of more) checks.push({ ...c, combo: tag(c.combo, way) });
+  changed ||= show === "down" || more.length > 0;
+  const turns = up.reactions.map(
+    (r, i) => !!down.reactions[i] && Math.abs(down.reactions[i].byType.W - r.byType.W) > 1e-9,
+  );
+  if (!changed && !turns.includes(true)) return up;
+  const reactions = up.reactions.map((r, i) => {
+    if (!turns[i]) return r;
+    const d = down.reactions[i];
+    return {
+      ...r,
+      Wdown: { P: d.byType.W, w: d.perFoot?.W },
+      ...(d.maxDown > r.maxDown + 1e-9 ? { maxDown: d.maxDown, maxDownCombo: tag(d.maxDownCombo, "down") } : {}),
+      ...(d.minNet < r.minNet - 1e-9 ? { minNet: d.minNet, minNetCombo: tag(d.minNetCombo, "down") } : {}),
+    };
+  });
+  return {
+    ...main,
+    checks,
+    reactions,
+    pass: up.pass && down.pass,
+    flags: [...new Set([...main.flags, ...other.flags])],
+    assumptions: changed
+      ? [
+          ...main.assumptions,
+          fromDefault(
+            "Roof wind direction",
+            `Designed for the uplift and for the downward roof wind; the calculation shown is the ${show === "down" ? "downward" : "uplift"} case, and checks marked (W ${way}) come from the other`,
+            "ASCE 7 §30.3",
+          ),
+        ]
+      : main.assumptions,
+  } as AnyResult;
+}
+
 export function designProject(p: Project): ProjectDesign {
   const ctx = contextOf(p);
+  const basis = JSON.stringify([ctx, p.criteria]);
+  if (basis !== designedFor) {
+    designed.clear();
+    designedFor = basis;
+  }
   let lateral: LateralResult | undefined;
   let lateralError: string | undefined;
   if (p.lateral?.enabled) {
@@ -834,18 +1117,23 @@ export function designProject(p: Project): ProjectDesign {
   const { order, circular } = designOrder(p.members);
   const run = () => {
     const outcomes = new Map<string, DesignOutcome>();
+    /** the same members with the roof wind pushing down; one no roof wind reaches is the same object */
+    const pushed = new Map<string, DesignOutcome>();
     for (const id of order) {
       const m = p.members.find((x) => x.id === id)!;
       const o: DesignOutcome = { spec: m, dependsOn: dependencies(m), linked: [] };
       outcomes.set(id, o);
       try {
         o.linked = linkLoads(p, m, outcomes);
-        o.result = designOne(p, ctx, m, o.linked, outcomes, lateral);
-        markExisting(m, o.result);
-        markPending(m, o.result);
+        o.result = designMember(p, ctx, m, o.linked, outcomes, lateral);
+        if (o.dependsOn.some((d) => pushed.get(d) !== outcomes.get(d))) {
+          o.linkedDown = linkLoads(p, m, pushed);
+          o.result = bothWinds(o.result, designMember(p, ctx, m, o.linkedDown, pushed, lateral));
+        }
       } catch (e) {
         o.error = e instanceof Error ? e.message : String(e);
       }
+      pushed.set(id, pushedDown(o));
     }
     for (const id of circular) {
       const m = p.members.find((x) => x.id === id)!;
@@ -875,21 +1163,35 @@ export function designProject(p: Project): ProjectDesign {
  * the flexible and rigid forces. Returns false when the rigid distribution
  * cannot be formed (positions or stiffness missing).
  */
-/** Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. */
-export function wallLineStiffness(outcomes: Map<string, DesignOutcome>): Map<string, number> {
+/** Secant stiffness Q_E / δ_xe of a designed shear wall or panel along its length, lb/in. */
+export function wallStiffness(o: DesignOutcome): number | undefined {
+  const r = o.result;
+  if ((r?.kind !== "shearWall" && r?.kind !== "shearPanel") || !(r.drift.dxe > 0)) return undefined;
+  return r.demand.QE / r.drift.dxe;
+}
+
+/**
+ * Wall-line secant stiffness, lb/in: Σ Q_E / δ_xe of the designed shear walls and panels on each line. Walls at an
+ * angle are springs of their own; `dirs` adds their part along each line (k cos²).
+ */
+export function wallLineStiffness(outcomes: Map<string, DesignOutcome>, dirs?: Map<string, Dir>): Map<string, number> {
   const k = new Map<string, number>();
   for (const o of outcomes.values()) {
-    const r = o.result;
-    if ((r?.kind !== "shearWall" && r?.kind !== "shearPanel") || !(r.drift.dxe > 0)) continue;
-    const id = (o.spec as ShearWallSpec | ShearPanelSpec).lineId;
-    k.set(id, (k.get(id) ?? 0) + r.demand.QE / r.drift.dxe);
+    const kw = wallStiffness(o);
+    if (kw === undefined) continue;
+    const m = o.spec as ShearWallSpec | ShearPanelSpec;
+    const add = (id: string, v: number) => k.set(id, (k.get(id) ?? 0) + v);
+    if (m.kind !== "shearWall" || !m.skew) add(m.lineId, kw);
+    else
+      for (const id of [m.lineId, m.skew.lineId]) if (id && dirs?.has(id)) add(id, kw * along(m, dirs.get(id)!) ** 2);
   }
   return k;
 }
 
 function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, DesignOutcome>): boolean {
   const lat = p.lateral!;
-  const k = wallLineStiffness(outcomes);
+  const k = wallLineStiffness(outcomes, new Map(lat.lines.map((l) => [l.id, l.dir])));
+  const square = wallLineStiffness(outcomes);
   const results: Array<RigidStoryResult & { storyId: string; storyName: string; kind: "seismic" | "wind" }> = [];
   const semi: NonNullable<LateralResult["semiRigid"]> = [];
   let applied = false;
@@ -902,12 +1204,43 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
       continue;
     }
     const rl = ls.map((l) => ({ id: l.id, dir: l.dir as Dir, pos: l.pos!, k: k.get(l.id)! }));
-    const cm = lat.com ?? { x: lat.Lx / 2, y: lat.Ly / 2 };
-    const plan = { Lx: lat.Lx, Ly: lat.Ly };
+    // walls at an angle: springs of their own, beside the walls square to the line
+    const angled = p.members.filter(
+      (m): m is ShearWallSpec => m.kind === "shearWall" && !!m.skew && ls.some((l) => l.id === m.lineId),
+    );
+    const springs: RigidLine[] = angled.length
+      ? [
+          ...rl.map((l) => ({ ...l, k: square.get(l.id) ?? 0 })).filter((l) => l.k > 0),
+          ...angled.flatMap((m) => {
+            const kw = wallStiffness(outcomes.get(m.id)!);
+            return kw ? [{ id: m.id, dir: "X" as const, pos: 0, k: kw, skew: m.skew }] : [];
+          }),
+        ]
+      : rl;
+    // the force of each diaphragm acts at its own middle
+    const middle = (force: (s: LateralResult["stories"][number]) => number) => {
+      if (!lat.stories.some((s) => s.plan))
+        return { at: { x: lat.Lx / 2, y: lat.Ly / 2 }, plan: { Lx: lat.Lx, Ly: lat.Ly } };
+      const over = lateral.stories.slice(lateral.stories.indexOf(sf));
+      const F = over.reduce((a, s) => a + force(s), 0);
+      const mean = (of: (q: PlanRect) => number) =>
+        over.reduce((a, s) => a + (F > 0 ? force(s) / F : 1 / over.length) * of(storyPlan(lat, s.storyId)), 0);
+      return {
+        at: { x: mean((q) => q.x + q.Lx / 2), y: mean((q) => q.y + q.Ly / 2) },
+        plan: { Lx: mean((q) => q.Lx), Ly: mean((q) => q.Ly) },
+      };
+    };
+    const mass = middle((s) => s.Fx);
+    const cm = lat.com ?? mass.at;
     const per = new Map<string, { E: number; W: number; dE: number; tE: number; dW: number; tW: number }>();
+    const both = new Map<string, Record<"E" | "W", Partial<Record<Dir, RigidLineForce>>>>();
     for (const dir of ["X", "Y"] as Dir[]) {
       if (!rl.some((l) => l.dir === dir)) continue;
       if (lat.distribution === "semirigid") {
+        if (lat.stories.some((s) => s.plan)) {
+          const msg = "Semi-rigid distribution: the whole plan is used for every story, also where a story is smaller";
+          if (!lateral.warnings.includes(msg)) lateral.warnings.push(msg);
+        }
         const sr = semiRigidStory(p, lat, sf, dir, rl, cm);
         if (typeof sr === "string") {
           if (!lateral.warnings.includes(sr)) lateral.warnings.push(sr);
@@ -917,25 +1250,64 @@ function applyRigid(p: Project, lateral: LateralResult, outcomes: Map<string, De
         for (const [id, v] of sr.per) per.set(id, v);
         continue;
       }
-      const rs = rigidDistribution(rl, sf.VE, dir, cm, plan, true);
-      const rw = rigidDistribution(rl, sf.VW[dir], dir, { x: lat.Lx / 2, y: lat.Ly / 2 }, plan, false);
+      const first = rigidDistribution(springs, sf.VE, dir, cm, mass.plan, true);
+      const irregular = first.torsionRatio > 1.2;
+      const Ax =
+        irregular && !["A", "B"].includes(p.criteria.seismic.SDC) ? Math.min(3, (first.torsionRatio / 1.2) ** 2) : 1;
+      // the ratio is that with A_x = 1
+      const rs =
+        Ax > 1
+          ? {
+              ...rigidDistribution(springs, sf.VE, dir, cm, mass.plan, true, Ax),
+              torsionRatio: first.torsionRatio,
+            }
+          : first;
+      const wind = middle((s) => s.windF[dir]);
+      const rw = rigidDistribution(springs, sf.VW[dir], dir, wind.at, wind.plan, false);
       results.push({ ...rs, storyId: sf.storyId, storyName: sf.name, kind: "seismic" });
       results.push({ ...rw, storyId: sf.storyId, storyName: sf.name, kind: "wind" });
       for (const l of rs.lines) {
-        const w = rw.lines.find((x) => x.id === l.id)!;
-        const cur = per.get(l.id) ?? { E: 0, W: 0, dE: 0, tE: 0, dW: 0, tW: 0 };
-        if (l.total > cur.E) Object.assign(cur, { E: l.total, dE: l.direct, tE: l.torsion });
-        if (w.total > cur.W) Object.assign(cur, { W: w.total, dW: w.direct, tW: w.torsion });
-        per.set(l.id, cur);
+        const cur = both.get(l.id) ?? { E: {}, W: {} };
+        cur.E[dir] = l;
+        cur.W[dir] = rw.lines.find((x) => x.id === l.id)!;
+        both.set(l.id, cur);
       }
-      if (rs.torsionRatio > 1.2) {
-        const msg = `${sf.name}, ${dir} direction: δmax/δavg = ${rs.torsionRatio.toFixed(2)} > 1.2 — torsional irregularity (ASCE 7 Table 12.3-1 Type 1a${rs.torsionRatio > 1.4 ? ", extreme 1b" : ""}); amplification A_x (§12.8.4.3) not applied — EOR review`;
+      // Table 12.3-1 has torsional irregularity for rigid and semirigid diaphragms only: beside the flexible
+      // distribution the rigid one is a second bound
+      if (irregular && lat.distribution === "rigid") {
+        const msg = `${sf.name}, ${dir} direction: δmax/δavg = ${rs.torsionRatio.toFixed(2)} > 1.2 — torsional irregularity (ASCE 7 Table 12.3-1 Type 1a${rs.torsionRatio > 1.4 ? ", extreme 1b" : ""}); accidental torsion × A_x = ${Ax.toFixed(2)} (§12.8.4.3); the other requirements for this irregularity (§12.3.3) are not applied`;
         if (!lateral.warnings.includes(msg)) lateral.warnings.push(msg);
       }
     }
+    for (const [id, v] of both) {
+      const of = (t: "E" | "W") => {
+        const kind = t === "E" ? "seismic" : "wind";
+        const total = bothWays(kind, v[t].X?.total ?? 0, v[t].Y?.total ?? 0, angled.length > 0);
+        const main = (v[t].X?.total ?? 0) >= (v[t].Y?.total ?? 0) ? v[t].X : v[t].Y;
+        return { total, direct: main?.direct ?? 0, torsion: total - (main?.direct ?? 0) };
+      };
+      const [E, W] = [of("E"), of("W")];
+      per.set(id, { E: E.total, dE: E.direct, tE: E.torsion, W: W.total, dW: W.direct, tW: W.torsion });
+    }
+    if (lat.distribution !== "semirigid")
+      for (const m of angled) {
+        const r = per.get(m.id);
+        if (r) (lateral.skewed ??= {})[m.id] = { Eh: lateral.rho * r.E, W: r.W };
+      }
     for (const lf of lateral.lines) {
-      const r = per.get(lf.line.id);
-      if (!r || lf.line.storyId !== sf.storyId) continue;
+      if (lf.line.storyId !== sf.storyId) continue;
+      const own = per.get(lf.line.id);
+      const with_ =
+        lat.distribution === "semirigid" ? [] : angled.filter((m) => onLine(m, lf.line.id) && per.has(m.id));
+      if (!own && !with_.length) continue;
+      const r = { E: 0, W: 0, dE: 0, tE: 0, dW: 0, tW: 0, ...own };
+      lf.skewed = undefined;
+      if (with_.length) {
+        const part = (t: "E" | "W") => with_.reduce((a, m) => a + per.get(m.id)![t] * along(m, lf.line.dir), 0);
+        const [E, W] = [part("E"), part("W")];
+        lf.skewed = { Eh: lateral.rho * E, W };
+        Object.assign(r, { E: r.E + E, dE: r.dE + E, W: r.W + W, dW: r.dW + W });
+      }
       const rigid = { Eh: lateral.rho * r.E, W: r.W, directE: r.dE, torsionE: r.tE, directW: r.dW, torsionW: r.tW };
       const env = lat.distribution === "envelope";
       lf.rigid = rigid;

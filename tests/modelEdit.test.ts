@@ -161,7 +161,17 @@ describe("model editor: drawing a structure that designs and carries its load pa
       x1: 40 - before.x1,
       x2: 40 - before.x2!,
     });
-    expect(() => mirrorLocation(p, { id: ids.joists, k: 0 }, [0, 0], [5, 5], "new")).toThrow(/parallel/);
+    // a framing area turns with the mirror line, its corners too
+    const joists = { id: ids.joists, k: 0 };
+    const pl = p.members.find((m) => m.id === ids.joists)!.plan!;
+    const about = (q: [number, number], mode: "typical" | "new") => {
+      const r = mirrorLocation(p, joists, [0, 0], q, mode);
+      return r.project.members.find((m) => m.id === r.id)!.plan!;
+    };
+    expect(about([5, 5], "new")).toMatchObject({ x1: pl.y1, y1: pl.x1, dir: pl.dir === "X" ? "Y" : "X" });
+    expect(about([5, 5], "new").angle).toBeUndefined();
+    expect(about([Math.sqrt(3), 1], "new").angle).toBe(-30);
+    expect(() => about([5, 5], "typical")).toThrow(/use new marks/);
     expect(parsePoint(`12, 16'-6"`)).toEqual([12, 16.5]);
     expect(parsePoint("@4, -2", [1, 5])).toEqual([5, 3]);
     expect(parsePoint("@4, 0")).toBeUndefined();

@@ -17,6 +17,8 @@
  * concrete (single shear), loaded parallel to the sill grain.
  */
 
+import { bar, hookedLdh } from "./concrete";
+
 /** UNC threads per inch. */
 const THREADS: Record<string, number> = {
   "0.5": 13,
@@ -57,7 +59,19 @@ export const ANCHOR_STEELS: AnchorSteel[] = [
   { label: "ASTM F1554 Grade 36", fya: 36000, futa: 58000 },
   { label: "ASTM A307 Grade A / C", fya: 36000, futa: 60000 },
   { label: "ASTM F1554 Grade 55", fya: 55000, futa: 75000 },
+  { label: "ASTM F1554 Grade 105", fya: 105000, futa: 125000 },
 ];
+
+/** hooked vertical bars beside an anchor, half each side, as anchor reinforcement (ACI 318-19 17.5.2.1) */
+export interface AnchorBars {
+  bar: string;
+  n: number;
+  /** anchor to the bars, centre to centre, in */
+  s: number;
+  /** clear cover over the hooks at the top of the concrete, in */
+  clrTop: number;
+  fy: number;
+}
 
 export interface ConcreteAnchorInput {
   d: number;
@@ -68,6 +82,8 @@ export interface ConcreteAnchorInput {
   edges: [number, number, number, number];
   /** bearing area of the head / nut / plate, in² */
   Abrg: number;
+  /** vertical bars at the anchor in place of concrete breakout (17.5.2.1) */
+  reinf?: AnchorBars;
   fc: number;
   cracked: boolean;
   seismic: boolean;
@@ -94,6 +110,8 @@ export interface ConcreteTension {
   phiNpn: number;
   Nsb?: number;
   phiNsb?: number;
+  /** anchor reinforcement: length over the breakout surface at the bars, hook development, φA_s f_y (0: not developed) */
+  reinf?: { bars: AnchorBars; avail: number; ldh: number; As: number; phiN: number };
   seismicFactor: number;
   phiNn: number;
   governs: string;
@@ -123,12 +141,32 @@ export function anchorTension(i: ConcreteAnchorInput): ConcreteTension {
   let Nsb: number | undefined;
   let phiNsb: number | undefined;
   if (caMin < 0.4 * i.hef) {
-    Nsb = 160 * caMin * Math.sqrt(i.Abrg) * lam * Math.sqrt(i.fc);
+    // near a corner: (1 + c_a2 / c_a1) / 4, 1 ≤ c_a2 / c_a1 ≤ 3 (17.6.4.1.1)
+    const ca2 = Math.min(...(Math.min(i.edges[0], i.edges[1]) === caMin ? i.edges.slice(2) : i.edges.slice(0, 2)));
+    const corner = (1 + Math.min(3, Math.max(1, ca2 / caMin))) / 4;
+    Nsb = 160 * caMin * Math.sqrt(i.Abrg) * lam * Math.sqrt(i.fc) * corner;
     phiNsb = 0.7 * Nsb * sf;
+  }
+  let reinf: ConcreteTension["reinf"];
+  if (i.reinf) {
+    const b = bar(i.reinf.bar);
+    const rHead = Math.sqrt(i.Abrg) / 2;
+    const { ld: ldh } = hookedLdh(i.reinf.bar, i.reinf.fy, i.fc, {
+      confinedOrSpaced: false,
+      sideCover: 0,
+      lambda: lam,
+    });
+    const avail = i.hef - Math.max(0, i.reinf.s - rHead) / 1.5 - i.reinf.clrTop;
+    const As = i.reinf.n * b.A;
+    // within 0.5 h_ef of the anchor (R17.5.2.1) and developed above the breakout surface (17.5.2.1(a))
+    const ok = i.reinf.s <= 0.5 * i.hef && avail >= ldh;
+    reinf = { bars: i.reinf, avail, ldh, As, phiN: ok ? 0.75 * As * i.reinf.fy : 0 };
   }
   const cands: Array<[string, number]> = [
     ["steel (17.6.1)", phiNsa],
-    ["concrete breakout (17.6.2)", phiNcb],
+    reinf && reinf.phiN > phiNcb
+      ? ["anchor reinforcement (17.5.2.1)", reinf.phiN]
+      : ["concrete breakout (17.6.2)", phiNcb],
     ["pullout (17.6.3)", phiNpn],
   ];
   if (phiNsb !== undefined) cands.push(["side-face blowout (17.6.4)", phiNsb]);
@@ -152,6 +190,7 @@ export function anchorTension(i: ConcreteAnchorInput): ConcreteTension {
     phiNpn,
     Nsb,
     phiNsb,
+    reinf,
     seismicFactor: sf,
     phiNn: gov[1],
     governs: gov[0],

@@ -6,10 +6,15 @@
 
 import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
+import type { Project } from "@/engine/project";
+import type { FrameLevel } from "@/lib/etabs";
+import { CASE_IDS, lateralNotes, lateralTables, type LateralTable } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
+import { soilNotes, soilTables, subgrade } from "@/lib/frameSoil";
+import { NumberInput } from "../editors/fields";
 import { ExchangePanel } from "./ExchangePanel";
 
-type Tab = "compare" | "supports" | "notes" | "exchange";
+type Tab = "compare" | "lateral" | "supports" | "notes" | "exchange";
 
 export function FramePanel({
   frame,
@@ -18,17 +23,17 @@ export function FramePanel({
   onToggle,
   activeId,
   onSelect,
-  inReport,
-  onReport,
-  title = "HouseCalc frame",
+  project,
+  onProject,
+  levels,
 }: {
-  title?: string;
+  project: Project;
+  onProject?: (change: (p: Project) => Project) => void;
+  levels: FrameLevel[];
   frame?: FrameResult;
   error?: string;
   on: boolean;
   onToggle: (on: boolean) => void;
-  inReport: boolean;
-  onReport?: (on: boolean) => void;
   activeId?: string;
   onSelect: (id: string) => void;
 }) {
@@ -39,13 +44,81 @@ export function FramePanel({
   const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted";
   const cell = "border-b border-border/50 px-2 py-0.5";
   const th = "border-b border-border px-2 py-1 text-left font-semibold";
-  const report = onReport ? (
+  const report = onProject ? (
     <label className="inline-flex items-center gap-1">
-      <input type="checkbox" checked={inReport} onChange={(e) => onReport(e.target.checked)} /> Include in calculation
-      package
+      <input
+        type="checkbox"
+        checked={!!project.frameReport}
+        onChange={(e) => onProject((p) => ({ ...p, frameReport: e.target.checked }))}
+      />{" "}
+      Include in calculation package
     </label>
   ) : null;
+  const { ks, source } = subgrade(project);
+  const springs = onProject ? (
+    <span className="inline-flex items-center gap-1">
+      <label className="inline-flex items-center gap-1">
+        <input
+          type="checkbox"
+          checked={!!project.footingSprings}
+          onChange={(e) => onProject((p) => ({ ...p, footingSprings: e.target.checked || undefined }))}
+        />{" "}
+        Footings on soil springs
+      </label>
+      {project.footingSprings ? (
+        <label className="inline-flex items-center gap-1" title={`k_s = ${fmt(ks, 1)} lb/in³, ${source}`}>
+          k_s
+          <span className="w-16">
+            <NumberInput
+              value={project.criteria.soil.ks}
+              allowEmpty
+              late
+              min={1}
+              onChange={(v) =>
+                onProject((p) => ({
+                  ...p,
+                  criteria: { ...p.criteria, soil: { ...p.criteria.soil, ks: v || undefined } },
+                }))
+              }
+            />
+          </span>
+          lb/in³{project.criteria.soil.ks ? "" : ` (empty: ${fmt(ks, 1)} from the soil bearing value)`}
+        </label>
+      ) : null}
+    </span>
+  ) : null;
   const row = (id: string | undefined) => `cursor-pointer hover:bg-muted ${id && id === activeId ? "bg-blue-50" : ""}`;
+
+  const table = (t: LateralTable) => (
+    <table key={t.title} className="w-full border-collapse text-xs">
+      <caption className="px-2 pb-0.5 text-left font-semibold">{t.title}</caption>
+      <thead>
+        <tr>
+          {t.head.map((h, i) => (
+            <th key={i} className={th}>
+              {h}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {t.rows.map((q, i) => (
+          <tr key={i} className={q.id ? row(q.id) : ""} onClick={() => q.id && onSelect(q.id)}>
+            {q.cells.map((c, j) => (
+              <td key={j} className={cell}>
+                {c}
+              </td>
+            ))}
+            {q.pass === undefined ? null : (
+              <td className={`${cell} font-semibold ${q.pass ? "text-green-700" : "text-red-700"}`}>
+                {q.pass ? "OK" : "FAIL"}
+              </td>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 
   if (!on)
     return (
@@ -55,10 +128,12 @@ export function FramePanel({
           Run 3D frame analysis
         </button>
         {report}
+        {springs}
         <span className="text-muted-foreground">
           Solves the whole structure at once (direct stiffness, 6 DOF per node, as ETABS / STAAD.Pro frames): beams
-          continuous over their supports, posts, walls as stud piers, footings as supports, connected by the plan
-          geometry. Results replace the member diagrams in the Results view and are compared with each member's design.
+          continuous over their supports, posts, walls as stud piers, footings as supports or on soil springs, connected
+          by the plan geometry. Results replace the member diagrams in the Results view and are compared with each
+          member's design.
         </span>
       </div>
     );
@@ -68,9 +143,7 @@ export function FramePanel({
   const rows = (frame?.compare ?? []).filter(
     (c) => !only || Math.abs(c.design) < 1 || Math.abs(c.frame - c.design) > 0.05 * Math.abs(c.design),
   );
-  const types = (["D", "L", "Lr", "S"] as const).filter((t) =>
-    frame?.footings.some((f) => Math.abs(f.byType[t]) > 0.5),
-  );
+  const types = CASE_IDS.filter((t) => frame?.footings.some((f) => Math.abs(f.byType[t]) > 0.5));
   const extra = m?.supports.filter((s) => s.why !== "footing") ?? [];
   const translational = frame?.sol.auto.filter((a) => a.dof < 3) ?? [];
 
@@ -81,6 +154,9 @@ export function FramePanel({
         <div className="inline-flex overflow-hidden rounded-md border border-border">
           <button type="button" className={seg(tab === "compare")} onClick={() => setTab("compare")}>
             Design vs frame ({frame?.compare.length ?? 0})
+          </button>
+          <button type="button" className={seg(tab === "lateral")} onClick={() => setTab("lateral")}>
+            Wind and seismic
           </button>
           <button type="button" className={seg(tab === "supports")} onClick={() => setTab("supports")}>
             Supports ({(frame?.footings.length ?? 0) + extra.length})
@@ -96,6 +172,7 @@ export function FramePanel({
           Back to member designs
         </button>
         {report}
+        {springs}
         {tab === "compare" ? (
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> only differences over
@@ -120,7 +197,7 @@ export function FramePanel({
       {frame ? (
         <div className="max-h-80 overflow-auto">
           {tab === "exchange" ? (
-            <ExchangePanel frame={frame} title={title} />
+            <ExchangePanel frame={frame} title={project.info.name || "HouseCalc frame"} levels={levels} />
           ) : tab === "compare" ? (
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 bg-card">
@@ -163,18 +240,49 @@ export function FramePanel({
                 ))}
               </tbody>
             </table>
+          ) : tab === "lateral" ? (
+            frame.lateral ? (
+              <div className="space-y-2">
+                {lateralTables(frame.lateral, frame.footings).map(table)}
+                <ul className="list-disc pl-5 text-xs">
+                  {lateralNotes(frame.lateral).map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p className="text-xs">
+                No wind or seismic in the frame yet: draw shear walls in the Model tab. Their forces come from the
+                Lateral tab (switched on with the first shear wall) and act here as overturning on the beams, posts and
+                footings under them.
+              </p>
+            )
           ) : tab === "supports" ? (
             <>
+              {frame.soil ? (
+                <div className="mb-2 space-y-2">
+                  {soilTables(frame.soil).map(table)}
+                  <ul className="list-disc pl-5 text-xs">
+                    {soilNotes(m!.soil!, frame.soil).map((n) => (
+                      <li key={n}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <table className="w-full border-collapse text-xs">
                 <thead className="sticky top-0 bg-card">
                   <tr>
-                    {["Footing", ...types.map((t) => `${t} (lb)`), "Max down ASD (lb)", "Through links (lb)"].map(
-                      (h) => (
-                        <th key={h} className={th}>
-                          {h}
-                        </th>
-                      ),
-                    )}
+                    {[
+                      "Footing",
+                      ...types.map((t) => `${t} (lb)`),
+                      "Max down, gravity ASD (lb)",
+                      "Through links (lb)",
+                      "All ASD combinations (lb)",
+                    ].map((h) => (
+                      <th key={h} className={th}>
+                        {h}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -193,6 +301,9 @@ export function FramePanel({
                         {fmt(f.asd, 0)} ({f.combo})
                       </td>
                       <td className={cell}>{fmt(f.design, 0)}</td>
+                      <td className={cell}>
+                        {fmt(f.all.min, 0)} to {fmt(f.all.max, 0)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -221,14 +332,16 @@ export function FramePanel({
               ))}
               <li>
                 Members: beams (continuous along their design span, pinned ends), posts and columns (pinned), walls as
-                stud piers at ≤ 4 ft and every bearing under a top-plate chain (the header over openings), footings as
-                pinned supports. Section properties from the member sizes (wood E from the design where available, else
-                1,600,000 psi; studs 1,400,000 psi; steel 29,000 ksi).
+                stud piers at ≤ 4 ft (≤ 2 ft on a footing on soil springs) and every bearing under a top-plate chain
+                (the header over openings), footings as {frame.soil ? "beams on soil springs" : "pinned supports"}.
+                Section properties from the member sizes (wood E from the design where available, else 1,600,000 psi;
+                studs 1,400,000 psi; steel 29,000 ksi).
               </li>
               <li>
-                Comparison: member design and frame with the same ASD combinations and no live-load patterning; the
-                member design ignores support settlement, the frame includes it (absolute deflections). Strip footing
-                loads through links take the peak plf over the whole length; the frame takes the actual distribution.
+                Comparison: member design and frame with the same gravity ASD combinations and no live-load patterning;
+                the member design ignores support settlement, the frame includes it (absolute deflections). Strip
+                footing loads through links take the peak plf over the whole length; the frame takes the actual
+                distribution.
               </li>
               <li>
                 {frame.sol.auto.filter((a) => a.dof >= 3).length} rotations with no stiffness (pinned member ends) were

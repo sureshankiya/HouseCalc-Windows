@@ -5,6 +5,7 @@
  *  - DOFs: UX, UY (in) and RZ (rad) of each diaphragm at its centre of mass.
  *  - Each wall line is a spring of the secant stiffness k of its shear walls (Σ Q_E / δ_xe).
  *    It acts along the line between the diaphragm above and the diaphragm or base below.
+ *    A shear wall at an angle to X and Y is a spring of its own, along its own axis.
  *  - Modal: K φ = ω² M φ. Story mass m = W / g. Polar inertia m (Lx² + Ly²) / 12, uniform plan.
  *    Results are periods and effective modal mass ratios.
  *  - Static cases:
@@ -19,7 +20,8 @@
  * Units: lb, in, rad, s; plan positions ft.
  */
 
-import type { Dir } from "./analysis";
+import type { Dir, PlanRect } from "./analysis";
+import { axisOf, type RigidLine } from "./rigid";
 
 export interface BuildingStory {
   id: string;
@@ -30,6 +32,8 @@ export interface BuildingStory {
   W: number;
   /** centre of mass, ft */
   cm: { x: number; y: number };
+  /** the diaphragm above, where it is not the whole plan */
+  plan?: PlanRect;
   /** ELF force at the level, strength level (Q_E), lb */
   Fx: number;
   /** wind force at the level, strength level, lb */
@@ -47,7 +51,11 @@ export interface BuildingLine {
   pos: number;
   /** secant stiffness, lb/in */
   k: number;
+  skew?: RigidLine["skew"];
 }
+/** share of a line's stiffness in a direction, and its plan position for it, ft */
+const part = (l: BuildingLine, d: Dir) => axisOf(l)[d === "X" ? 0 : 1] ** 2;
+const posIn = (l: BuildingLine, d: Dir) => (l.skew ? (d === "X" ? l.skew.at.y : l.skew.at.x) : l.pos);
 
 export interface BuildingInput {
   /** bottom story first */
@@ -216,12 +224,12 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
   const N = S.length;
   const n = 3 * N;
   if (!N) throw new Error("Building analysis: no stories");
-  const { Lx, Ly } = inp.plan;
+  const plans = S.map((s) => s.plan ?? { x: 0, y: 0, ...inp.plan });
   const at = new Map(S.map((s, i) => [s.id, i]));
   const lines = inp.lines.filter((l) => at.has(l.storyId) && l.k > 0);
   for (const s of S)
     for (const d of ["X", "Y"] as Dir[])
-      if (!lines.some((l) => l.storyId === s.id && l.dir === d))
+      if (!lines.some((l) => l.storyId === s.id && part(l, d) > 0.01))
         throw new Error(`Building analysis: ${s.name} has no ${d}-direction wall line with a designed shear wall`);
 
   /** coefficients of the displacement along dir of the point (x, y) of diaphragm s (base: none) */
@@ -247,14 +255,17 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
   const addOuter = (K: number[][], a: number[], k: number) => {
     for (let i = 0; i < n; i++) if (a[i]) for (let j = 0; j < n; j++) if (a[j]) K[i][j] += k * a[i] * a[j];
   };
-  const lineVec = (l: BuildingLine) =>
-    l.dir === "X" ? rel(at.get(l.storyId)!, "X", 0, l.pos) : rel(at.get(l.storyId)!, "Y", l.pos, 0);
+  const lineVec = (l: BuildingLine) => {
+    const [c, s] = axisOf(l);
+    const [x, y] = [rel(at.get(l.storyId)!, "X", 0, posIn(l, "X")), rel(at.get(l.storyId)!, "Y", posIn(l, "Y"), 0)];
+    return x.map((v, i) => c * v + s * y[i]);
+  };
 
   const K = Array.from({ length: n }, () => new Array(n).fill(0));
   for (const l of lines) addOuter(K, lineVec(l), l.k);
 
   // P-delta geometric stiffness: P_x / h_sx on each story's relative translation and twist
-  const r2 = ((Lx * Lx + Ly * Ly) / 12) * 144;
+  const r2 = plans.map((q) => ((q.Lx * q.Lx + q.Ly * q.Ly) / 12) * 144);
   const KG = Array.from({ length: n }, () => new Array(n).fill(0));
   const Px = S.map((_, i) => S.slice(i).reduce((a, s) => a + s.P, 0));
   S.forEach((s, i) => {
@@ -264,21 +275,21 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
     const a = new Array(n).fill(0);
     a[3 * i + 2] = 1;
     if (i > 0) a[3 * i - 1] = -1;
-    addOuter(KG, a, kg * r2);
+    addOuter(KG, a, kg * r2[i]);
   });
   const K2 = K.map((r, i) => r.map((v, j) => v - KG[i][j]));
 
   // modal analysis
-  const mass = S.flatMap((s) => {
+  const mass = S.flatMap((s, i) => {
     const m = s.W / G;
-    return [m, m, m * r2];
+    return [m, m, m * r2[i]];
   });
   if (mass.some((m) => !(m > 0))) throw new Error("Building analysis: every level needs a seismic weight");
   const iS = mass.map((m) => 1 / Math.sqrt(m));
   const A = K.map((r, i) => r.map((v, j) => v * iS[i] * iS[j]));
   const eig = jacobiEigen(A);
   const totM = S.reduce((a, s) => a + s.W / G, 0);
-  const totJ = S.reduce((a, s) => a + (s.W / G) * r2, 0);
+  const totJ = S.reduce((a, s, i) => a + (s.W / G) * r2[i], 0);
   const order = eig.values.map((_, i) => i).sort((a, b) => eig.values[a] - eig.values[b]);
   if (eig.values[order[0]] <= 1e-9 * Math.max(...eig.values))
     throw new Error("Building analysis: the lateral system is unstable (a story cannot resist torsion)");
@@ -308,10 +319,10 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
       // offset of the force from the centre of mass, perpendicular to dir
       const off =
         d.kind === "seismic"
-          ? d.sign * 0.05 * (d.dir === "X" ? Ly : Lx)
+          ? d.sign * 0.05 * (d.dir === "X" ? plans[i].Ly : plans[i].Lx)
           : d.dir === "X"
-            ? Ly / 2 - s.cm.y
-            : Lx / 2 - s.cm.x;
+            ? plans[i].y + plans[i].Ly / 2 - s.cm.y
+            : plans[i].x + plans[i].Lx / 2 - s.cm.x;
       if (i === N - 1) ecc = off;
       if (d.dir === "X") {
         P[3 * i] += F;
@@ -329,10 +340,12 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
     } catch {
       u2 = undefined;
     }
-    const edgesOf = (i: number, v: number[]): [number, number] =>
-      d.dir === "X"
-        ? [dotv(rel(i, "X", 0, 0), v), dotv(rel(i, "X", 0, Ly), v)]
-        : [dotv(rel(i, "Y", 0, 0), v), dotv(rel(i, "Y", Lx, 0), v)];
+    const edgesOf = (i: number, v: number[]): [number, number] => {
+      const { x, y, Lx, Ly } = plans[i];
+      return d.dir === "X"
+        ? [dotv(rel(i, "X", 0, y), v), dotv(rel(i, "X", 0, y + Ly), v)]
+        : [dotv(rel(i, "Y", x, 0), v), dotv(rel(i, "Y", x + Lx, 0), v)];
+    };
     const stories = S.map((s, i): StoryResponse => {
       const edges = edgesOf(i, u);
       const avg = (edges[0] + edges[1]) / 2;
@@ -398,14 +411,14 @@ export function analyseBuilding(inp: BuildingInput): BuildingResult {
 
   const rigidity = S.map((s) => {
     const ls = lines.filter((l) => l.storyId === s.id);
-    const sum = (d: Dir, f: (l: BuildingLine) => number) => ls.filter((l) => l.dir === d).reduce((a, l) => a + f(l), 0);
+    const sum = (d: Dir, f: (l: BuildingLine) => number) => ls.reduce((a, l) => a + part(l, d) * f(l), 0);
     const kX = sum("X", (l) => l.k);
     const kY = sum("Y", (l) => l.k);
     return {
       storyId: s.id,
       kX,
       kY,
-      cr: { x: sum("Y", (l) => l.k * l.pos) / kY, y: sum("X", (l) => l.k * l.pos) / kX },
+      cr: { x: sum("Y", (l) => l.k * posIn(l, "Y")) / kY, y: sum("X", (l) => l.k * posIn(l, "X")) / kX },
     };
   });
 

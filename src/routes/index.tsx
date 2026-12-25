@@ -1,23 +1,24 @@
 import {
   BookOpen,
+  BookCopy,
   BookText,
   Box,
   Briefcase,
   Building2,
   ClipboardList,
-  Copy,
   DraftingCompass,
   FileCode2,
   FileDown,
   FileInput,
   FileOutput,
+  FileUp,
   FilePlus2,
   FileText,
   FileType,
   Files,
   FolderOpen,
   Home,
-  Layers,
+  Import,
   LayoutGrid,
   ListTree,
   NotebookText,
@@ -29,9 +30,7 @@ import {
   Save,
   ScanText,
   ShieldCheck,
-  SlidersHorizontal,
   Table2,
-  Trash2,
   Undo2,
   Weight,
   Wind,
@@ -43,7 +42,15 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
-import { buildPackage, frameAvailable, validationItems } from "@/components/report/package";
+import { hillsideHouseProject } from "@/lib/hillsideHouse";
+import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
+import {
+  buildPackage,
+  frameAvailable,
+  modelAvailable,
+  validationItems,
+  type ReportFormat,
+} from "@/components/report/package";
 import { MemberEditor } from "@/components/editors/MemberEditor";
 import {
   AssembliesPanel,
@@ -63,16 +70,23 @@ import { DrawingsPanel } from "@/components/drawings/DrawingsPanel";
 import { PlanSheets } from "@/components/drawings/PlanSheets";
 import { followSizes } from "@/lib/modelFollow";
 import { ModelView } from "@/components/model/ModelView";
+import { ModelRibbon } from "@/components/model/ModelRibbon";
+import { useModelTools } from "@/components/model/modelTools";
+import { ImportDialog } from "@/components/editors/ImportDialog";
+import { NewProjectDialog } from "@/components/editors/NewProjectDialog";
+import { exchangeFile, type ExchangeFormat } from "@/lib/etabs";
+import { analyseFrame } from "@/lib/frameModel";
+import { buildModel3D } from "@/lib/model3d";
+import { levelRows } from "@/lib/modelEdit";
 import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
 import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
-import { reportFileName } from "@/lib/exportLayout";
+import { jobFileName, reportFileName } from "@/lib/exportLayout";
 import { CheckCommand, Command, RibbonGroup, RibbonTabs, SmallCommand, Stack } from "@/components/shell/Ribbon";
 import { MemberHeader, ResultsTable, StatusBar } from "@/components/shell/Docks";
 import { getCycle } from "@/engine/core/codes";
 import {
-  applyOfficeDefaults,
   designProject,
   duplicateMember,
   exampleProject,
@@ -82,9 +96,7 @@ import {
   deckExampleProject,
   fileNameFor,
   loadLocal,
-  loadOffice,
   newMemberSpec,
-  newProject,
   parseProject,
   saveLocal,
   serializeProject,
@@ -141,6 +153,21 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
     text: "215 Paden Drive ADU loaded (3D model from S-1, S-2, S-3).",
   },
   {
+    label: "Two-story",
+    title: "Two-story house on bearing walls, shear walls and strip footings, drawn in 3D",
+    make: twoStoryHouseProject,
+    model: true,
+    text: "Two-story house loaded (3D model on bearing walls, shear walls and strip footings).",
+  },
+  {
+    label: "Hillside",
+    title:
+      "Two-story house on a hillside with every member type: basement, crawl space, hip roof, deck, concrete garage, steel workshop",
+    make: hillsideHouseProject,
+    model: true,
+    text: "Hillside house loaded (3D model of the house, the garage and terrace, and the workshop).",
+  },
+  {
     label: "Truss check",
     title: "130 East Lincoln 45 ft truss, designed in HouseCalc",
     make: eastLincolnTrussProject,
@@ -164,11 +191,14 @@ function Index() {
     cur: project,
   });
   const [, setHistTick] = useState(0);
+  /** counts the projects opened: the 3D view starts afresh for each */
+  const [openNo, setOpenNo] = useState(0);
   /** a different project (new, open, example): history starts over */
   const setProject = (p: Project) => {
     hist.current = { past: [], future: [], t: 0, cur: p };
     setRawProject(p);
     setHistTick((n) => n + 1);
+    setOpenNo((n) => n + 1);
   };
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
@@ -179,6 +209,8 @@ function Index() {
     text: "Example house loaded — use New or Open to start your own project.",
   });
   const [ribbon, setRibbon] = useState<RibbonTab>("home");
+  const tools = useModelTools(project);
+  const [dialog, setDialog] = useState<"new" | "importModel">();
   const [panel, setPanel] = useState<Panel>("members");
   /** docks shown: navigator, properties, results (narrow windows start with the view alone) */
   const [docks, setDocks] = useState({ left: true, right: true, bottom: false });
@@ -192,6 +224,8 @@ function Index() {
     setDocks((d) => ({ ...d, left: true }));
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  /** the project as last saved or opened; undefined: restored from the browser, maybe never saved */
+  const saved = useRef<Project | undefined>(project);
   const [mdDialog, setMdDialog] = useState<"import" | "export">();
   const [exporting, setExporting] = useState<"pdf" | "docx">();
   const [mdInitial, setMdInitial] = useState<{ text: string; name: string }>();
@@ -202,10 +236,11 @@ function Index() {
 
   // restore the autosaved project after mount (browser storage is not available during SSR)
   useEffect(() => {
-    const saved = loadLocal();
-    if (saved) {
-      setProject(saved);
-      setActiveId(saved.members[0]?.id);
+    const last = loadLocal();
+    if (last) {
+      setProject(last);
+      saved.current = undefined;
+      setActiveId(last.members[0]?.id);
       setMessage({ tone: "info", text: "Restored your last project from this browser." });
     }
     setLoaded(true);
@@ -297,12 +332,47 @@ function Index() {
     setSheetKey(`m-${id}`);
     setMode((m) => (m === "model" ? m : "sheet"));
   };
-  /** a different project: back to its cover, first member open */
-  const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null) => {
+  /** ask before a different project replaces changes that are in no file */
+  const mayReplace = () =>
+    hist.current.cur === saved.current ||
+    window.confirm(
+      `"${hist.current.cur.info.name || "This project"}" has changes that are not saved to a file. Close it without saving?`,
+    );
+  /** a different project: back to its cover, first member open; false when the open one is kept */
+  const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null): boolean => {
+    if (!mayReplace()) return false;
     setProject(p);
+    saved.current = p;
+    tools.setEdState((x) => ({ ...x, tool: "select", sel: undefined, more: [] }));
     setActiveId(first ?? undefined);
     setSheetKey("cover");
     setMessage({ tone: "info", text });
+    return true;
+  };
+  /** the Model tab over the 3D view, ready to draw */
+  const openModel = () => {
+    setRibbon("model");
+    setMode("model");
+    tools.setEditing(true);
+  };
+  const exportModel = (k: ExchangeFormat) => {
+    try {
+      const frame = analyseFrame(project, design);
+      const levels = levelRows(project, buildModel3D(project, design)?.datums);
+      const { name, text } = exchangeFile(k, frame, project.info.name || "HouseCalc frame", levels);
+      saveFile(name, text, "text/plain").then((o) => {
+        const m = saveMessage(name, o);
+        setMessage({
+          ...m,
+          text: `${m.text} ${frame.model.nodes.length} joints and ${frame.model.els.length} members${k === "e2k" ? "; in ETABS: File › Import › ETABS .e2k Text File" : ""}.`,
+        });
+      });
+    } catch (e) {
+      setMessage({
+        tone: "error",
+        text: `Nothing exported: ${e instanceof Error ? e.message : String(e)}. The export is the 3D frame, so draw beams and posts or bearing walls on the Model tab first.`,
+      });
+    }
   };
   const updateMember = (m: MemberSpec) =>
     set((p) => ({ ...p, members: p.members.map((x) => (x.id === m.id ? m : x)) }));
@@ -314,9 +384,7 @@ function Index() {
         setMessage({ tone: "error", text: `Could not open ${f.name}: ${r.errors.join("; ")}` });
         return;
       }
-      setProject(r.project);
-      setActiveId(r.project.members[0]?.id);
-      setSheetKey("cover");
+      if (!load(r.project, "")) return;
       setMessage(
         r.warnings.length
           ? {
@@ -330,7 +398,10 @@ function Index() {
 
   function saveProject() {
     const name = fileNameFor(project);
-    saveFile(name, serializeProject(project), "application/json").then((o) => setMessage(saveMessage(name, o)));
+    saveFile(name, serializeProject(project), "application/json").then((o) => {
+      if (o === "saved" || o === "zipped") saved.current = project;
+      setMessage(saveMessage(name, o));
+    });
   }
 
   function printBlocked(): boolean {
@@ -372,7 +443,7 @@ function Index() {
 
   async function exportDxf() {
     if (printBlocked() || exporting) return;
-    const name = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "-schedules.dxf");
+    const name = `${jobFileName(deferred)}-schedules.dxf`;
     try {
       const text = await (await import("@/lib/dxf")).scheduleDxf(deferred, design, entries);
       setMessage(saveMessage(name, await saveFile(name, text, "application/dxf")));
@@ -381,10 +452,10 @@ function Index() {
     }
   }
 
-  /** the framing plans drawn from the 3D model, numbered as in the permit set */
+  /** the framing plans and building sections drawn from the 3D model, numbered as in the permit set */
   async function exportPlans() {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
+    const base = jobFileName(deferred);
     const name = `${base}-framing-plans.dxf`;
     try {
       const text = (await import("@/lib/dxf")).framingPlansDxf(deferred, design, info);
@@ -395,17 +466,19 @@ function Index() {
   }
 
   /** one of the drawing-set DXFs; all three share the set's sheet numbers, drawing index and detail references */
-  async function exportSet(what: "set" | "notes" | "details") {
+  async function exportSet(what: "set" | "notes" | "details", kind: "pdf" | "dxf" = "dxf") {
     if (printBlocked() || exporting) return;
-    const base = reportFileName(deferred, "html").replace(/-(calculations|summary)\.html$/, "");
-    let name = `${base}-permit-set.dxf`;
+    const base = jobFileName(deferred);
+    let name = `${base}-permit-set.${kind}`;
+    if (what === "set") setMessage({ tone: "info", text: `Preparing ${name}…` });
     try {
       const dxf = await import("@/lib/dxf");
       const tables = await dxf.scheduleTables(deferred, design, entries);
       const set = dxf.planPermitSet(deferred, design, tables);
       const file = (no: string) => no.replace(/[^\w.-]+/g, "");
-      let text: string;
-      if (what === "notes") {
+      let text: string | Uint8Array;
+      if (kind === "pdf") text = await (await import("@/lib/drawingsPdf")).drawingsPdf(set, info);
+      else if (what === "notes") {
         name = `${base}-${file(set.notes.sheetNo)}-general-notes.dxf`;
         text = dxf.generalNotesDxf(set.notes, info);
       } else if (what === "details") {
@@ -418,13 +491,13 @@ function Index() {
           set.detailNumbers[0],
         );
       } else text = dxf.permitSetDxf(deferred, design, tables, info);
-      const saved = saveMessage(name, await saveFile(name, text, "application/dxf"));
+      const saved = saveMessage(name, await saveFile(name, text, `application/${kind}`));
       setMessage(
         what === "set"
           ? {
               ...saved,
-              text: `${saved.text} Sheets: ${set.sheets
-                .filter((x) => x.kind !== "plan")
+              text: `${saved.text} Sheets: ${dxf
+                .setSheets(set)
                 .map((x) => x.number)
                 .join(", ")}.`,
             }
@@ -476,18 +549,21 @@ function Index() {
     setTimeout(() => window.print(), 150);
   }
 
-  const setFormat = (f: "full" | "summary") => {
+  const setFormat = (f: ReportFormat) => {
     set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, format: f } } }));
     setMode("package");
   };
   const views: [Mode, string][] = [
     ["model", "3D model"],
     ["sheet", "Calculation sheet"],
-    ["package", `${format === "summary" ? "Summary report" : "Full package"} (${reportEntries.length})`],
+    [
+      "package",
+      `${{ full: "Full package", typical: "Typical package", summary: "Summary report" }[format]} (${reportEntries.length})`,
+    ],
     ["plans", "Drawings"],
   ];
-  const panelCommand = (k: Panel, icon: LucideIcon, label: string) => (
-    <Command
+  const panelCommand = (k: Panel, icon: LucideIcon, label: string, Button = Command) => (
+    <Button
       icon={icon}
       label={label}
       title={PANEL_NAME[k]}
@@ -495,11 +571,6 @@ function Index() {
       onClick={() => openPanel(k)}
     />
   );
-  const removeActive = () => {
-    if (!active || !window.confirm(`Delete member ${active.mark}, its design and its links?`)) return;
-    set((p) => removeMember(p, active.id));
-    setActiveId(undefined);
-  };
   const duplicate = (m: MemberSpec) => {
     const c = duplicateMember(project, m);
     set((p) => ({ ...p, members: [...p.members, c] }));
@@ -563,6 +634,7 @@ function Index() {
           tab={ribbon}
           onTab={(k) => {
             setRibbon(k);
+            tools.setEditing(k === "model");
             if (k === "model") setMode("model");
             if (k === "report") setMode("package");
             if (k === "drawings") setMode("plans");
@@ -575,17 +647,36 @@ function Index() {
                 <Command
                   icon={FilePlus2}
                   label="New"
-                  title="New project from your office defaults"
-                  onClick={() => {
-                    const office = loadOffice();
-                    load(
-                      applyOfficeDefaults(newProject(), office),
-                      office.defaults ? "New project started from your office defaults." : "New project started.",
-                    );
-                  }}
+                  title="New project: name, grid and stories, with your office defaults"
+                  onClick={() => setDialog("new")}
                 />
                 <Command icon={FolderOpen} label="Open…" onClick={() => fileRef.current?.click()} />
                 <Command icon={Save} label="Save" onClick={saveProject} />
+              </RibbonGroup>
+              <RibbonGroup name="STAAD.Pro · ETABS · SAP2000">
+                <Command
+                  icon={Import}
+                  label="Import model…"
+                  title="Make HouseCalc members from a STAAD.Pro (.std) or ETABS (.e2k, .$et) model"
+                  onClick={() => setDialog("importModel")}
+                />
+                <Stack>
+                  {(
+                    [
+                      ["std", "Export to STAAD.Pro", "STAAD.Pro input file (.std)"],
+                      ["e2k", "Export to ETABS", "ETABS text file (.e2k)"],
+                      ["s2k", "Export to SAP2000", "SAP2000 text file (.s2k)"],
+                    ] as const
+                  ).map(([k, label, title]) => (
+                    <SmallCommand
+                      key={k}
+                      icon={FileUp}
+                      label={label}
+                      title={`${title}: geometry, sections, releases, supports, loads and combinations of the 3D model`}
+                      onClick={() => exportModel(k)}
+                    />
+                  ))}
+                </Stack>
               </RibbonGroup>
               <RibbonGroup name="Build">
                 {panelCommand("wizard", Home, "House wizard")}
@@ -606,7 +697,7 @@ function Index() {
                 />
               </RibbonGroup>
               <RibbonGroup name="Sample projects">
-                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3)].map((col, i) => (
+                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3, 6), EXAMPLES.slice(6)].map((col, i) => (
                   <Stack key={i}>
                     {col.map((x) => (
                       <SmallCommand
@@ -615,9 +706,13 @@ function Index() {
                         label={x.label}
                         title={x.title}
                         onClick={() => {
-                          const p = x.make();
-                          load(p, x.text, x.model ? null : undefined);
-                          if (x.model) setMode("model");
+                          setMessage({ tone: "info", text: `Building ${x.label}…` });
+                          // the message first: a drawn house takes a few seconds
+                          setTimeout(() => {
+                            const p = x.make();
+                            load(p, x.text, x.model ? null : undefined);
+                            if (x.model) setMode("model");
+                          }, 30);
                         }}
                       />
                     ))}
@@ -631,40 +726,27 @@ function Index() {
             </>
           ) : ribbon === "model" ? (
             <>
-              <RibbonGroup name="Setup">
-                {panelCommand("levels", Layers, "Levels")}
-                {panelCommand("wizard", Home, "House wizard")}
-              </RibbonGroup>
-              <RibbonGroup name="Members">
-                {panelCommand("members", ListTree, "Members")}
-                <Stack>
-                  <SmallCommand
-                    icon={Copy}
-                    label="Duplicate"
-                    title="Duplicate the selected member (next mark)"
-                    disabled={!active}
-                    onClick={() => active && duplicate(active)}
-                  />
-                  <SmallCommand
-                    icon={Trash2}
-                    label="Delete"
-                    title="Delete the selected member"
-                    disabled={!active}
-                    onClick={removeActive}
-                  />
-                  <SmallCommand
-                    icon={SlidersHorizontal}
-                    label="Properties"
-                    title="Properties of the selected member"
-                    on={docks.right}
-                    onClick={() => toggle("right")}
-                  />
-                </Stack>
-              </RibbonGroup>
-              <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
-                Draw, move, copy, array and mirror members with Edit model in the 3D view; view, colour and section
-                tools are on its toolbar.
-              </div>
+              <ModelRibbon
+                tools={{
+                  ...tools,
+                  use: (t) => {
+                    setMode("model");
+                    tools.use(t);
+                  },
+                  draw: (k) => {
+                    setMode("model");
+                    tools.draw(k);
+                  },
+                }}
+                extra={panelCommand("wizard", Home, "House wizard")}
+                sizing={panelCommand("sizing", Ruler, "Size failing", SmallCommand)}
+                hasMembers={project.members.some((m) => m.plan)}
+                properties={{ on: docks.right, toggle: () => toggle("right") }}
+                members={{
+                  on: docks.left && panel === "members",
+                  toggle: () => (docks.left && panel === "members" ? toggle("left") : openPanel("members")),
+                }}
+              />
             </>
           ) : ribbon === "loads" ? (
             <>
@@ -707,7 +789,7 @@ function Index() {
               </RibbonGroup>
               <RibbonGroup name="Design">{panelCommand("sizing", Ruler, "Size failing")}</RibbonGroup>
               <div className="flex max-w-[420px] items-center px-3 text-[11px] leading-snug text-muted-foreground">
-                Members are re-analysed on every change. Moment, shear, deflection and utilisation contours, and the 3D
+                Members are re-analyzed on every change. Moment, shear, deflection and utilization contours, and the 3D
                 frame solver, are in the Results mode of the 3D view.
               </div>
             </>
@@ -722,6 +804,13 @@ function Index() {
                   onClick={() => setFormat("full")}
                 />
                 <Command
+                  icon={BookCopy}
+                  label="Typical"
+                  title="One step-by-step calculation per design: members of the same section and material share the sheet of the one with the highest D/C"
+                  on={format === "typical"}
+                  onClick={() => setFormat("typical")}
+                />
+                <Command
                   icon={FileText}
                   label="Summary"
                   title="Short report: criteria, member summary, one result card per member, schedules"
@@ -729,13 +818,24 @@ function Index() {
                   onClick={() => setFormat("summary")}
                 />
               </RibbonGroup>
-              <RibbonGroup name="Add to the full report">
+              <RibbonGroup name="Add to the report">
                 <Stack>
+                  <CheckCommand
+                    label="3D structural model"
+                    title={
+                      modelAvailable(project)
+                        ? "Full and summary report: the 3D model with its bearing walls, shear walls and foundation"
+                        : "Place at least two walls, beams or posts on plan (3D model tab) to include the 3D structural model"
+                    }
+                    disabled={!modelAvailable(project)}
+                    checked={project.modelReport !== false && modelAvailable(project)}
+                    onChange={(v) => set((p) => ({ ...p, modelReport: v }))}
+                  />
                   <CheckCommand
                     label="3D frame analysis"
                     title={
                       frameAvailable(project)
-                        ? "Add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
+                        ? "Full report: add the 3D frame analysis section (model, diagrams, reactions, design vs frame) to the calculation package"
                         : "Place at least two beams or posts on plan (3D model tab) to include the 3D frame analysis"
                     }
                     disabled={!frameAvailable(project)}
@@ -746,12 +846,23 @@ function Index() {
                     label="3D lateral analysis"
                     title={
                       project.lateral?.enabled
-                        ? "Add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
+                        ? "Full report: add the building lateral analysis (3D rigid-diaphragm model: modal periods, story drift, torsion, P-delta) to the calculation package"
                         : "Enable the lateral analysis (Loads & criteria tab) to include the building lateral analysis"
                     }
                     disabled={!project.lateral?.enabled}
                     checked={!!project.buildingReport && !!project.lateral?.enabled}
                     onChange={(v) => set((p) => ({ ...p, buildingReport: v }))}
+                  />
+                </Stack>
+                <Stack>
+                  <CheckCommand
+                    label="Frame input listing"
+                    title="With the 3D frame analysis: list every node and element with its properties, as in a frame program's output"
+                    disabled={!project.frameReport || !frameAvailable(project)}
+                    checked={!!project.info.report?.frameInput}
+                    onChange={(v) =>
+                      set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, frameInput: v } } }))
+                    }
                   />
                 </Stack>
               </RibbonGroup>
@@ -784,6 +895,12 @@ function Index() {
             <>
               <RibbonGroup name="Permit set">
                 <Command
+                  icon={FileText}
+                  label="Permit set (PDF)"
+                  title="The drawing set as a PDF, ARCH D (36 x 24) at full size: the same sheets as the DXF"
+                  onClick={() => void exportSet("set", "pdf")}
+                />
+                <Command
                   icon={Files}
                   label="Permit set (DXF)"
                   title="The drawing set in one DXF: S0 general notes, details sheets and schedule sheets, numbered on from the plan sheets in the drawing index; the index and the detail references in the schedules are filled in"
@@ -793,8 +910,8 @@ function Index() {
               <RibbonGroup name="Single sheets (DXF)">
                 <Command
                   icon={LayoutGrid}
-                  label="Framing plans"
-                  title="Framing plans drawn from the 3D model"
+                  label="Plans & sections"
+                  title="Framing plans and building sections drawn from the 3D model"
                   onClick={() => void exportPlans()}
                 />
                 <Command
@@ -846,6 +963,28 @@ function Index() {
           }}
         />
       </header>
+      {dialog === "new" ? (
+        <NewProjectDialog
+          onClose={() => setDialog(undefined)}
+          onImport={() => setDialog("importModel")}
+          onDone={(p, grid) => {
+            if (!load(p, `${p.info.name} started.`, null)) return;
+            setDialog(undefined);
+            if (grid) openModel();
+          }}
+        />
+      ) : null}
+      {dialog === "importModel" ? (
+        <ImportDialog
+          onClose={() => setDialog(undefined)}
+          onDone={(p, text) => {
+            if (!load(p, text)) return;
+            saved.current = undefined;
+            setDialog(undefined);
+            openModel();
+          }}
+        />
+      ) : null}
       {mdDialog === "import" ? (
         <MarkdownImportDialog
           project={project}
@@ -1012,11 +1151,12 @@ function Index() {
             </button>
           </div>
           <main
-            className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
+            className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" || mode === "plans" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
           >
-            <div className={`report-preview ${mode === "model" ? "h-full" : ""}`}>
+            <div className={`report-preview ${mode === "model" || mode === "plans" ? "h-full" : ""}`}>
               {mode === "model" ? (
                 <ModelView
+                  key={openNo}
                   project={deferred}
                   design={design}
                   activeId={activeId}
@@ -1024,7 +1164,13 @@ function Index() {
                     setActiveId(id);
                     setSheetKey(`m-${id}`);
                   }}
+                  onProperties={() => setDocks((d) => ({ ...d, right: true }))}
                   onProject={set}
+                  tools={tools}
+                  onEditing={(on) => {
+                    tools.setEditing(on);
+                    if (on) setRibbon("model");
+                  }}
                 />
               ) : mode === "plans" ? (
                 <PlanSheets
@@ -1032,7 +1178,8 @@ function Index() {
                   design={design}
                   info={info}
                   onProject={set}
-                  onExport={() => void exportPlans()}
+                  entries={entries}
+                  onExport={(kind) => void exportSet("set", kind)}
                 />
               ) : mode === "package" ? (
                 <ReportPackage project={deferred} design={design} entries={reportEntries} />

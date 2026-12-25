@@ -53,7 +53,7 @@ function ReadSummary({ r, onOpen }: { r: ReadResult; onOpen: () => void }) {
         </div>
       ) : r.found.length === 0 ? (
         <div>
-          Text was found but no schedules, member marks or criteria were recognised in it. Open the sheet to see what
+          Text was found but no schedules, member marks or criteria were recognized in it. Open the sheet to see what
           was read, then add the values by hand.
         </div>
       ) : null}
@@ -202,7 +202,8 @@ export function DrawingsPanel({
               tone="danger"
               title="Remove drawing"
               onClick={() => {
-                void deletePdf(d.id);
+                // a plan under the 3D model may still use the file
+                if (!p.underlays?.some((u) => u.file === d.id)) void deletePdf(d.id);
                 set((x) => ({
                   ...x,
                   drawings: x.drawings.filter((y) => y.id !== d.id),

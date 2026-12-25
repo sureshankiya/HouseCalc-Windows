@@ -146,7 +146,7 @@ describe("connection design", () => {
     const html = renderToStaticMarkup(
       createElement(ReportPackage, { project: p, design: d, entries: buildPackage(p, d) }),
     );
-    expect(html).toContain("Connection schedule");
+    expect(html).toContain("Bolted, nailed and welded connections designed");
     expect(html).toContain("Single-plate shear connection");
     expect(html).toContain("Detail — SHEAR TAB CONNECTION");
     const r = applyMarkdown(newProject("blank"), projectToMarkdown(p), { mode: "new" });

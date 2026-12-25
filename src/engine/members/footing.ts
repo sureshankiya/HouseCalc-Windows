@@ -176,14 +176,15 @@ export interface FootingResult extends MemberResultBase {
 /**
  * Loads on the footing. Pad: point loads summed. Strip: line loads placed over
  * their extent along the footing and point loads (stud packs, posts) spread over
- * the bearing width plus a 45° spread through the footing depth, l = 1 ft + 2h;
+ * the bearing width plus a 45° spread through the footing depth, l = 1 ft + 2h (a load come
+ * down a masonry or concrete wall: the length of wall it has spread over + 2h);
  * the footing is designed for the governing segment (largest D + L + max(Lr, S)).
  */
 function totalsByType(
   extra: ExtraLoad[],
   type: "strip" | "pad",
   h: number,
-): { v: LoadVector; lines: LoadLine[]; at?: { x1: number; x2: number }; spread?: number } {
+): { v: LoadVector; lines: LoadLine[]; at?: { x1: number; x2: number }; spread?: string } {
   const v = zeroLoads();
   const lines: LoadLine[] = [];
   if (type === "pad") {
@@ -195,6 +196,7 @@ function totalsByType(
     return { v, lines };
   }
   const spread = 1 + (2 * h) / 12;
+  let walls = false;
   const segs: Array<{ x1: number; x2: number; type: LoadType; w: number }> = [];
   const BIG = 1e6;
   for (const e of extra) {
@@ -211,12 +213,14 @@ function totalsByType(
       });
     } else {
       const x = e.x ?? 0;
-      const w = (e.P ?? 0) / spread;
-      segs.push({ x1: x - spread / 2, x2: x + spread / 2, type: e.type, w });
+      const l = e.over ? e.over + (2 * h) / 12 : spread;
+      walls ||= !!e.over;
+      const w = (e.P ?? 0) / l;
+      segs.push({ x1: x - l / 2, x2: x + l / 2, type: e.type, w });
       lines.push({
         type: e.type,
-        label: `${e.label} (point load spread over ${fmt(spread, 2)} ft)`,
-        expr: `${fmt(e.P ?? 0, 0)} lb / ${fmt(spread, 2)} ft at x = ${fmt(x, 2)} ft`,
+        label: `${e.label} (point load spread over ${fmt(l, 2)} ft)`,
+        expr: `${fmt(e.P ?? 0, 0)} lb / ${fmt(l, 2)} ft at x = ${fmt(x, 2)} ft`,
         value: w,
         unit: "plf",
       });
@@ -231,7 +235,12 @@ function totalsByType(
     for (const s of segs) if (mid >= s.x1 && mid <= s.x2) q[s.type] += s.w;
     if (!best || tot(q) > tot(best.v)) best = { v: q, x1: xs[i - 1], x2: xs[i] };
   }
-  return { v: best?.v ?? v, lines, at: best ? { x1: best.x1, x2: Math.min(best.x2, BIG) } : undefined, spread };
+  return {
+    v: best?.v ?? v,
+    lines,
+    at: best ? { x1: best.x1, x2: Math.min(best.x2, BIG) } : undefined,
+    spread: `point loads spread over 1 ft + 2h = ${fmt(spread, 2)} ft${walls ? " (come down a masonry or concrete wall: the length of wall they have spread over + 2h)" : ""}`,
+  };
 }
 
 export function designFooting(ctx: DesignContext, f: FootingInput): FootingResult {
@@ -350,7 +359,7 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
     assumptions.push(
       fromDefault(
         "Governing segment",
-        `Line loads placed over their extent; point loads spread over 1 ft + 2h = ${fmt(spread ?? 0, 2)} ft; governing segment ${fmt(govSeg.x1, 2)}–${govSeg.x2 > 1e5 ? "end" : fmt(govSeg.x2, 2)} ft`,
+        `Line loads placed over their extent; ${spread}; governing segment ${fmt(govSeg.x1, 2)}–${govSeg.x2 > 1e5 ? "end" : fmt(govSeg.x2, 2)} ft`,
         "load spread through the footing (45°)",
       ),
     );

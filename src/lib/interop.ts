@@ -29,11 +29,20 @@ import {
   type Six,
   type Vec3,
 } from "@/engine/analysis/frame3d";
-import { steelShape as steelShapeOf } from "@/engine/data/steel";
+import type { LoadType } from "@/engine/core/loads";
+import { C_SHAPES, PIPES, steelShape as steelShapeOf } from "@/engine/data/steel";
+
+/** what an element is made of, when it is a standard piece: an AISC shape, or a rectangle b × d (in) */
+export interface BarSection {
+  steel?: string;
+  b?: number;
+  d?: number;
+}
+export type BarInfo = { mark: string; role: string } & BarSection;
 
 /** a solved frame: the HouseCalc 3D frame (FrameResult) or a model read from a STAAD.Pro file */
 export interface Exchange {
-  model: { nodes: FrameNode[]; els: FrameElement[]; cases: FrameCase[]; info?: Array<{ mark: string; role: string }> };
+  model: { nodes: FrameNode[]; els: FrameElement[]; cases: FrameCase[]; info?: Array<BarInfo> };
   combos: Array<{ label: string; factors: Partial<Record<string, number>> }>;
   sol: FrameSolution;
   /** STAAD load numbers of the cases and combinations (default 1.. and 101..) */
@@ -46,15 +55,58 @@ export interface Exchange {
 const loadNoOf = (r: Exchange, i: number) => r.loadNo?.[i] ?? i + 1;
 const comboNoOf = (r: Exchange, k: number) => r.comboNo?.[k] ?? 101 + k;
 export const jointNoOf = (r: Exchange, i: number) => r.jointNo?.[i] ?? i + 1;
-/** node index of a joint number, −1 when not in the model */
-const nodeIx = (r: Exchange, no: number) => (r.jointNo ? r.jointNo.indexOf(no) : no - 1);
+/** the nodes on soil springs */
+const sprung = (r: Exchange) => r.model.nodes.flatMap((n, i) => (n.kz ? [i] : []));
+/** node index of a joint number (the foot of a soil strut: the node over it), −1 when not in the model */
+const nodeIx = (r: Exchange, no: number) => {
+  const i = r.jointNo ? r.jointNo.indexOf(no) : no - 1;
+  return i < r.model.nodes.length ? i : (sprung(r)[i - r.model.nodes.length] ?? -1);
+};
+
+/** soil springs as pinned struts 1 ft long on a fixed joint, E A / L = k, for the files without a spring table */
+export function onStruts(r: Exchange): Exchange {
+  const { nodes, els, info } = r.model;
+  const on = sprung(r);
+  if (!on.length) return r;
+  const [T, F] = [true, false];
+  const pin: Dofs = [F, F, F, F, T, T];
+  const E = 1e6;
+  const strut = (i: number, k: number): FrameElement => ({
+    ...{ i: nodes.length + k, j: i, E, G: E / 2.6, A: (nodes[i].kz! * 12) / E, Iy: 1, Iz: 1, J: 1 },
+    ...{ relI: pin, relJ: pin },
+  });
+  const last = Math.max(0, ...(r.jointNo ?? []));
+  return {
+    ...r,
+    ...(r.jointNo ? { jointNo: [...r.jointNo, ...on.map((_, k) => last + 1 + k)] } : {}),
+    model: {
+      ...r.model,
+      nodes: [
+        ...nodes.map(({ kz: _, ...n }) => n),
+        ...on.map((i): FrameNode => ({ ...nodes[i], kz: undefined, z: nodes[i].z - 1, fix: [T, T, T, T, T, T] })),
+      ],
+      els: [...els, ...on.map(strut)],
+      info: info && [...info, ...on.map(() => ({ mark: "Soil", role: "soil spring" }))],
+    },
+  };
+}
+export const SOIL_NOTE = "footings on linear soil springs: they also pull where the soil would let go";
 
 const num = (v: number) => (Math.abs(v) < 1e-12 ? "0" : Number(v.toPrecision(8)).toString());
-const STAAD_LOADTYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow" };
-const SAP_TYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow" };
+/** by case, wind and seismic with or without a direction (W, Wd, WX, WY, E, EX, EY) */
+const typeIn = (names: Record<string, string>, id: string) => names[id] ?? names[id.replace(/^([WE])[XYd]$/, "$1")];
+const STAAD_LOADTYPE: Record<string, string> = {
+  D: "Dead",
+  L: "Live",
+  Lr: "Roof Live",
+  S: "Snow",
+  W: "Wind",
+  E: "Seismic",
+};
+const SAP_TYPE: Record<string, string> = { D: "Dead", L: "Live", Lr: "Roof Live", S: "Snow", W: "Wind", E: "Quake" };
 
 /** restraints as exported: the model's supports plus the automatic restraints */
-function restraints(r: Exchange): Dofs[] {
+export function restraints(r: Exchange): Dofs[] {
   const fix = r.model.nodes.map((n) => [...(n.fix ?? [false, false, false, false, false, false])] as Dofs);
   for (const a of r.sol.auto) fix[a.node][a.dof] = true;
   return fix;
@@ -104,6 +156,7 @@ export function toStaad(r: Exchange, title: string): string {
     `* ${title}`,
     "* HouseCalc 3D frame export. Global Y up: STAAD (X, Y, Z) = HouseCalc (X, Z, -Y)",
     "* Geometry and loads FEET POUND; section properties, E and G INCHES POUND",
+    ...(sprung(r).length ? [`* KFY: ${SOIL_NOTE}`] : []),
     "UNIT FEET POUND",
     "JOINT COORDINATES",
     ...m.nodes.map((n, i) => `${jointNoOf(r, i)} ${num(n.x)} ${num(n.z)} ${num(-n.y)}`),
@@ -112,7 +165,14 @@ export function toStaad(r: Exchange, title: string): string {
     "UNIT INCHES POUND",
     "MEMBER PROPERTY AMERICAN",
   ];
-  for (const [k, ids] of groups(m.els, (e) => `PRIS AX ${num(e.A)} IX ${num(e.J)} IY ${num(e.Iy)} IZ ${num(e.Iz)}`)) {
+  // W shapes by name; everything else by its properties, a rectangle with its depth and width
+  const props = m.els.map((e, i) => {
+    const s: BarSection = m.info?.[i] ?? {};
+    if (s.steel && /^W\d/.test(s.steel)) return `TABLE ST ${s.steel.toUpperCase()}`;
+    const size = s.b && s.d ? ` YD ${num(s.d)} ZD ${num(s.b)}` : "";
+    return `PRIS AX ${num(e.A)} IX ${num(e.J)} IY ${num(e.Iy)} IZ ${num(e.Iz)}${size}`;
+  });
+  for (const [k, ids] of groups(props, (x) => x)) {
     const l = staadList(ids);
     l[l.length - 1] += " -";
     out.push(...l, k);
@@ -129,8 +189,11 @@ export function toStaad(r: Exchange, title: string): string {
   out.push("UNIT FEET POUND", "SUPPORTS");
   restraints(r).forEach((f, i) => {
     const s = STAAD_FROM.map((h) => f[h]);
-    if (!s.some(Boolean)) return;
-    const free = STAAD_DOF.filter((_, k) => !s[k]);
+    const { kz } = m.nodes[i];
+    if (!s.some(Boolean) && !kz) return;
+    const free = STAAD_DOF.filter((d, k) => !s[k] && !(kz && d === "FY"));
+    // lb/ft
+    if (kz) free.push(`KFY ${num(12 * kz)}`);
     out.push(`${jointNoOf(r, i)} FIXED${free.length ? ` BUT ${free.join(" ")}` : ""}`);
   });
   const rel = m.els.flatMap((e, i) =>
@@ -145,7 +208,7 @@ export function toStaad(r: Exchange, title: string): string {
   );
   if (rel.length) out.push("MEMBER RELEASE", ...rel);
   m.cases.forEach((c, ci) => {
-    out.push(`LOAD ${loadNoOf(r, ci)} LOADTYPE ${STAAD_LOADTYPE[c.id] ?? "None"} TITLE ${c.id}`);
+    out.push(`LOAD ${loadNoOf(r, ci)} LOADTYPE ${typeIn(STAAD_LOADTYPE, c.id) ?? "None"} TITLE ${c.id}`);
     const mem: string[] = [];
     const jnt: string[] = [];
     for (const l of c.loads) {
@@ -180,13 +243,15 @@ export function toStaad(r: Exchange, title: string): string {
 
 const sapCombo = (k: number) => `ASD${k + 1}`;
 
-export function toSap2000(r: Exchange, title: string): string {
+export function toSap2000(solved: Exchange, title: string): string {
+  const r = onStruts(solved);
   const m = r.model;
   const q = (s: string) => `"${s.replace(/"/g, "'")}"`;
   const yn = (b: boolean | undefined) => (b ? "Yes" : "No");
   const out: string[] = [
     `$ ${title}`,
     "$ HouseCalc 3D frame export, global Z up, units lb, in",
+    ...(r === solved ? [] : [`$ Struts 1 ft long, ${SOIL_NOTE}`]),
     "$ Materials: nu = 0.3; torsion constants scaled so that G J equals the HouseCalc model",
     'TABLE:  "PROGRAM CONTROL"',
     '   ProgramName=SAP2000   CurrUnits="Lb, in, F"   SteelCode=None   ConcCode=None',
@@ -253,10 +318,13 @@ export function toSap2000(r: Exchange, title: string): string {
   });
   if (relRows.length) out.push('TABLE:  "FRAME RELEASE 1 - GENERAL"', ...relRows);
   out.push('TABLE:  "LOAD PATTERN DEFINITIONS"');
-  for (const c of m.cases) out.push(`   LoadPat=${c.id}   DesignType=${q(SAP_TYPE[c.id] ?? "Other")}   SelfWtMult=0`);
+  for (const c of m.cases)
+    out.push(`   LoadPat=${c.id}   DesignType=${q(typeIn(SAP_TYPE, c.id) ?? "Other")}   SelfWtMult=0`);
   out.push('TABLE:  "LOAD CASE DEFINITIONS"');
   for (const c of m.cases)
-    out.push(`   Case=${c.id}   Type=LinStatic   InitialCond=Zero   DesignType=${q(SAP_TYPE[c.id] ?? "Other")}`);
+    out.push(
+      `   Case=${c.id}   Type=LinStatic   InitialCond=Zero   DesignType=${q(typeIn(SAP_TYPE, c.id) ?? "Other")}`,
+    );
   out.push('TABLE:  "CASE - STATIC 1 - LOAD ASSIGNMENTS"');
   for (const c of m.cases) out.push(`   Case=${c.id}   LoadType="Load pattern"   LoadName=${c.id}   LoadSF=1`);
   const dist: string[] = [];
@@ -309,6 +377,7 @@ const csvCell = (v: string | number) => {
 
 export function toCsv(r: Exchange, title: string): string {
   const m = r.model;
+  const fix = restraints(r);
   const rows: Array<Array<string | number>> = [
     ["HouseCalc 3D frame", title],
     [
@@ -317,8 +386,12 @@ export function toCsv(r: Exchange, title: string): string {
     ],
     [],
     ["NODES"],
-    ["Node", "X (ft)", "Y (ft)", "Z (ft)", "UX", "UY", "UZ", "RX", "RY", "RZ"],
-    ...m.nodes.map((n, i) => [jointNoOf(r, i), n.x, n.y, n.z, ...restraints(r)[i].map((b) => (b ? "fixed" : ""))]),
+    ["Node", "X (ft)", "Y (ft)", "Z (ft)", "UX", "UY", "UZ", "RX", "RY", "RZ", "Soil spring UZ (lb/in)"],
+    ...m.nodes.map((n, i) => [
+      ...[jointNoOf(r, i), n.x, n.y, n.z],
+      ...fix[i].map((b) => (b ? "fixed" : "")),
+      n.kz ?? "",
+    ]),
     [],
     ["MEMBERS"],
     [
@@ -358,10 +431,11 @@ export function toCsv(r: Exchange, title: string): string {
     ["REACTIONS (support nodes)"],
     ["Node", "Case", "FX (lb)", "FY (lb)", "FZ (lb)", "MX (lb-ft)", "MY (lb-ft)", "MZ (lb-ft)"],
   ];
-  const fix = restraints(r);
-  r.sol.cases.forEach((c) =>
+  const solved = r.sol.cases.slice(0, m.cases.length);
+  solved.forEach((c) =>
     c.R.forEach((R, i) => {
-      if (fix[i].some(Boolean) && R.some((v) => Math.abs(v) > 1e-6)) rows.push([jointNoOf(r, i), c.id, ...R]);
+      if ((fix[i].some(Boolean) || m.nodes[i].kz) && R.some((v) => Math.abs(v) > 1e-6))
+        rows.push([jointNoOf(r, i), c.id, ...R]);
     }),
   );
   rows.push(
@@ -369,7 +443,7 @@ export function toCsv(r: Exchange, title: string): string {
     ["DISPLACEMENTS"],
     ["Node", "Case", "UX (in)", "UY (in)", "UZ (in)", "RX (rad)", "RY (rad)", "RZ (rad)"],
   );
-  r.sol.cases.forEach((c) => c.d.forEach((d, i) => rows.push([jointNoOf(r, i), c.id, ...d])));
+  solved.forEach((c) => c.d.forEach((d, i) => rows.push([jointNoOf(r, i), c.id, ...d])));
   return rows.map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 }
 
@@ -634,12 +708,78 @@ export function compareResults(r: Exchange, imp: ImportedResults): ResultsCompar
 
 // ================================ STAAD.Pro input (.std) ================================
 
-export interface StaadModel extends Exchange {
+/** the AISC shape behind a STAAD.Pro or ETABS section name (W12X26, HSST6X6X0.25, HSS6X6X1/4, PIPE4STD) */
+export function steelName(raw: string): string | undefined {
+  let n = raw
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/^HSS[TP](?=\d)/, "HSS")
+    .replace(/^PIP[EX]?(?=\d)/, "PIPE");
+  const pipe = Object.keys(PIPES).find((k) => k.toUpperCase() === n);
+  if (pipe) return pipe;
+  // a rectangular tube's wall as a decimal: AISC names it in sixteenths
+  const w = /^(HSS[\d.]+X[\d.]+)X(0?\.\d+)$/.exec(n);
+  if (w) {
+    let [a, b] = [Math.round(Number(w[2]) * 16), 16];
+    if (Math.abs(a / 16 - Number(w[2])) > 0.006) return undefined;
+    while (a % 2 === 0) [a, b] = [a / 2, b / 2];
+    n = `${w[1]}X${a}/${b}`;
+  }
+  n = n.replace(/X/g, "x");
+  // STAAD.Pro leaves the decimals of a channel out (C12X20 is C12x20.7)
+  if (/^C\d+x\d+$/.test(n)) n = C_SHAPES.find((c) => c.name.startsWith(`${n}.`))?.name ?? n;
+  try {
+    return /^(W|C|HSS)\d/.test(n) ? steelShapeOf(n).name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** the load type of a case from its declared type, else from its name */
+export function loadTypeOf(type: string, name = ""): LoadType | undefined {
+  const t = type.toUpperCase().replace(/[^A-Z]/g, "");
+  if (/^(ROOFLIVE|RLIVE|REDUCIBLEROOFLIVE)/.test(t)) return "Lr";
+  if (/^(DEAD|SUPERDEAD|SDL)/.test(t)) return "D";
+  if (/^(LIVE|REDUCIBLELIVE|REDUCELIVE)/.test(t)) return "L";
+  if (/^SNOW/.test(t)) return "S";
+  if (/^WIND/.test(t)) return "W";
+  if (/^(SEISMIC|QUAKE)/.test(t)) return "E";
+  const n = name.toUpperCase().trim();
+  if (/^LR\b|ROOF ?LIVE|^RLL?\b/.test(n)) return "Lr";
+  if (/^(D|DL|SDL|SW)\b|DEAD|SELF/.test(n)) return "D";
+  if (/^(L|LL)\b|LIVE/.test(n)) return "L";
+  if (/^(S|SL)\b|SNOW/.test(n)) return "S";
+  if (/^W[LXYZ]?\b|WIND/.test(n)) return "W";
+  if (/^E[QLXYZ]?\b|SEISMIC|QUAKE/.test(n)) return "E";
+  return undefined;
+}
+
+/** a floor load of a STAAD.Pro file: psf down over the beams at an elevation, in HouseCalc plan coordinates */
+export interface FloorLoad {
+  case: number;
+  psf: number;
+  z: [number, number];
+  x: [number, number];
+  y: [number, number];
+}
+
+/** a STAAD.Pro input file as read, not yet solved */
+export interface StaadFile extends Omit<Exchange, "sol"> {
   title: string;
   /** STAAD member numbers, in element order */
   memberNo: number[];
+  jointNo: number[];
+  /** section name in the file and what it is made of, in element order */
+  sections: Array<BarSection & { name: string }>;
+  /** HouseCalc load type of each case, where the file says it */
+  caseTypes: Array<LoadType | undefined>;
+  floors: FloorLoad[];
+  /** members without a section or E: the frame cannot be solved */
+  missing: number[];
   warnings: string[];
 }
+export type StaadModel = StaadFile & Exchange;
 
 const LEN_FT: Record<string, number> = {
   FEET: 1,
@@ -675,8 +815,8 @@ const FORCE_LB: Record<string, number> = {
 const STEEL_E = 29e6;
 const isNum = (t: string | undefined) => t !== undefined && /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/.test(t);
 
-/** Read a STAAD.Pro input file into a frame and solve it with the HouseCalc frame solver. */
-export function readStaad(text: string): StaadModel {
+/** Read a STAAD.Pro input file. */
+export function parseStaad(text: string): StaadFile {
   const warnings = new Set<string>();
   // statements: comments out, "-" continuations joined, ";" separators split
   const stmts: Array<{ u: string; raw: string }> = [];
@@ -699,6 +839,7 @@ export function readStaad(text: string): StaadModel {
   const joints = new Map<number, Vec3>();
   const members = new Map<number, [number, number]>();
   const props = new Map<number, { A: number; Iy: number; Iz: number; J: number }>();
+  const secs = new Map<number, BarSection & { name: string }>();
   const E = new Map<number, number>();
   const G = new Map<number, number>();
   const nu = new Map<number, number>();
@@ -706,8 +847,15 @@ export function readStaad(text: string): StaadModel {
   const mats = new Map<string, { E?: number; G?: number; nu?: number }>();
   let mat = "";
   const sup = new Map<number, boolean[]>();
+  const spring = new Map<number, number>();
   const rel = new Map<number, { I?: boolean[]; J?: boolean[] }>();
-  const cases: Array<{ no: number; id: string; loads: Array<{ m?: number[]; j?: number[]; spec: string[] }> }> = [];
+  const cases: Array<{
+    no: number;
+    id: string;
+    type?: LoadType;
+    loads: Array<{ m?: number[]; j?: number[]; spec: string[] }>;
+  }> = [];
+  const floors: FloorLoad[] = [];
   const combos: Array<{ no: number; label: string; pairs: number[] }> = [];
   let mode = "";
 
@@ -814,8 +962,35 @@ export function readStaad(text: string): StaadModel {
       const no = Number(t[1]);
       const ti = t.indexOf("TITLE");
       const name = ti >= 0 ? words(ti + 1) : "";
-      cases.push({ no, id: name ? `${no} ${name}` : `${no}`, loads: [] });
+      const lt = t.indexOf("LOADTYPE");
+      const type = loadTypeOf(lt >= 0 ? t.slice(lt + 1, ti < 0 ? undefined : ti).join("") : "", name);
+      cases.push({ no, id: name ? `${no} ${name}` : `${no}`, type, loads: [] });
       mode = "L";
+      continue;
+    }
+    if (/^(FLOOR|ONEWAY) LOAD/.test(st)) {
+      mode = "FL";
+      if (t.length <= 2) continue;
+      t.splice(0, 2);
+    }
+    if (mode === "FL" && /^[XYZ]RANGE$/.test(t[0])) {
+      const range = (k: string): [number, number] => {
+        const i = t.indexOf(k);
+        return i < 0 ? [-Infinity, Infinity] : [Number(t[i + 1]) * L, Number(t[i + 2]) * L];
+      };
+      const load = t.findIndex((k) => /^(FLOAD|ONELOAD)$/.test(k));
+      const [X, Y, Z] = [range("XRANGE"), range("YRANGE"), range("ZRANGE")];
+      if (load < 0 || !cases.length || t.some((k) => /^G[XYZ]$/.test(k) && k !== (zUp ? "GZ" : "GY")))
+        warnings.add(`Floor load not read: ${words(0)}`);
+      else
+        floors.push({
+          case: cases.length - 1,
+          psf: Math.abs((Number(t[load + 1]) * F) / L ** 2),
+          x: X,
+          // Y up: HouseCalc y = −Z
+          y: zUp ? Y : [-Z[1], -Z[0]],
+          z: zUp ? Z : Y,
+        });
       continue;
     }
     if (/^MEMBER LOAD/.test(st)) {
@@ -901,6 +1076,11 @@ export function readStaad(text: string): StaadModel {
         const IZ = val("IZ", 4);
         const YD = val("YD", 1);
         const ZD = val("ZD", 1);
+        for (const id of ids)
+          secs.set(id, {
+            name: YD && ZD ? `${num(ZD)} x ${num(YD)} in` : rest.slice(0, 5).join(" "),
+            ...(YD && ZD ? { b: ZD, d: YD } : {}),
+          });
         if (AXv !== undefined && IZ !== undefined) p = { A: AXv, Iz: IZ, Iy: val("IY", 4) ?? IZ, J: val("IX", 4) ?? 0 };
         else if (YD !== undefined && ZD !== undefined) {
           const [b, d] = [Math.min(YD, ZD), Math.max(YD, ZD)];
@@ -916,25 +1096,29 @@ export function readStaad(text: string): StaadModel {
           p = { A: (Math.PI * YD ** 2) / 4, Iz: I, Iy: I, J: 2 * I };
         }
       } else if (rest[0] === "TABLE" && rest[2]) {
-        const name = rest[2].replace(/X/g, "x").replace(/^Wx?/, "W").replace(/^Cx?/, "C");
-        try {
-          const sh = steelShapeOf(name);
+        const steel = steelName(rest[2]);
+        if (rest[1] !== "ST") warnings.add(`${rest[2]}: "${rest[1]}" (double, cover plate …) read as the single shape`);
+        for (const id of ids) secs.set(id, { name: rest[2], steel });
+        if (steel) {
+          const sh = steelShapeOf(steel);
           p = { A: sh.A, Iz: sh.Ix, Iy: sh.Iy, J: sh.J };
-        } catch {
-          warnings.add(`Section ${rest[2]} not in the HouseCalc steel tables (W and C shapes)`);
-        }
+        } else warnings.add(`Section ${rest[2]} is not in the HouseCalc steel tables (AISC W, C, HSS and pipe)`);
       }
       if (p) for (const id of ids) props.set(id, p);
       else if (!rest[0]?.startsWith("TABLE")) warnings.add(`Member property not read: ${rest.slice(0, 3).join(" ")}`);
     } else if (mode === "S") {
       const [ids, i] = takeList(t, 0, jointIds);
       const rest = t.slice(i);
-      if (rest.some((x) => /^K[FM][XYZ]$/.test(x))) warnings.add("Spring supports are not read (the DOF is left free)");
+      const up = zUp ? "KFZ" : "KFY";
+      if (rest.some((x) => /^K[FM][XYZ]$/.test(x) && x !== up))
+        warnings.add("Spring supports other than vertical ones are not read (the DOF is left free)");
+      const k = (Number(rest[rest.indexOf(up) + 1]) * F) / (12 * L);
+      if (rest.includes(up) && k > 0) for (const id of ids) spring.set(id, k);
       const f =
         rest[0] === "PINNED"
           ? [true, true, true, false, false, false]
           : rest[0] === "FIXED"
-            ? STAAD_DOF.map((d) => !(rest.includes("BUT") && rest.includes(d)))
+            ? STAAD_DOF.map((d) => !(rest.includes("BUT") && (rest.includes(d) || rest.includes(`K${d}`))))
             : undefined;
       if (!f) warnings.add(`Support not read: ${rest.join(" ")}`);
       else for (const id of ids) sup.set(id, dofMap(f));
@@ -962,20 +1146,24 @@ export function readStaad(text: string): StaadModel {
 
   // ---- assemble ----
   const jointNo = jointIds();
+  const bare = (n: number): BarSection => {
+    const { steel, b, d } = secs.get(n) ?? {};
+    return { steel, b, d };
+  };
   const jIx = new Map(jointNo.map((n, i) => [n, i]));
   const nodes = jointNo.map((n) => {
     const [x, y, z] = toOurs(joints.get(n)!);
     const f = sup.get(n);
-    return { x, y, z, ...(f ? { fix: f as Dofs } : {}) };
+    return { x, y, z, ...(f ? { fix: f as Dofs } : {}), ...(spring.has(n) ? { kz: spring.get(n) } : {}) };
   });
   const memberNo = memberIds();
-  const missing: string[] = [];
+  const missing: number[] = [];
   const els = memberNo.map((no) => {
     const [i, j] = members.get(no)!;
     if (!jIx.has(i) || !jIx.has(j)) throw new Error(`Member ${no}: joint ${jIx.has(i) ? j : i} is not defined`);
     const pr = props.get(no);
     const e = E.get(no);
-    if (!pr || e === undefined) missing.push(String(no));
+    if (!pr || e === undefined) missing.push(no);
     const g = G.get(no) ?? (e ?? STEEL_E) / (2 * (1 + (nu.get(no) ?? 0.3)));
     let { Iy, Iz } = pr ?? { Iy: 1, Iz: 1 };
     let relI = rel.get(no)?.I;
@@ -1001,7 +1189,6 @@ export function readStaad(text: string): StaadModel {
       ...(relJ?.some(Boolean) ? { relJ: relJ as Dofs } : {}),
     };
   });
-  if (missing.length) throw new Error(`Members without a section or E: ${missing.slice(0, 12).join(", ")}`);
   const mIx = new Map(memberNo.map((n, i) => [n, i]));
   const AX: Record<string, Vec3> = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
 
@@ -1100,21 +1287,38 @@ export function readStaad(text: string): StaadModel {
   });
   if (!els.length) throw new Error("No members found in the STAAD file");
   if (!frameCases.length) warnings.add("No load cases found");
-  const sol = solveFrame(nodes, els, frameCases);
-  const translational = sol.auto.filter((a) => a.dof < 3);
-  if (translational.length)
-    warnings.add(
-      `Unstable: ${translational.length} translation(s) without stiffness restrained (joints ${[...new Set(translational.map((a) => jointNo[a.node]))].slice(0, 10).join(", ")})`,
-    );
   return {
     title: title || "STAAD.Pro model",
-    model: { nodes, els, cases: frameCases, info: memberNo.map((n) => ({ mark: `M${n}`, role: "member" })) },
+    model: {
+      nodes,
+      els,
+      cases: frameCases,
+      info: memberNo.map((n) => ({ mark: `M${n}`, role: "member", ...bare(n) })),
+    },
     combos: combosOut,
-    sol,
     loadNo,
     comboNo: combos.map((c) => c.no),
     jointNo,
     memberNo,
+    sections: memberNo.map((n) => secs.get(n) ?? { name: "no section" }),
+    caseTypes: cases.map((c) => c.type),
+    floors,
+    missing,
     warnings: [...warnings],
   };
+}
+
+/** Read a STAAD.Pro input file and solve it with the HouseCalc frame solver. */
+export function readStaad(text: string): StaadModel {
+  const f = parseStaad(text);
+  if (f.missing.length) throw new Error(`Members without a section or E: ${f.missing.slice(0, 12).join(", ")}`);
+  const warnings = [...f.warnings];
+  if (f.floors.length) warnings.push("Floor loads are not in this solution (File → Import puts them on the beams)");
+  const sol = solveFrame(f.model.nodes, f.model.els, f.model.cases);
+  const translational = sol.auto.filter((a) => a.dof < 3);
+  if (translational.length)
+    warnings.push(
+      `Unstable: ${translational.length} translation(s) without stiffness restrained (joints ${[...new Set(translational.map((a) => f.jointNo[a.node]))].slice(0, 10).join(", ")})`,
+    );
+  return { ...f, sol, warnings };
 }

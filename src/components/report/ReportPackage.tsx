@@ -1,5 +1,6 @@
 /** Renders the house report (all sheets in order) or a single sheet from the package list. */
 
+import { markRanges } from "@/engine/core/fmt";
 import type { Project, ProjectDesign } from "@/engine/project";
 import {
   HoldownFootingSheet,
@@ -18,6 +19,7 @@ import {
 } from "../sheets/Phase5Sheets";
 import { ConnectionSheet } from "../sheets/ConnectionSheets";
 import { metaFor } from "../sheets/common";
+import { ConcreteColumnSheet, ConcreteFlexuralSheet } from "../sheets/ConcreteSheets";
 import { CalcSheet } from "../sheets/CalcSheet";
 import { IJoistSheet } from "../sheets/IJoistSheet";
 import {
@@ -40,6 +42,7 @@ import {
   TrussSheet,
   WallSheet,
 } from "../sheets/Phase2Sheets";
+import { ModelSheet } from "../sheets/ModelSheet";
 import { FrameSheet } from "../sheets/FrameSheet";
 import { BuildingSheet } from "../sheets/BuildingSheet";
 import { LateralSheet, LoadPathSheet } from "../sheets/LateralSheets";
@@ -52,7 +55,17 @@ import {
   TransferSheet,
   UpliftSheet,
 } from "../sheets/Phase3Sheets";
-import { Flag, IssueContext, NotesContext, RefsContext, Sheet, SheetTitle, TextRow } from "./primitives";
+import {
+  CoversContext,
+  Flag,
+  IssueContext,
+  NotesContext,
+  PagedContext,
+  RefsContext,
+  Sheet,
+  SheetTitle,
+  TextRow,
+} from "./primitives";
 import { packageChecks, refResolver, type SheetEntry } from "./package";
 import { footers, titleFields } from "../sheets/common";
 
@@ -64,7 +77,7 @@ function receivedFrom(p: Project, design: ProjectDesign, id: string): string[] {
     const src = p.members.find((m) => m.id === l.sourceId);
     const r = design.outcomes.get(l.sourceId)?.result?.reactions[l.support];
     out.add(
-      `${src?.mark ?? "?"} reaction ${r?.name ?? l.support + 1}${l.factor !== 1 ? ` × ${l.factor}` : ""} (${l.kind === "line" ? "line load" : "point load"})`,
+      `${src?.mark ?? "?"} reaction ${r?.name ?? l.support + 1}${l.factor !== 1 ? ` × ${l.factor}` : ""}${l.taper ? ` × ${l.taper[0]} to ${l.taper[1]}` : ""} (${l.kind === "line" ? "line load" : "point load"})`,
     );
   }
   const spec = o.spec;
@@ -119,6 +132,13 @@ export function SheetView({
   );
 }
 
+/** typical report: which members the sheet stands for */
+function coversText(design: ProjectDesign, e: SheetEntry): string {
+  if (e.kind !== "member" || !e.memberIds) return "";
+  const marks = e.memberIds.slice(1).map((id) => design.outcomes.get(id)!.spec.mark);
+  return `Typical calculation, also for ${markRanges(marks).join(", ")}: same section and material, each designed for its own spans and loads, with no higher D/C than this one (summary of member checks).`;
+}
+
 function SheetBody({
   project,
   design,
@@ -140,7 +160,9 @@ function SheetBody({
           color: project.info.report?.noteColor || "#000",
         }}
       >
-        <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+        <CoversContext.Provider value={coversText(design, entry)}>
+          <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
+        </CoversContext.Provider>
       </NotesContext.Provider>
     </IssueContext.Provider>
   );
@@ -161,13 +183,15 @@ function SheetSwitch({
 }) {
   switch (entry.kind) {
     case "cover":
-      return <CoverSheet m={meta} design={design} entries={entries} />;
+      return <CoverSheet m={meta} entries={entries} />;
     case "summary":
       return <SummarySheet m={meta} design={design} entries={entries} checks={packageChecks(project, design)} />;
     case "criteria":
       return <CriteriaSheet m={meta} design={design} />;
     case "loads":
       return <LoadsSheet m={meta} />;
+    case "model":
+      return <ModelSheet m={meta} design={design} />;
     case "lateral":
       return <LateralSheet m={meta} design={design} />;
     case "loadpath":
@@ -270,7 +294,13 @@ function SheetSwitch({
         case "beamBearing":
         case "angleBrace":
         case "connection":
+        case "slabOnGrade":
           return <CalcSheet {...common} r={r} />;
+        case "concreteBeam":
+        case "concreteSlab":
+          return <ConcreteFlexuralSheet {...common} r={r} />;
+        case "concreteColumn":
+          return <ConcreteColumnSheet {...common} r={r} />;
         default:
           return (
             <WoodMemberSheet
@@ -301,16 +331,18 @@ export function ReportPackage({
 }) {
   return (
     <RefsContext.Provider value={refResolver(project, entries, pages)}>
-      {entries.map((e) => (
-        <SheetBody
-          key={e.key}
-          project={project}
-          design={design}
-          entries={entries}
-          entry={e}
-          meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
-        />
-      ))}
+      <PagedContext.Provider value={pages !== undefined}>
+        {entries.map((e) => (
+          <SheetBody
+            key={e.key}
+            project={project}
+            design={design}
+            entries={entries}
+            entry={e}
+            meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
+          />
+        ))}
+      </PagedContext.Provider>
     </RefsContext.Provider>
   );
 }
