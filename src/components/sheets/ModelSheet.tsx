@@ -5,7 +5,7 @@
 
 import type { ProjectDesign } from "@/engine/project";
 import { AREAS, BEAMS, ON_GRADE, POSTS, WALLS } from "@/lib/kinds";
-import { buildModel3D, type ModelMember } from "@/lib/model3d";
+import { buildModel3D, sameFooting, type ModelMember } from "@/lib/model3d";
 import { DataTable, SectionHead, Sheet, SheetTitle, TextRow } from "../report/primitives";
 import { footers, titleFields, type SheetMeta } from "./common";
 import { COL, Figure, PhysicalFigure } from "./FrameFigures";
@@ -53,12 +53,9 @@ export function ModelSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   const stories = model.memberLevels.filter((l) => members.some((x) => x.levelId === l.id && x.kind === "wall"));
   const footings = members.filter((x) => FOUNDATION.has(x.kind));
   // the strip footing and the same footing checked under the shear walls are one piece of concrete: one label
-  const base = (x: ModelMember) => x.physical[0];
-  const same = (a: ModelMember, b: ModelMember) =>
-    [0, 1].every((i) => Math.abs(base(a).a[i] - base(b).a[i]) < 0.5 && Math.abs(base(a).b[i] - base(b).b[i]) < 0.5);
-  const under = (f: ModelMember) => footings.filter((h) => h.kind === "holdownFooting" && f !== h && same(f, h));
+  const under = (f: ModelMember) => footings.filter((h) => h.kind === "holdownFooting" && f !== h && sameFooting(f, h));
   const footingLabel = (f: ModelMember) =>
-    f.kind === "holdownFooting" && footings.some((x) => x.kind === "footing" && same(x, f))
+    f.kind === "holdownFooting" && footings.some((x) => x.kind === "footing" && sameFooting(x, f))
       ? undefined
       : `${[f, ...under(f)].map((x) => x.label).join(" / ")}: ${f.tag}`;
   const walls = members.some((x) => x.kind === "wall" || x.kind === "shearWall");

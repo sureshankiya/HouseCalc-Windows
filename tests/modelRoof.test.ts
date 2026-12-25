@@ -11,6 +11,8 @@ import { checkModel } from "@/lib/modelCheck";
 import { follow, followSizes, isConnected, reconnect } from "@/lib/modelFollow";
 import { storyLevels } from "@/lib/modelGroup";
 import { addDormer, addRoofBeams, joinRoofs, type DormerOptions } from "@/lib/modelRoof";
+import { buildModel3D } from "@/lib/model3d";
+import { materialList } from "@/lib/takeoff";
 import { cellArea, roofLines, roofShapes } from "@/lib/roof";
 
 type M<K extends MemberSpec["kind"]> = Extract<MemberSpec, { kind: K }>;
@@ -314,5 +316,41 @@ describe("dormers", () => {
     expect(at({ roof: "gable", height: 8, rise: 4 })).toThrow(/front wall can be 3′-9/);
     expect(at({ roof: "shed", height: 3, rise: 9 })).toThrow();
     expect(at({ roof: "gable", height: 3, rise: 4 }, [16.5, 3])).toThrow();
+  });
+});
+
+describe("eave overhang in the model", () => {
+  const drawn = (p: Project, id: string) => buildModel3D(p)!.members.find((m) => m.id === id)!;
+  const area = (p: Project) => materialList(p, buildModel3D(p)!).rows.find((r) => r.item === "Roof sheathing")!.qty;
+  const tilt = Math.hypot(1, 4 / 12);
+
+  it("runs past the plates on every side of a hip roof, square at the corners", () => {
+    const { m, r } = hip();
+    const plain = drawn(m.p, r);
+    m.do((p) => ({ ...p, members: p.members.map((x) => (x.id === r ? { ...x, overhang: 2 } : x)) }) as Project);
+    const eaves = drawn(m.p, r);
+    const xs = eaves.panels.flatMap((q) => q.pts.map((v) => v[0]));
+    const ys = eaves.panels.flatMap((q) => q.pts.map((v) => v[1]));
+    expect(
+      [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)].map((v) => Math.round(v * 100)),
+    ).toEqual([-200, 4200, -200, 2600]);
+    expect(area(m.p)).toBeCloseTo(44 * 28 * tilt, 0);
+    // the analytical model stays plate to ridge
+    expect(eaves.analytical.lines).toEqual(plain.analytical.lines);
+    expect(eaves.physical).toHaveLength(plain.physical.length);
+  });
+
+  it("only at the low side of a roof of one slope, below the plate", () => {
+    const m = new Model();
+    m.walls(...RECT);
+    const r = m.roof([0, 24], [40, 0], { dir: "Y", roof: "shed" }, { overhang: 2 });
+    const pts = drawn(m.p, r)
+      .physical.filter((s) => s.mat === "wood")
+      .flatMap((s) => [s.a, s.b]);
+    const ys = pts.map((v) => v[1]);
+    expect(Math.min(...ys)).toBeCloseTo(0, 2);
+    expect(Math.max(...ys)).toBeCloseTo(26, 2);
+    const low = pts.reduce((a, b) => (b[2] < a[2] ? b : a));
+    expect(low[1]).toBeCloseTo(26, 2);
   });
 });

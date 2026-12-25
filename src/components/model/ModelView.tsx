@@ -3592,6 +3592,8 @@ export function ModelView({
           ) : (
             <ModelTables
               model={model}
+              project={project}
+              design={design}
               activeId={activeId}
               activeK={ed.sel?.id === activeId ? ed.sel?.k : 0}
               onSelect={onSelect}

@@ -7,7 +7,7 @@ type Of<K extends AnyResult["kind"]> = Extract<AnyResult, { kind: K }>;
 type Spec<K extends MemberSpec["kind"]> = Extract<MemberSpec, { kind: K }>;
 
 /** shear walls drawn along a stud wall at the same height */
-function shearWallsOn(p: Project, wall: Spec<"wall">): Spec<"shearWall">[] {
+export function shearWallsOn(p: Project, wall: Spec<"wall">): Spec<"shearWall">[] {
   const w = wall.plan;
   if (!w) return [];
   const [ux, uy] = [(w.x2 ?? w.x1) - w.x1, (w.y2 ?? w.y1) - w.y1];

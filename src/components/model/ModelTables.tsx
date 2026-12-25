@@ -7,6 +7,9 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { fmt } from "@/engine/core/fmt";
 import { NODE_TOL, type Model3D } from "@/lib/model3d";
+import type { ProjectDesign } from "@/engine/project/design";
+import type { Project } from "@/engine/project/schema";
+import { materialList, materialTable } from "@/lib/takeoff";
 import { csv, forcesTable, modelTables, type Cell, type Tab } from "@/lib/modelTables";
 
 export function ModelTables({
@@ -15,8 +18,12 @@ export function ModelTables({
   activeK = 0,
   onSelect,
   geometry,
+  project,
+  design,
 }: {
   model: Model3D;
+  project: Project;
+  design?: ProjectDesign;
   activeId?: string;
   /** the location selected, of a member drawn at several places */
   activeK?: number;
@@ -24,8 +31,12 @@ export function ModelTables({
   /** the coordinate table, where the model can be edited */
   geometry?: ReactNode;
 }) {
-  const [shown, setTab] = useState<Tab | "geometry" | "forces">(geometry ? "geometry" : "members");
+  const [shown, setTab] = useState<Tab | "geometry" | "forces" | "materials">(geometry ? "geometry" : "members");
   const tables = useMemo(() => modelTables(model), [model]);
+  const materials = useMemo(
+    () => (shown === "materials" ? materialList(project, model, design) : undefined),
+    [shown, project, model, design],
+  );
   const own = model.members.filter((m) => m.id === activeId && m.analytical.element);
   const along = own.find((m) => m.k === activeK) ?? own[0];
   const t: { head: string[]; rows: Cell[][]; ids?: (string | undefined)[] } =
@@ -33,7 +44,9 @@ export function ModelTables({
       ? along
         ? forcesTable(along.analytical.element!)
         : { head: [], rows: [] }
-      : tables[shown === "geometry" ? "members" : shown];
+      : materials
+        ? materialTable(materials.rows)
+        : tables[shown === "geometry" || shown === "materials" ? "members" : shown];
   const download = () => {
     const url = URL.createObjectURL(new Blob([csv(t.head, t.rows)], { type: "text/csv" }));
     const a = document.createElement("a");
@@ -61,6 +74,9 @@ export function ModelTables({
           <button type="button" className={seg(shown === "forces")} onClick={() => setTab("forces")}>
             Forces along {along?.label ?? "a member"}
           </button>
+          <button type="button" className={seg(shown === "materials")} onClick={() => setTab("materials")}>
+            Materials
+          </button>
         </div>
         <button
           type="button"
@@ -73,15 +89,19 @@ export function ModelTables({
         <span className="text-xs text-muted-foreground">
           {shown === "geometry"
             ? "Type 12.5, 12'-6\" or 25 / 2. The design lengths and the load path follow."
-            : shown === "forces"
-              ? along
-                ? `${along.analytical.element!.basis}, at tenth points and supports. x from the start of the member.`
-                : "Select a beam, joist area or rafter area to list its moment, shear and deflection."
-              : shown === "members"
-                ? "Peaks from each member's governing diagrams; framing areas list the typical member."
-                : shown === "reactions"
-                  ? "Maximum downward reaction and its combination, as on the member sheets."
-                  : `Element ends and supports merged within ${fmt(NODE_TOL * 12, 1)} in.`}
+            : materials
+              ? `Net quantities of the new members placed on plan: no waste, laps, hooks, hangers, plates or nails. Lumber by stock length, panels in 4x8 sheets.${
+                  materials.short.length ? ` Not all pieces of ${materials.short.join(", ")} are counted.` : ""
+                }`
+              : shown === "forces"
+                ? along
+                  ? `${along.analytical.element!.basis}, at tenth points and supports. x from the start of the member.`
+                  : "Select a beam, joist area or rafter area to list its moment, shear and deflection."
+                : shown === "members"
+                  ? "Peaks from each member's governing diagrams; framing areas list the typical member."
+                  : shown === "reactions"
+                    ? "Maximum downward reaction and its combination, as on the member sheets."
+                    : `Element ends and supports merged within ${fmt(NODE_TOL * 12, 1)} in.`}
         </span>
       </div>
       {shown === "geometry" ? (
@@ -110,7 +130,7 @@ export function ModelTables({
                     {r.map((c, j) => (
                       <td
                         key={j}
-                        className={`border-b border-border/50 px-2 py-0.5 ${c === "NG" ? "font-semibold text-red-600" : ""}`}
+                        className={`border-b border-border/50 px-2 py-0.5 ${materials && j < r.length - 1 ? "whitespace-nowrap" : ""} ${c === "NG" ? "font-semibold text-red-600" : ""}`}
                       >
                         {c}
                       </td>

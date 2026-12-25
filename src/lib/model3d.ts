@@ -137,6 +137,10 @@ export interface ModelMember {
   callout?: string;
 }
 
+/** two footings drawn on the same piece of concrete: the strip, and the same strip checked under the shear walls */
+export const sameFooting = (a: ModelMember, b: ModelMember) =>
+  (["a", "b"] as const).every((e) => [0, 1].every((i) => Math.abs(a.physical[0][e][i] - b.physical[0][e][i]) < 0.5));
+
 export interface ModelNode {
   n: number;
   at: Vec;
@@ -861,6 +865,8 @@ export function buildMember(
   const cs = Array.from({ length: n }, (_, i) => Math.min(c0 + i * spacingIn * IN, c1));
   const rep = cs[Math.floor((n - 1) / 2)];
   const rise = pl.rise ?? 0;
+  /** eave overhang drawn past the plate, ft (the analytical line stays plate to ridge) */
+  const eave = rise > 0 && (m.kind === "rafter" || m.kind === "woodTruss") ? m.overhang : 0;
   const mid = (s0 + s1) / 2;
   const span = s1 - s0;
 
@@ -888,7 +894,10 @@ export function buildMember(
         [peak, b2],
         [b2, q3],
       ];
-      members.forEach(([a, b], i) => physical.push({ a, b, w, d: i < 3 ? ch : 2.5 * IN, mat: "wood" }));
+      // the top chords run on over the eaves
+      const tail = (heel: Vec) => (eave ? lerp(heel, peak, -eave / (span / 2)) : heel);
+      const drawn: [Vec, Vec][] = [[tail(heelL), peak], [peak, tail(heelR)], ...members.slice(2)];
+      drawn.forEach(([a, b], i) => physical.push({ a, b, w, d: i < 3 ? ch : 2.5 * IN, mat: "wood" }));
       if (c === rep || n <= 3) an.lines.push(...members);
       else an.lines.push([heelL, peak], [peak, heelR], [heelL, heelR]);
     }
@@ -898,8 +907,8 @@ export function buildMember(
     const over = (ch / 2) * (1 + steepness(span / 2, rise)) + th;
     if (rise > 0)
       for (const [sa, sb] of [
-        [s0, mid],
-        [mid, s1],
+        [s0 - eave, mid],
+        [mid, s1 + eave],
       ])
         physical.push({
           a: P3(sa, cm, top(sa) + over),
@@ -924,10 +933,15 @@ export function buildMember(
     const sec = dressed((m as { size: string }).size) ?? { b: 1.5, d: 7.25 };
     const [b, d] = [sec.b * IN, sec.d * IN];
     const down = (v: Vec, by = d / 2): Vec => [v[0], v[1], v[2] - by];
-    const piece = (a: Vec, e: Vec, dd = d) => {
-      if (physical.length < MAX_PARTS) physical.push({ a: down(a), b: down(e), w: b, d: dd, mat: "wood" });
+    const piece = (a: Vec, e: Vec, dd = d, from = a) => {
+      if (physical.length < MAX_PARTS) physical.push({ a: down(from), b: down(e), w: b, d: dd, mat: "wood" });
       an.lines.push([down(a), down(e)]);
     };
+    /** a point at the plate carried out over the eave along a piece rising from it, `run` ft across the slope */
+    const past = (lo: Vec, hi: Vec, run: number): Vec => (run > 0.01 ? lerp(lo, hi, -oh / run) : lo);
+    const oh = m.kind === "rafter" ? m.overhang : 0;
+    const flat = (p: Vec, q: Vec) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const eaves = m.slopes.cells.filter((c) => oh && c.lower === "eave" && c.seat === undefined);
     const panels: Panel[] = [];
     const panel = (pts: Vec[]) => {
       const q = pts.filter((v, i) => Math.hypot(...v.map((x, k) => x - pts.at(i - 1)![k])) > 0.01);
@@ -936,8 +950,21 @@ export function buildMember(
     const th = 0.625 * IN;
     const boards = m.kind === "rafter" && m.ridge === "board";
     const drawn = new Set<string>();
-    for (const [a, e] of rafterLines(m.slopes.cells, spacingIn / 12)) piece(a, e);
-    for (const { lo, hi, lower, upper, len } of m.slopes.cells) {
+    for (const [a, e] of rafterLines(m.slopes.cells, spacingIn / 12)) {
+      const atEave = eaves.some(({ lo: [p, q] }) => Math.abs(flat(p, a) + flat(a, q) - flat(p, q)) < 0.02);
+      piece(a, e, d, atEave ? past(a, e, flat(a, e)) : a);
+    }
+    for (const c of m.slopes.cells) {
+      const { lo, hi, lower, upper, len } = c;
+      const i = len[0] > len[1] ? 0 : 1;
+      // shortcut: the sheathing of two eaves overlaps by a triangle at an inside corner; clip it at the valley if areas must be exact
+      const foot = eaves.includes(c)
+        ? ([0, 1] as const).map((k) => {
+            // a hip comes down to this corner: the edge runs out along it
+            if (len[k] < 0.05) return past(lo[k], hi[1 - k], len[1 - k]);
+            return past(lo[k], hi[k], len[k]);
+          })
+        : lo;
       if (boards)
         for (const [edge, q] of [
           [lower, lo],
@@ -949,11 +976,12 @@ export function buildMember(
             .join();
           if (!["hip", "ridge", "valley"].includes(edge) || drawn.has(id)) continue;
           drawn.add(id);
-          piece(...q, d + 2 * IN);
+          const k = edge === "hip" && eaves.includes(c) ? len.findIndex((v) => v < 0.05) : -1;
+          if (k < 0) piece(...q, d + 2 * IN);
+          else piece(q[k], q[1 - k], d + 2 * IN, foot[k]);
         }
-      const i = len[0] > len[1] ? 0 : 1;
       const over = th + (d / 2) * (steepness(len[i], hi[i][2] - lo[i][2]) - 1);
-      panel([lo[0], lo[1], hi[1], hi[0]].map((q) => down(q, -over)));
+      panel([foot[0], foot[1], hi[1], hi[0]].map((q) => down(q, -over)));
       if (lower === "eave") an.supports.push({ at: down(lerp(lo[0], lo[1], 0.5), d), kind: "pin" });
     }
     m.slopes.walls.forEach(panel);
@@ -969,9 +997,13 @@ export function buildMember(
   const d = sec.d * IN;
   const zc = z - d / 2;
   const shed = m.kind === "rafter" && rise > 0 && pl.roof === "shed";
-  const low = box.of([x1, y1])[0];
+  const lowIsS0 = Math.abs(box.of([x1, y1])[0] - s0) < 0.01;
   const slopeZ = (s: number) =>
-    shed ? zc + (rise * Math.abs(s - low)) / span : rise > 0 ? zc + rise * (1 - Math.abs(s - mid) / (span / 2)) : zc;
+    shed
+      ? zc + (rise * (lowIsS0 ? s - s0 : s1 - s)) / span
+      : rise > 0
+        ? zc + rise * (1 - Math.abs(s - mid) / (span / 2))
+        : zc;
   const slopes: [number, number][] =
     rise > 0 && !shed
       ? [
@@ -979,18 +1011,24 @@ export function buildMember(
           [mid, s1],
         ]
       : [[s0, s1]];
+  /** a slope with its eave overhang: at the plates, never at the ridge or the high side of a shed */
+  const out = (sa: number, sb: number) => {
+    const at = (s: number, by: number) => ((shed ? (s === s0) === lowIsS0 : s !== mid) ? s + by : s);
+    return [at(sa, -eave), at(sb, eave)];
+  };
   for (const c of cs) {
     if (physical.length > MAX_PARTS) break;
     for (const [sa, sb] of slopes) {
       const a = P3(sa, c, slopeZ(sa));
       const e = P3(sb, c, slopeZ(sb));
+      const [ta, tb] = out(sa, sb);
       if (ij) {
         const fl = 1.375 * IN;
         const off: Vec = [0, 0, d / 2 - fl / 2];
         physical.push({ a: add(a, off), b: add(e, off), w: b, d: fl, mat: "engineered" });
         physical.push({ a: add(a, mul(off, -1)), b: add(e, mul(off, -1)), w: b, d: fl, mat: "engineered" });
         physical.push({ a, b: e, w: 0.375 * IN, d: d - 2 * fl, mat: "sheathing" });
-      } else physical.push({ a, b: e, w: b, d, mat: "wood" });
+      } else physical.push({ a: P3(ta, c, slopeZ(ta)), b: P3(tb, c, slopeZ(tb)), w: b, d, mat: "wood" });
       an.lines.push([a, e]);
     }
   }
@@ -1015,7 +1053,7 @@ export function buildMember(
         mat: "wood",
       });
     const over = (d / 2) * steepness(slopes[0][1] - slopes[0][0], rise) + th;
-    for (const [sa, sb] of slopes)
+    for (const [sa, sb] of slopes.map((q) => out(...q)))
       physical.push({
         a: P3(sa, cm, slopeZ(sa) + over),
         b: P3(sb, cm, slopeZ(sb) + over),
@@ -1257,7 +1295,9 @@ export function buildModel3D(p: Project, design?: ProjectDesign): Model3D | unde
           const count = new Map<number, number>();
           for (const st of pcs) count.set(st.d, (count.get(st.d) ?? 0) + 1);
           const d = [...count].sort((x, y) => y[1] - x[1])[0]?.[0] ?? 0;
-          return pcs.reduce((lo, st) => Math.min(lo, st.a[2], st.b[2]), Infinity) - d / 2;
+          // rafters and trusses at the plate, not at the end of their eave overhang
+          const ends = ROOF.has(b.kind) ? b.analytical.lines.flat() : pcs.flatMap((st) => [st.a, st.b]);
+          return ends.reduce((lo, v) => Math.min(lo, v[2]), Infinity) - d / 2;
         })
         .filter(Number.isFinite);
       const zs = base.length ? base : bottoms.length ? [Math.round(Math.min(...bottoms) * 1000) / 1000] : [];

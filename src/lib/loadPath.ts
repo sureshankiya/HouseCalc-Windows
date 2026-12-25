@@ -182,7 +182,9 @@ export function instances(p: Project, design?: ProjectDesign): Inst[] {
     const k = seen.get(m.id) ?? 0;
     seen.set(m.id, k + 1);
     const pl = m.plan!;
-    const built = buildMember(m, design?.outcomes.get(m.id)?.result, [0, 0]);
+    // without the eave overhang: the underside is that at the plates
+    const own = "overhang" in m ? { ...m, overhang: 0 } : m;
+    const built = buildMember(own, design?.outcomes.get(m.id)?.result, [0, 0]);
     let top = -Infinity;
     let bottom = Infinity;
     let w = 0;
