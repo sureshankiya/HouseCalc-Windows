@@ -137,7 +137,7 @@ describe("strip footings on soil springs in the 3D frame", () => {
       if (m.kind === "footing")
         area += m.type === "pad" ? 2 * 16 : m.B * Math.hypot(m.plan!.x2! - m.plan!.x1, m.plan!.y2! - m.plan!.y1);
     // less the strips inside the pads: PF-1 at (24, 14) has 2 ft of F-5 and of F-7, at (48, 14) 4 ft of F-6
-    area -= 2 * 2.5 + 2 * 2 + 4 * 1.5;
+    area -= 2 * 2.5 + 2 * 2 + 4 * 1.75;
     expect(r.model.soil!.springs.reduce((s, q) => s + q.A, 0)).toBeCloseTo(area, 3);
   });
 

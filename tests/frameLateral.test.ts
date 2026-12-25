@@ -91,8 +91,11 @@ describe("shear walls on beams and posts", () => {
     }
     for (const o of r.lateral!.overturning) expect(o.R / o.M).toBeCloseTo(1, 6);
     for (const s of r.lateral!.stories) {
-      expect(s.onE / s.E).toBeCloseTo(1, 6);
-      expect(s.onW / s.W).toBeCloseTo(1, 6);
+      // each line takes the larger of its flexible and rigid force: the story shear or a little more
+      for (const q of [s.onE / s.E, s.onW / s.W]) {
+        expect(q).toBeGreaterThan(1 - 1e-6);
+        expect(q).toBeLessThan(1.1);
+      }
     }
   });
 
@@ -156,7 +159,9 @@ describe("shear walls on beams and posts", () => {
 
 describe("two-story house: stacked shear walls down to the strip footings", () => {
   it("story shears, overturning with the floor depth, and no beam or post takes part", () => {
-    const p = twoStoryHouseProject();
+    const own = twoStoryHouseProject();
+    // flexible: the wall forces of a story add up to its shear exactly
+    const p: Project = { ...own, lateral: { ...own.lateral!, distribution: "flexible" } };
     const d = designProject(p);
     const r = analyseFrame(p, d);
     const l = r.lateral!;

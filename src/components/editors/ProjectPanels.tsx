@@ -1697,7 +1697,7 @@ export function LateralPanel({ p, set }: { p: Project; set: SetProject }) {
             options={[
               { value: "flexible", label: "Flexible (tributary)" },
               { value: "rigid", label: "Rigid with torsion" },
-              { value: "envelope", label: "Envelope of both" },
+              { value: "envelope", label: "Larger of flexible and rigid" },
               { value: "semirigid", label: "Semi-rigid (diaphragm G_a per story)" },
             ]}
             onChange={(v) => upd({ distribution: v })}

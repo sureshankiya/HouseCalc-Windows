@@ -210,7 +210,6 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
     roofRise: Math.round(((half * o.pitch) / 12) * 100) / 100,
     stories,
     lines,
-    distribution: "flexible",
   };
   p.lateral.stories.forEach((s, i) => (s.items = generateWeights(p, p.lateral!, i)));
 

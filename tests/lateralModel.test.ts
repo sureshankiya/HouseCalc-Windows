@@ -4,7 +4,7 @@ import { exampleProject, newProject } from "@/engine/project/example";
 import { applyMarkdown, projectToMarkdown } from "@/engine/project/markdown";
 import { rigidDistribution, type RigidLine } from "@/engine/lateral/rigid";
 import { analyseProjectBuilding } from "@/engine/project/building";
-import type { MemberSpec, Project } from "@/engine/project/schema";
+import { projectSchema, type MemberSpec, type Project } from "@/engine/project/schema";
 import type { ShearWallResult } from "@/engine/members/shearWall";
 import { planSheets } from "@/lib/framingPlans";
 import { lateralFromModel, lateralGaps, takeLateral } from "@/lib/lateralModel";
@@ -201,7 +201,7 @@ describe("lateral model from the 3D model", () => {
     expect(p.lateral!.lines).toHaveLength(4);
     expect(w.skew).toEqual({ angle: 45, at: { x: 38, y: 2 }, lineId: ly.id, x: 0 });
     expect([w.lineId, w.x]).toEqual([lx.id, 36]);
-    const d = designProject(p);
+    const d = designProject({ ...p, lateral: { ...p.lateral!, distribution: "flexible" } });
     const at = (id: string) => d.lateral!.lines.find((l) => l.line.id === id)!;
     const of1 = (m: Of<"shearWall">) => (d.outcomes.get(m.id)!.result as ShearWallResult).demand;
     // by hand: 8 + 8 + 4 ft on the X line, 8 + 4 ft on the Y line; V = F × share / cos 45°
@@ -212,6 +212,24 @@ describe("lateral model from the 3D model", () => {
     // the straight walls keep the rest of their line
     expect(of1(of(p, "shearWall")[0]).Eh).toBeCloseTo((at(lx.id).Eh * 8) / 20, 0);
     expect(checkModel(p, d).filter((f) => f.kind === "Lateral")).toEqual([]);
+  });
+
+  it("a new model designs each wall, square or at an angle, for the larger of the flexible and rigid forces", () => {
+    const p = draw(house(), "shearWall", 0, [seg(46, 5, 50, 9)]);
+    expect(p.lateral!.distribution).toBe("envelope");
+    const demands = (distribution: "flexible" | "rigid" | "envelope") => {
+      const d = designProject({ ...p, lateral: { ...p.lateral!, distribution } });
+      return of(p, "shearWall").map((w) => (d.outcomes.get(w.id)!.result as ShearWallResult).demand);
+    };
+    const [flexible, rigid, envelope] = [demands("flexible"), demands("rigid"), demands("envelope")];
+    envelope.forEach((v, i) => {
+      // to 1 %: the stiffness of a wall is the secant at its own design force
+      expect(v.Eh / Math.max(flexible[i].Eh, rigid[i].Eh)).toBeCloseTo(1, 2);
+      expect(v.W / Math.max(flexible[i].W, rigid[i].W)).toBeCloseTo(1, 2);
+    });
+    // a file saved without the choice stays flexible
+    const { distribution: _, ...old } = p.lateral!;
+    expect(projectSchema.parse({ ...p, lateral: old }).lateral!.distribution).toBe("flexible");
   });
 
   it("a rigid diaphragm gives a wall at an angle a spring of its own", () => {

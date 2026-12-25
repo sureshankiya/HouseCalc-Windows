@@ -78,7 +78,7 @@ const RUNS: WallRun[][] = [
     ),
     run("Stair", [24, 14, 24, 28], "interior bearing", "B", [], [sw(0.25, 13.5, 4, "HDU5")]),
     run("Garage side", [24, 28, 24, 44], "exterior bearing", "B", [door(0.5, 3)], [sw(3.75, 12, 4, "HDU5")]),
-    run("East", [48, 0, 48, 28], "exterior", "C", [window(3, 4), window(21, 4)], [sw(8, 12, 4, "HDU5")]),
+    run("East", [48, 0, 48, 28], "exterior", "C", [window(3, 4), window(21, 4)], [sw(8, 12, 3, "HDU8")]),
   ],
   [
     run(
@@ -114,7 +114,7 @@ const LINES: Record<LineKey, Line> = {
   "3": { dir: "X", pos: 44, from: 0, length: 24, footing: strip(1.75, 24, 3) },
   A: { dir: "Y", pos: 0, from: 0, length: 44, footing: strip(1.5, 18, 2) },
   B: { dir: "Y", pos: 24, from: 14, length: 30, footing: strip(2.5, 24, 3) },
-  C: { dir: "Y", pos: 48, from: 0, length: 28, footing: strip(1.5, 18, 3) },
+  C: { dir: "Y", pos: 48, from: 0, length: 28, footing: strip(1.75, 18, 3) },
 };
 const KEYS = Object.keys(LINES) as LineKey[];
 /** a stretch of a wall line, on plan */
