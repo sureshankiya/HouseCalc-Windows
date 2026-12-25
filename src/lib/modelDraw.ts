@@ -92,7 +92,11 @@ export function sampleMember(p: Project, kind: DrawKind, levelId: string, sectio
 
 function withSection(p: Project, m: MemberSpec, section: string): MemberSpec {
   if (!section) return m;
-  if (!section.startsWith("like:")) return sectionOptions(m).find((o) => o.label === section)?.member ?? m;
+  if (!section.startsWith("like:")) {
+    const o = sectionOptions(m).find((x) => x.label === section);
+    if (!o) throw new Error(`${section} is not in the section list of this kind of member`);
+    return o.member;
+  }
   const id = section.slice(5);
   const both = (["section", "loads"] as const).reduce((q, w) => matchMembers(q, id, [m.id], w).project, {
     ...p,
@@ -100,6 +104,15 @@ function withSection(p: Project, m: MemberSpec, section: string): MemberSpec {
   });
   return both.members.find((x) => x.id === m.id)!;
 }
+
+/** another member of the kind is drawn between the same points at the elevation */
+export const occupied = (p: Project, kind: MemberSpec["kind"], at: { a: P2; b: P2; z: number }) =>
+  locations(p).some(
+    (l) =>
+      l.m.kind === kind &&
+      Math.abs(l.z - at.z) < 0.1 &&
+      ((near(l.a, at.a) && near(l.b, at.b)) || (near(l.a, at.b) && near(l.b, at.a))),
+  );
 
 /**
  * Draw a kind (or "loc:<id>": more locations of an existing member) at each target. A target that
@@ -141,13 +154,7 @@ export function drawOn(
       ref = { id: r.id, k: 0 };
     }
     const at = locations(next).find((l) => sameLoc(l, ref!))!;
-    const taken = locations(q).some(
-      (l) =>
-        l.m.kind === sample.kind &&
-        Math.abs(l.z - at.z) < 0.1 &&
-        ((near(l.a, at.a) && near(l.b, at.b)) || (near(l.a, at.b) && near(l.b, at.a))),
-    );
-    if (taken) {
+    if (occupied(q, sample.kind, at)) {
       skipped++;
       continue;
     }
@@ -228,6 +235,54 @@ export function alignToGrid(p: Project, refs: LocRef[], tol = 0.5): { project: P
     n++;
   }
   return { project: q, n };
+}
+
+/**
+ * Extend or trim a location to the line through a and b: the end nearer to the line goes on it; a member the
+ * line crosses loses the part `pick` is on. A framing area moves the side that runs along the line.
+ */
+export function extendTo(p: Project, ref: LocRef, a: P2, b: P2, pick: P2): Project {
+  const l = locations(p).find((x) => sameLoc(x, ref));
+  if (!l) return p;
+  const shape = shapeOfMember(p, l.id);
+  if (shape === "point") throw new Error(`${l.m.mark} has no length to extend`);
+  const cross = (u: P2, v: P2) => u[0] * v[1] - u[1] * v[0];
+  /** the end to move, of two on a line with the target t between or beyond them, and the point picked at s */
+  const end = (from: number, to: number, t: number, s: number) => {
+    const crossed = t > Math.min(from, to) + 0.25 && t < Math.max(from, to) - 0.25;
+    if (crossed) return (s < t ? from < to : from > to) ? 0 : 1;
+    return Math.abs(from - t) <= Math.abs(to - t) ? 0 : 1;
+  };
+  const round = (v: P2): P2 => [r3(v[0]), r3(v[1])];
+  let pts: [P2, P2] = [l.a, l.b];
+  if (shape === "area") {
+    const box = areaBox(l.m.plan, l.a, l.b);
+    const own = [l.a, l.b].map((q) => box.of(q));
+    const [A, B, at] = [a, b, pick].map((q) => box.of(q));
+    const d = [Math.abs(B[0] - A[0]), Math.abs(B[1] - A[1])];
+    // the axis the line is square to
+    const ax = d[0] < 0.02 * d[1] ? 0 : d[1] < 0.02 * d[0] ? 1 : undefined;
+    if (ax === undefined) throw new Error(`No side of ${l.m.mark} runs along that line`);
+    const t = (A[ax] + B[ax]) / 2;
+    own[end(own[0][ax], own[1][ax], t, at[ax])][ax] = t;
+    if (Math.abs(own[0][ax] - own[1][ax]) < 0.25) throw new Error(`${l.m.mark} would have no width`);
+    pts = [box.at(...own[0]), box.at(...own[1])];
+  } else {
+    const L = dist(l.a, l.b);
+    const u: P2 = [(l.b[0] - l.a[0]) / L, (l.b[1] - l.a[1]) / L];
+    const n = dist(a, b);
+    const v: P2 = [(b[0] - a[0]) / n, (b[1] - a[1]) / n];
+    if (Math.abs(cross(u, v)) < 0.05) throw new Error(`${l.m.mark} runs along that line and does not meet it`);
+    const t = cross([a[0] - l.a[0], a[1] - l.a[1]], v) / cross(u, v);
+    const s = (pick[0] - l.a[0]) * u[0] + (pick[1] - l.a[1]) * u[1];
+    const k = end(0, L, t, s);
+    if (Math.abs(k ? t : L - t) < 0.25) throw new Error(`${l.m.mark} would have no length`);
+    pts = [...pts];
+    pts[k] = [l.a[0] + t * u[0], l.a[1] + t * u[1]];
+  }
+  const [q0, q1] = pts.map(round);
+  if (near(q0, l.a, 0.005) && near(q1, l.b, 0.005)) throw new Error(`${l.m.mark} already ends on that line`);
+  return setLocation(p, ref, q0, q1, l.z);
 }
 
 // ---------------------------------------------------------------- wall openings

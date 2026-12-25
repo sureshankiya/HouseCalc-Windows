@@ -38,7 +38,8 @@ const dress = (size: string) => {
   return d > 7 ? d - 0.75 : d - 0.5;
 };
 
-function candidates(m: MemberSpec): Cand[] {
+/** all: also the timbers that are ordered specially, for the section list; a search for a size leaves them out */
+function candidates(m: MemberSpec, all = false): Cand[] {
   const set = (label: string, w: number, patch: object): Cand => ({
     label,
     w,
@@ -92,13 +93,22 @@ function candidates(m: MemberSpec): Cand[] {
         SCL_DEPTHS.filter((d) => d >= 7.25).flatMap((d) => [1, 2, 3, 4].map((n) => lvl(product, plyWidth, n, d)));
       if (mat.kind === "sawn") {
         if (m.kind === "post")
-          return ["4x4", "4x6", "6x6", "6x8", "8x8"].map((size) => mk(size, area(size), { size, plies: 1 }));
+          return [
+            "4x4",
+            "4x6",
+            ...(all ? ["4x8"] : []),
+            "6x6",
+            "6x8",
+            ...(all ? ["6x10"] : []),
+            "8x8",
+            ...(all ? ["8x10"] : []),
+          ].map((size) => mk(size, area(size), { size, plies: 1 }));
         return [
           ...SAWN.slice(1).flatMap((size) =>
             [2, 3, 4].map((n) => mk(`(${n}) ${size}`, 1.5 * dress(size) * n, { size, plies: n })),
           ),
-          ...["4x6", "4x8", "4x10", "4x12", "6x8", "6x10", "6x12"].map((size) =>
-            mk(size, (Number(size[0]) - 0.5) * dress(size), { size, plies: 1 }),
+          ...["4x6", "4x8", "4x10", "4x12", "6x8", "6x10", "6x12", ...(all ? ["6x14", "8x8", "8x10", "8x12"] : [])].map(
+            (size) => mk(size, (Number(size[0]) - 0.5) * dress(size), { size, plies: 1 }),
           ),
           ...LVL("LVL 2.0E", 1.75),
         ];
@@ -281,7 +291,7 @@ export function sectionOptions(m: MemberSpec): { group: string; label: string; m
   const bars = m.kind === "footing" ? m.rebar?.count : undefined;
   const seen = new Set<string>();
   return as
-    .flatMap(candidates)
+    .flatMap((x) => candidates(x, true))
     .filter((c) => bars === undefined || (c.member as { rebar?: { count?: number } }).rebar?.count === bars)
     .filter((c) => !seen.has(c.label) && seen.add(c.label))
     .map(({ label, member }) => ({ group: groupOf(member), label, member }));

@@ -1164,6 +1164,7 @@ function Index() {
                     setActiveId(id);
                     setSheetKey(`m-${id}`);
                   }}
+                  onProperties={() => setDocks((d) => ({ ...d, right: true }))}
                   onProject={set}
                   tools={tools}
                   onEditing={(on) => {

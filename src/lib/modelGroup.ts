@@ -32,6 +32,21 @@ export const sameLoc = (a: LocRef, b: LocRef) => a.id === b.id && a.k === b.k;
 
 // ---------------------------------------------------------------- selection
 
+/** the places of the members of a named group */
+export function groupRefs(p: Project, name: string): LocRef[] {
+  const ids = new Set(p.groups?.find((g) => g.name === name)?.ids);
+  return locations(p)
+    .filter((l) => ids.has(l.id))
+    .map(({ id, k }) => ({ id, k }));
+}
+
+/** name the members as a group, in place of the one of that name; without members the group goes */
+export function setGroup(p: Project, name: string, ids: string[]): Project {
+  const groups = (p.groups ?? []).filter((g) => g.name !== name);
+  if (ids.length) groups.push({ name, ids });
+  return { ...p, groups: groups.length ? groups : undefined };
+}
+
 export type SelectRule = "all" | "kind" | "level" | "section" | "mark" | "failing";
 
 const SECTION = [
@@ -85,7 +100,7 @@ export const deleteGroup = (p: Project, refs: LocRef[]): Project =>
   [...refs].sort((a, b) => b.k - a.k).reduce((q, r) => deleteLocation(q, r), p);
 
 /** links inside the copied group follow the copies; loads from members outside it are not repeated */
-function relink(p: Project, from: Project, map: Map<string, string>): Project {
+export function relink(p: Project, from: Project, map: Map<string, string>): Project {
   const back = new Map([...map].map(([a, b]) => [b, a]));
   return {
     ...p,
@@ -217,6 +232,38 @@ export function rotateGroup(
     last = made.refs;
   }
   return { project: q, refs: last };
+}
+
+/** copies of the selected beams, walls and strip footings beside them, d ft apart, on the side of the point */
+export function offsetGroup(
+  p: Project,
+  refs: LocRef[],
+  side: P2,
+  d: number,
+  count: number,
+  mode: "typical" | "new",
+): { project: Project; refs: LocRef[] } {
+  if (!(d >= 0.25)) throw new Error("Offset: a distance of at least 3 in.");
+  const lines = locations(p).filter((l) => refs.some((r) => sameLoc(l, r)) && shapeOfMember(p, l.id) === "line");
+  if (!lines.length) throw new Error("Select beams, walls or strip footings: posts and framing areas are copied");
+  // members that go the same way are copied together, so that new marks keep the load path among them
+  const ways = new Map<string, { n: P2; refs: LocRef[] }>();
+  for (const { id, k, a, b } of lines) {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const left: P2 = [(a[1] - b[1]) / L, (b[0] - a[0]) / L];
+    const on = (side[0] - a[0]) * left[0] + (side[1] - a[1]) * left[1] >= 0 ? 1 : -1;
+    const n: P2 = [on * left[0], on * left[1]];
+    const key = n.map((v) => v.toFixed(3)).join();
+    ways.set(key, { n, refs: [...(ways.get(key)?.refs ?? []), { id, k }] });
+  }
+  let q = p;
+  const made: LocRef[] = [];
+  for (const w of ways.values()) {
+    const r = copyGroup(q, w.refs, [w.n[0] * d, w.n[1] * d, 0], count, mode);
+    q = r.project;
+    made.push(...r.refs);
+  }
+  return { project: q, refs: made };
 }
 
 /** give one member's section (or loads) to other members of the same kind; the number changed */

@@ -46,6 +46,7 @@ export function useModelTools(project: Project) {
     copy: "typical",
     dz: 0,
     count: 1,
+    gap: 4,
     angle: 90,
     turns: 0,
     opening: { type: "window", width: 4, head: 6.875, sill: 3 },

@@ -1925,6 +1925,8 @@ export const projectSchema = z.object({
   sections: z.array(sectionLineSchema).optional(),
   /** the drawings' structural grid lines (ft, plan origin) for the 3D model; none: grids follow the members */
   grids: z.array(z.object({ name: z.string(), x1: num, y1: num, x2: num, y2: num })).optional(),
+  /** named sets of members of the 3D model, to select, show or hide together */
+  groups: z.array(z.object({ name: z.string().min(1), ids: z.array(z.string()) })).optional(),
   drawings: z.array(drawingSchema).default([]),
   underlays: z.array(underlaySchema).optional(),
   review: z.array(reviewItemSchema).default([]),

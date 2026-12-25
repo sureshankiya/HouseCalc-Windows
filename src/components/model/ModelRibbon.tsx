@@ -1,6 +1,7 @@
 /** Model tab of the ribbon: set up the grid, draw, modify, check, in the order a model is built. */
 
 import {
+  ClipboardPaste,
   Copy,
   createLucideIcon,
   DoorOpen,
@@ -59,6 +60,9 @@ const MODIFY: [Tool, LucideIcon][] = [
   ["rotate", RotateCw],
   ["joint", Waypoints],
   ["divide", Scissors],
+  ["trim", icon("trim", "M20 3v18", "M3 8h13", "M13 5l3 3-3 3", "M3 16h9")],
+  ["offset", icon("offset", "M6 3v18", "M12 3v18", "M18 3v18")],
+  ["paste", ClipboardPaste],
 ];
 
 export function ModelRibbon({
@@ -172,7 +176,7 @@ export function ModelRibbon({
             tools.setEdState((x) => ({ ...x, tool: "select" }));
           }}
         />
-        {[MODIFY.slice(0, 3), MODIFY.slice(3)].map((col, i) => (
+        {[MODIFY.slice(0, 3), MODIFY.slice(3, 6), MODIFY.slice(6)].map((col, i) => (
           <Stack key={i}>
             {col.map(([t, Icon]) => (
               <SmallCommand
@@ -181,7 +185,7 @@ export function ModelRibbon({
                 label={TOOL_NAME[t]}
                 title={TOOL_TIP[t]}
                 on={on(t)}
-                disabled={!hasMembers}
+                disabled={!hasMembers && t !== "paste"}
                 onClick={() => tools.use(t)}
               />
             ))}

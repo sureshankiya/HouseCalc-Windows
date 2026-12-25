@@ -58,7 +58,7 @@ export function Command({ icon: Icon, label, title, onClick, disabled, on }: Com
       disabled={disabled}
       aria-pressed={on}
       onClick={onClick}
-      className={`flex w-[64px] flex-col items-center justify-start gap-1 rounded px-0.5 pt-1.5 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? "bg-primary/12 text-primary ring-1 ring-primary/40" : "hover:bg-muted"}`}
+      className={`flex w-[58px] flex-col items-center justify-start gap-1 rounded px-0.5 pt-1.5 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? "bg-primary/12 text-primary ring-1 ring-primary/40" : "hover:bg-muted"}`}
     >
       <Icon className="h-5 w-5 shrink-0" strokeWidth={1.6} aria-hidden />
       <span className="text-center">{label}</span>

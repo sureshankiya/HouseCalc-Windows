@@ -10,7 +10,7 @@
  * contoured diagrams, animated deflected shape; click a member to open it in the properties.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Focus, Maximize, Pause, Pencil, Play, Scan } from "lucide-react";
 import type * as T from "three";
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
@@ -23,10 +23,22 @@ import { IconButton, KeyLegend, Legend, Popover, Triad, ViewCube, type View } fr
 import { ModelTables } from "./ModelTables";
 import { CASE_NAME, type CaseId } from "@/lib/frameLateral";
 import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
-import { copyGroup, deleteGroup, mirrorGroup, moveGroup, rotateGroup, sameLoc } from "@/lib/modelGroup";
+import {
+  copyGroup,
+  deleteGroup,
+  mirrorGroup,
+  moveGroup,
+  offsetGroup,
+  rotateGroup,
+  sameLoc,
+  selectBy,
+  type SelectRule,
+} from "@/lib/modelGroup";
+import { clipOf, pasteClip, savedClip, saveClip } from "@/lib/modelClip";
+import { ContextMenu, type MenuGroup } from "./ContextMenu";
 import { FramePanel } from "./FramePanel";
 import { LoadPathPanel } from "./LoadPathPanel";
-import { ModelEditor, selection, type EditState } from "./ModelEditor";
+import { ModelEditor, selection, TOOL_NAME, type EditState, type Tool } from "./ModelEditor";
 import type { ModelTools } from "./modelTools";
 import { CheckPanel } from "./CheckPanel";
 import { GeometryTable } from "./GeometryTable";
@@ -52,6 +64,7 @@ import {
   canDivide,
   divideMember,
   drawOn,
+  extendTo,
   gridTargets,
   moveJoint,
   openingAt,
@@ -162,6 +175,9 @@ const groupOf = (m: ModelMember): Group =>
             : POSTS.has(m.kind) || m.kind === "guardPost"
               ? "post"
               : "foundation";
+/** colors of the most used sizes, in this order; blue is the selection */
+const SIZE_COLOR = [0xf47230, 0x00b894, 0xf2a600, 0xee7fac, 0x008a17, 0x6a4ce2, 0xec4647];
+const OTHER_SIZE = 0xb8bcc4;
 const ACTIVE = 0x2563eb;
 const ANALYTICAL = 0x1d4ed8;
 const SUPPORT = 0x374151;
@@ -218,6 +234,7 @@ export function ModelView({
   onProject,
   tools,
   onEditing,
+  onProperties,
 }: {
   project: Project;
   design: ProjectDesign;
@@ -227,6 +244,8 @@ export function ModelView({
   onEditing: (on: boolean) => void;
   activeId?: string;
   onSelect: (id: string) => void;
+  /** show the properties of the selected member */
+  onProperties: () => void;
   /** change the project from the load-path panel (links, model builder, connectors) */
   onProject?: (fn: (p: Project) => Project) => void;
 }) {
@@ -283,13 +302,23 @@ export function ModelView({
   const [labels, setLabels] = useState(true);
   const [nodeNos, setNodeNos] = useState(false);
   const [floors, setFloors] = useState(true);
-  const [colorBy, setColorBy] = useState<"material" | "type" | "check">("material");
+  const [colorBy, setColorBy] = useState<"material" | "type" | "size" | "check">("material");
+  /** the sizes with a color of their own: those of the most places */
+  const sizes = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const m of model?.members ?? []) if (m.tag) n.set(m.tag, (n.get(m.tag) ?? 0) + 1);
+    const all = [...n].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    return new Map(all.slice(0, SIZE_COLOR.length).map((t, i) => [t, SIZE_COLOR[i]]));
+  }, [model]);
   const [bw, setBw] = useState(false);
   const [sheathing, setSheathing] = useState(true);
   const [grids, setGrids] = useState(true);
   const [tags, setTags] = useState<"mark" | "size" | "joints">("mark");
   const [persp, setPersp] = useState(false);
   const [shadows, setShadows] = useState(true);
+  /** the right-click menu: where, px in the view, and the member under it */
+  const [menu, setMenu] = useState<{ x: number; y: number; id?: string }>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
   /** members taken out of the view */
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   /** diagram scale and the animated deflected shape */
@@ -417,6 +446,15 @@ export function ModelView({
           divide: ed.parts ? "Click the member to divide." : "Click the member where it is to be cut.",
           move: step("Click the base point.", "Click the new position of the base point."),
           copy: step("Click the base point.", "Click the first copy position of the base point."),
+          trim: elev
+            ? "Members are extended and trimmed on the plan or in 3D, not in an elevation."
+            : step(
+                "Click the grid line, beam, wall or side of a framing area to bring members to.",
+                "Click each member to extend to it; one that crosses it, on the part to cut off (Esc: another line).",
+              ),
+          offset: "Click the side the copies go to.",
+          paste:
+            "Click where the lower left corner of the copied members goes, or press Enter for the same place on plan.",
           rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
           opening: "Click a bearing wall where the center of the opening is to be.",
           cut: elev
@@ -452,6 +490,7 @@ export function ModelView({
               ),
           mirror: step("Click the first point of the mirror line.", "Click the second point of the mirror line."),
         }[ed.tool];
+  const clip = useMemo(() => (editing && ed.tool === "paste" ? savedClip() : undefined), [editing, ed.tool]);
   /** an edit of the model: the design lengths and the load path follow; what was set is reported */
   const edit = (fn: (p: Project) => Project, said = ""): boolean => {
     let notes: string[] = [];
@@ -462,7 +501,7 @@ export function ModelView({
         return r.project;
       });
     } catch (e) {
-      setEditMsg(e instanceof Error ? e.message : String(e));
+      setEditMsg((e instanceof Error ? e.message : String(e)).replace(/[^.]$/, "$&."));
       return false;
     }
     const list = notes.length > 4 ? `${notes.slice(0, 4).join("; ")} and ${notes.length - 4} more` : notes.join("; ");
@@ -562,6 +601,22 @@ export function ModelView({
       onSelect(made[0].id);
       return;
     }
+    if (ed.tool === "trim") {
+      const [a, b] = pending.current;
+      if (elev || !hit || !b) return;
+      if (edit((p) => extendTo(p, hit, a, b, at))) {
+        setEdState((x) => ({ ...x, sel: hit, more: [] }));
+        onSelect(hit.id);
+      }
+      return;
+    }
+    if (ed.tool === "offset") {
+      const refs = selection(ed);
+      if (!refs.length) return setEditMsg("Select the members first.");
+      made((p) => offsetGroup(p, refs, at, ed.gap, ed.count, ed.copy));
+      return;
+    }
+    if (ed.tool === "paste") return paste(at);
     if (ed.tool === "opening") {
       const l = hit && locations(project).find((x) => sameLoc(x, hit));
       if (!l) return setEditMsg("Click a bearing wall.");
@@ -715,22 +770,61 @@ export function ModelView({
     const d: [number, number, number] = [to[0] - pts[0][0], to[1] - pts[0][1], ed.dz];
     const refs = selection(ed).filter((r) => locations(project).some((l) => sameLoc(l, r)));
     if (ed.tool === "move") edit((p) => moveGroup(p, refs, d));
-    else {
-      let made: LocRef[] = [];
-      const ok = edit((p) => {
-        const r =
-          ed.tool === "mirror"
-            ? mirrorGroup(p, refs, pts[0], to, ed.copy)
-            : ed.tool === "rotate"
-              ? rotateGroup(p, refs, pts[0], ed.angle, ed.turns, ed.copy)
-              : copyGroup(p, refs, d, ed.count, ed.copy);
-        made = r.refs;
-        return r.project;
-      });
-      if (!ok || !made.length) return;
-      setEdState((x) => ({ ...x, sel: made[0], more: made.slice(1) }));
-      if (made[0].id !== refs[0].id) onSelect(made[0].id);
+    else
+      made((p) =>
+        ed.tool === "mirror"
+          ? mirrorGroup(p, refs, pts[0], to, ed.copy)
+          : ed.tool === "rotate"
+            ? rotateGroup(p, refs, pts[0], ed.angle, ed.turns, ed.copy)
+            : copyGroup(p, refs, d, ed.count, ed.copy),
+      );
+  };
+  /** an edit that makes members, which are selected then */
+  const made = (fn: (p: Project) => { project: Project; refs: LocRef[] }): LocRef[] => {
+    let refs: LocRef[] = [];
+    const ok = edit((p) => {
+      const r = fn(p);
+      refs = r.refs;
+      return r.project;
+    });
+    if (!ok || !refs.length) return [];
+    setEdState((x) => ({ ...x, sel: refs[0], more: refs.slice(1) }));
+    onSelect(refs[0].id);
+    return refs;
+  };
+  /** Ctrl+C: the selection to the clipboard of this browser, for any level and any project */
+  const copy = () => {
+    const c = clipOf(project, selection(ed), lvRows);
+    if (!c) return;
+    try {
+      saveClip(c);
+      const n = selection(ed).length;
+      setEditMsg(`${n} member${n === 1 ? "" : "s"} copied. Choose the work level, then paste with Ctrl+V.`);
+    } catch {
+      setEditMsg("Too many members to copy at once: copy fewer, or copy the story under Grids & stories.");
     }
+  };
+  const paste = (at?: P2) => {
+    if (!clip) return setEditMsg("Nothing copied yet: select members and press Ctrl+C.");
+    const refs = made((p) => pasteClip(p, clip, ed.levelId, lvRows, ed.copy, at));
+    if (!refs.length) return;
+    setEditMsg((x) => `${refs.length} member${refs.length === 1 ? "" : "s"} pasted on ${workRow?.name}. ${x}`.trim());
+  };
+  /** every member a rule finds from the selected one */
+  const selectAll = (rule: SelectRule, ref = ed.sel) => {
+    const found = selectBy(project, design, rule, ref);
+    const first = found.find((r) => ref && sameLoc(r, ref)) ?? found[0];
+    if (!first) return;
+    setEd({ tool: "select", sel: first, more: found.filter((r) => r !== first) });
+    onSelect(first.id);
+  };
+  /** right click: the member under the pointer joins what the commands act on */
+  const openMenu = (x: number, y: number, hit?: LocRef) => {
+    if (hit && !(editing && selection(ed).some((r) => sameLoc(r, hit)))) {
+      if (editing) setEdState((s) => ({ ...s, sel: hit, more: [] }));
+      onSelect(hit.id);
+    }
+    setMenu({ x, y, id: hit?.id });
   };
   /** the new roof members selected, and what they are; those that no standard size carries are named */
   const roofMade = (refs: LocRef[], said: string, failing: string[]) => {
@@ -770,22 +864,12 @@ export function ModelView({
     setEdState((x) => ({ ...x, sel: next[0], more: next.slice(1) }));
     if (next[0]) onSelect(next[0].id);
   };
-  const editRef = useRef({
-    pick,
-    pickBox,
-    editing,
-    ed,
-    shape,
-    project,
-    targets,
-    drawAt,
-    edit,
-    elev,
-    rowAt,
-    lvRows,
-    angleAt,
-  });
-  editRef.current = { pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows, angleAt };
+  const live = {
+    ...{ pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows, angleAt },
+    ...{ copy, paste, selectAll, openMenu, clip },
+  };
+  const editRef = useRef(live);
+  editRef.current = live;
   // a member picked in the navigator or a table is the one the edit tools act on
   useEffect(() => {
     const { ed: s, project: p } = editRef.current;
@@ -832,8 +916,15 @@ export function ModelView({
     if (!editing) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
-      const { ed: s } = editRef.current;
-      if (e.key === "Escape") {
+      const { ed: s, ...act } = editRef.current;
+      const ctrl = e.ctrlKey || e.metaKey ? e.key.toLowerCase() : "";
+      // text selected on the page is copied as text
+      if (ctrl === "c" && s.sel && !window.getSelection()?.toString()) act.copy();
+      else if (ctrl === "v") setEdState((x) => ({ ...x, tool: "paste" }));
+      else if (ctrl === "a") act.selectAll("all");
+      else if (ctrl) return;
+      else if (e.key === "Enter" && s.tool === "paste") act.paste();
+      else if (e.key === "Escape") {
         if (pending.current.length) {
           pending.current = [];
           setNPend(0);
@@ -1327,6 +1418,7 @@ export function ModelView({
               color = st.mat === "rebar" ? 0x111111 : 0xffffff;
               opacity = 1;
             } else if (structural && colorBy === "type") color = TYPE_COLOR[groupOf(m)];
+            else if (structural && colorBy === "size") color = sizes.get(m.tag) ?? OTHER_SIZE;
             else if (structural && colorBy === "check") color = STATE_COLOR[m.state ?? "none"];
             if (active && structural) color = ACTIVE;
             addStick(st, matFor(color, opacity), `${m.id}#${m.k}`, spec.edges || bw ? edgeMat : undefined);
@@ -2138,19 +2230,21 @@ export function ModelView({
         cancelAnimationFrame(hoverFrame);
         hover(undefined);
       };
-      /** the rubber band along points at an elevation */
-      const setBand = (pts: (P2 | Vec)[], z = 0) => {
+      /** the rubber band along lines of points; points without an elevation are at z */
+      const setBands = (lines: (P2 | Vec)[][], z = 0) => {
         for (const c of band.children) (c as T.Mesh).geometry.dispose();
         band.clear();
         const t = sym * 0.3;
         const at3 = (q: P2 | Vec): Vec => [q[0], q[1], q[2] ?? z];
-        for (let i = 1; i < pts.length; i++) {
-          const bar = stick({ a: at3(pts[i - 1]), b: at3(pts[i]), w: t, d: t }, bandMat);
-          bar.renderOrder = 10;
-          band.add(bar);
-        }
-        band.visible = pts.length > 1;
+        for (const pts of lines)
+          for (let i = 1; i < pts.length; i++) {
+            const bar = stick({ a: at3(pts[i - 1]), b: at3(pts[i]), w: t, d: t }, bandMat);
+            bar.renderOrder = 10;
+            band.add(bar);
+          }
+        band.visible = band.children.length > 0;
       };
+      const setBand = (pts: (P2 | Vec)[], z = 0) => setBands([pts], z);
       const mark = (q: P2, z: number, text: string) => {
         const at = v3(q[0], q[1], z);
         markObj.position.copy(at);
@@ -2187,6 +2281,57 @@ export function ModelView({
         const l = hit && locations(p).find((x) => sameLoc(x, hit));
         const at = l && (onLine(e, l.a, l.b)?.at ?? planAt(e, l.z));
         return l && at ? { hit, l, at } : undefined;
+      };
+      /** extend / trim: the grid line, member or side of a framing area under the pointer */
+      const lineUnder = (e: PointerEvent): { a: P2; b: P2; z: number; name: string } | undefined => {
+        const { project: p } = editRef.current;
+        const q = planAt(e);
+        const tol = (viewHeight() / Math.max(renderer.domElement.clientHeight, 1)) * 10;
+        const g = q && model.grids.filter((x) => toSeg(q, x.a, x.b) <= tol)[0];
+        if (g) return { a: g.a, b: g.b, z: workZ, name: `grid ${g.name}` };
+        const of = (shape: "line" | "area") => hitOf(e, (id) => shapeOfMember(p, id) === shape);
+        // a beam under the joists it carries is still the one to go to
+        const hit = of("line") ?? of("area");
+        const l = hit && locations(p).find((x) => sameLoc(x, hit));
+        if (!l) return undefined;
+        if (shapeOfMember(p, l.id) === "line") return { a: l.a, b: l.b, z: l.z, name: l.m.mark };
+        const at = planAt(e, l.z);
+        if (!at) return undefined;
+        const c = rect(...([l.a, l.b] as const), l.m.plan?.angle);
+        const side = [0, 1, 2, 3].sort((i, j) => toSeg(at, c[i], c[i + 1]) - toSeg(at, c[j], c[j + 1]))[0];
+        return { a: c[side], b: c[side + 1], z: l.z, name: `a side of ${l.m.mark}` };
+      };
+      /** extend / trim: the member under the pointer, and the place on it */
+      const memberUnder = (e: PointerEvent) => {
+        const { project: p } = editRef.current;
+        const hit = hitOf(e, (id) => shapeOfMember(p, id) !== "point");
+        const l = hit && locations(p).find((x) => sameLoc(x, hit));
+        const at = l && planAt(e, l.z);
+        return l && at ? { hit, l, at } : undefined;
+      };
+      /** outline of a location on plan, at its elevation */
+      const outline = (p: Project, l: ReturnType<typeof locations>[number]): Vec[] =>
+        (shapeOfMember(p, l.id) === "area" ? rect(l.a, l.b, l.m.plan?.angle) : [l.a, l.b]).map((q) => [...q, l.z]);
+      /** what a tool would make, before the click; the reason when it cannot */
+      const preview = (q: P2, z: number, more: Vec[][], fn: () => { project: Project; refs: LocRef[] }) => {
+        try {
+          const r = fn();
+          const at = locations(r.project).filter((l) => r.refs.some((x) => sameLoc(x, l)));
+          setBands([...more, ...at.map((l) => outline(r.project, l))]);
+          const one = at.length === 1 && shapeOfMember(r.project, at[0].id);
+          const [a, b] = at[0] ? [at[0].a, at[0].b] : [q, q];
+          mark(
+            q,
+            z,
+            one === "area"
+              ? size(a, b, at[0].m.plan?.angle)
+              : `${at.length > 1 ? `${at.length} × ` : ""}L ${fmtFtIn(Math.hypot(b[0] - a[0], b[1] - a[1]))}`,
+          );
+        } catch (err) {
+          setBands(more);
+          mark(q, z, err instanceof Error ? err.message : String(err));
+        }
+        render();
       };
       const onMove = (e: PointerEvent) => {
         const s = editRef.current;
@@ -2253,8 +2398,54 @@ export function ModelView({
           });
           return;
         }
+        if (s.ed.tool === "trim") {
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() => {
+            const [a, b] = pending.current;
+            if (e.buttons || s.elev) return unmark();
+            if (!b) {
+              const g = lineUnder(e);
+              hover(undefined);
+              if (!g) return unmark();
+              setBand([g.a, g.b], g.z);
+              mark(planAt(e, g.z) ?? g.a, g.z, `To ${g.name}`);
+              render();
+              return;
+            }
+            const c = memberUnder(e);
+            hover(c && e, c?.hit);
+            if (tip.current) tip.current.style.display = "none";
+            const line: Vec[] = [a, b].map((q) => [...q, c?.l.z ?? workZ]);
+            if (c)
+              return preview(c.at, c.l.z, [line], () => ({
+                project: extendTo(s.project, c.hit, a, b, c.at),
+                refs: [c.hit],
+              }));
+            unmark();
+            setBand(line);
+            render();
+          });
+          return;
+        }
+        if (s.ed.tool === "offset") {
+          const q = planAt(e);
+          const refs = selection(s.ed);
+          if (!q || !refs.length) return unmark();
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() =>
+            preview(q, workZ, [], () => offsetGroup(s.project, refs, q, s.ed.gap, s.ed.count, "typical")),
+          );
+          return;
+        }
         const sn = snapAt(e);
         if (!sn) return;
+        if (s.ed.tool === "paste") {
+          const { min: a, max: b } = s.clip ?? { min: sn.at, max: sn.at };
+          setBand(rect(sn.at, [sn.at[0] + b[0] - a[0], sn.at[1] + b[1] - a[1]]), workZ);
+          mark(sn.at, workZ, `X ${fmt(sn.at[0], 2)}  Y ${fmt(sn.at[1], 2)}  EL ${fmtFtIn(workZ)}`);
+          render();
+          return;
+        }
         const row = s.rowAt(zAt(e))?.z ?? workZ;
         const p0 = pending.current[pending.current.length - 1];
         const area = areaTool(s);
@@ -2343,17 +2534,30 @@ export function ModelView({
       let down: { x: number; y: number } | undefined;
       const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY });
       const onUp = (e: PointerEvent) => {
-        if (e.button !== 0 || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+        if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
         const s = editRef.current;
+        if (e.button === 2) {
+          const o = el.getBoundingClientRect();
+          s.openMenu(e.clientX - o.left, e.clientY - o.top, hitOf(e));
+          return;
+        }
+        if (e.button !== 0) return;
         if (s.editing) {
           const add = e.ctrlKey || e.metaKey || e.shiftKey;
           const at = s.ed.tool === "select" ? hitOf(e) : undefined;
           if (s.ed.tool === "select") s.pick(undefined, at && { id: at.id, k: at.k }, add);
           else if (s.ed.tool === "quick") s.pick(planAt(e), undefined, false, zAt(e));
-          else if (s.ed.tool === "divide" || s.ed.tool === "opening") {
-            const c = s.ed.tool === "divide" ? cutUnder(e) : wallUnder(e);
+          else if (s.ed.tool === "trim" && !pending.current.length) {
+            const g = s.elev ? undefined : lineUnder(e);
+            if (!g) return;
+            pending.current = [g.a, g.b];
+            setNPend(1);
+            onMove(e);
+          } else if (s.ed.tool === "divide" || s.ed.tool === "opening" || s.ed.tool === "trim") {
+            const c = { divide: cutUnder, opening: wallUnder, trim: memberUnder }[s.ed.tool](e);
             s.pick(c?.at ?? [0, 0], c?.hit);
-          } else s.pick(snapAt(e)?.at, undefined, false, zAt(e));
+          } else if (s.ed.tool === "offset") s.pick(planAt(e), undefined);
+          else s.pick(snapAt(e)?.at, undefined, false, zAt(e));
           return;
         }
         const hit = hitOf(e);
@@ -2411,6 +2615,7 @@ export function ModelView({
     loadCase,
     nodeNos,
     colorBy,
+    sizes,
     bw,
     sheathing,
     grids,
@@ -2448,6 +2653,8 @@ export function ModelView({
         onSelect={onSelect}
         onPoint={typePoint}
         onDelete={() => removeRef.current?.()}
+        clip={clip}
+        onPaste={() => paste()}
       />
     ) : null;
   const underlayPanel = onProject ? (
@@ -2488,6 +2695,65 @@ export function ModelView({
   const picked = editing && ed.sel ? [...new Set(selection(ed).map((r) => r.id))] : activeId ? [activeId] : [];
   const allIds = [...new Set([...model.members, ...model.framing].map((m) => m.id))];
   const shownActive = !!activeId && allIds.includes(activeId);
+  const isolate = () => setHidden(new Set(allIds.filter((id) => !picked.includes(id))));
+  const hide = () => setHidden(new Set([...hidden, ...picked]));
+  const showAll = () => setHidden(new Set());
+  const menuGroups = (): MenuGroup[] => {
+    const tool = (t: Tool) => ({
+      label: TOOL_NAME[t],
+      go: () => {
+        onEditing(true);
+        setEd({ tool: t });
+      },
+    });
+    const show = { label: "Show all", off: !hidden.size, go: showAll };
+    const pasteIt = { ...tool("paste"), keys: "Ctrl+V" };
+    const end = {
+      items:
+        editing && ed.tool !== "select"
+          ? [{ label: `End ${TOOL_NAME[ed.tool]}`, keys: "Esc", go: () => setEd({ tool: "select" }) }]
+          : [],
+    };
+    if (!menu?.id)
+      return [
+        end,
+        {
+          items: editing
+            ? [pasteIt, { label: "Select all", keys: "Ctrl+A", go: () => selectAll("all") }]
+            : onProject
+              ? [{ label: "Edit model", go: () => onEditing(true) }]
+              : [],
+        },
+        { items: [{ label: "Zoom to fit", go: () => setViewRef.current?.() }, show] },
+      ];
+    const same = (["mark", "section", "kind", "level"] as const).map((r) => ({
+      label: r === "section" ? "size" : r,
+      go: () => selectAll(r),
+    }));
+    return [
+      end,
+      { items: [{ label: "Properties", go: onProperties }] },
+      ...(editing
+        ? [
+            { row: "Select same", items: same },
+            { items: [{ label: "Copy to another level or project", keys: "Ctrl+C", go: copy }, pasteIt] },
+            { row: "", items: (["move", "copy", "offset", "mirror", "rotate"] as const).map(tool) },
+            { row: "", items: (["trim", "divide", "joint"] as const).map(tool) },
+          ]
+        : onProject
+          ? [{ items: [{ label: "Edit model", go: () => onEditing(true) }] }]
+          : []),
+      {
+        items: [
+          { label: "Zoom to it", go: () => setViewRef.current?.(undefined, true) },
+          { label: "Show it alone", off: !shownActive, go: isolate },
+          { label: "Hide", off: !shownActive, go: hide },
+          show,
+        ],
+      },
+      { items: editing ? [{ label: "Delete", keys: "Del", go: () => removeRef.current?.() }] : [] },
+    ].filter((g) => g.items.length);
+  };
   const savePng = () =>
     snapRef.current?.().toBlob((b) => {
       if (!b) return;
@@ -2721,6 +2987,7 @@ export function ModelView({
             >
               <option value="material">Color: material</option>
               <option value="type">Color: member type</option>
+              <option value="size">Color: size</option>
               <option value="check">Color: check result</option>
             </select>
           ) : null}
@@ -2780,13 +3047,9 @@ export function ModelView({
           <div className="flex gap-1.5 border-t border-border pt-2">
             {(
               [
-                [
-                  "Isolate selection",
-                  !shownActive,
-                  () => setHidden(new Set(allIds.filter((id) => !picked.includes(id)))),
-                ],
-                ["Hide selection", !shownActive, () => setHidden(new Set([...hidden, ...picked]))],
-                ["Show all", !hidden.size, () => setHidden(new Set())],
+                ["Isolate selection", !shownActive, isolate],
+                ["Hide selection", !shownActive, hide],
+                ["Show all", !hidden.size, showAll],
               ] as const
             ).map(([name, off, go]) => (
               <button
@@ -2836,6 +3099,20 @@ export function ModelView({
           style={{ display: "none" }}
           className="pointer-events-none absolute z-10 max-w-[230px] rounded border border-slate-400 bg-white/95 px-1.5 py-0.5 text-[11px] text-black shadow"
         />
+        {menu ? (
+          <ContextMenu
+            at={menu}
+            title={
+              !menu.id
+                ? undefined
+                : picked.length > 1
+                  ? `${picked.length} marks selected`
+                  : [active?.label, active?.callout ?? active?.tag].filter(Boolean).join(" — ")
+            }
+            groups={menuGroups()}
+            onClose={closeMenu}
+          />
+        ) : null}
         {editing && !under && !project.members.some((m) => m.plan) ? (
           <ol className="pointer-events-none absolute left-2 top-2 list-decimal space-y-0.5 rounded border border-border bg-white/95 py-2 pl-7 pr-3 text-xs shadow-sm">
             <li>Pick Column or Wall on the ribbon and click the grid.</li>
@@ -2875,13 +3152,20 @@ export function ModelView({
         {mode === "physical" && !bw ? (
           <KeyLegend
             items={
-              colorBy === "type"
-                ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => [GROUP_NAME[k], hex(TYPE_COLOR[k])])
-                : colorBy === "check"
-                  ? (["PASS", "FAIL", "ERR"] as const).map((k) => [k, hex(STATE_COLOR[k])])
-                  : (Object.keys(MAT) as Mat[])
-                      .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
-                      .map((k) => [MAT_NAME[k], hex(MAT[k].color)])
+              colorBy === "size"
+                ? [
+                    ...[...sizes].map(([k, c]): [string, string] => [k, hex(c)]),
+                    ...(model.members.some((m) => m.tag && !sizes.has(m.tag))
+                      ? [["Other sizes", hex(OTHER_SIZE)] as [string, string]]
+                      : []),
+                  ]
+                : colorBy === "type"
+                  ? (Object.keys(TYPE_COLOR) as Group[]).map((k) => [GROUP_NAME[k], hex(TYPE_COLOR[k])])
+                  : colorBy === "check"
+                    ? (["PASS", "FAIL", "ERR"] as const).map((k) => [k, hex(STATE_COLOR[k])])
+                    : (Object.keys(MAT) as Mat[])
+                        .filter((k) => model.members.some((m) => m.physical.some((p) => (p.mat ?? "wood") === k)))
+                        .map((k) => [MAT_NAME[k], hex(MAT[k].color)])
             }
           />
         ) : null}

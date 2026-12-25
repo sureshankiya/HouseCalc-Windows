@@ -34,7 +34,17 @@ import {
   type P2,
 } from "@/lib/modelEdit";
 import type { DormerOptions } from "@/lib/modelRoof";
-import { generateFrame, replicateStory, sameLoc, selectBy, type FrameGrid, type SelectRule } from "@/lib/modelGroup";
+import type { Clip } from "@/lib/modelClip";
+import {
+  generateFrame,
+  groupRefs,
+  replicateStory,
+  sameLoc,
+  selectBy,
+  setGroup,
+  type FrameGrid,
+  type SelectRule,
+} from "@/lib/modelGroup";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
 import { GridTable, SectionTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
@@ -49,6 +59,9 @@ export type Tool =
   | "rotate"
   | "mirror"
   | "divide"
+  | "trim"
+  | "offset"
+  | "paste"
   | "opening"
   | "cut"
   | "dormer"
@@ -83,8 +96,10 @@ export interface EditState {
   copy: "typical" | "new";
   /** move / copy: rise or drop, ft */
   dz: number;
-  /** copy: number of copies at equal steps */
+  /** copy, offset: number of copies at equal steps */
   count: number;
+  /** offset: distance to the copy, ft */
+  gap: number;
   /** rotate: degrees, counter-clockwise on plan, and copies (0: the members themselves turn) */
   angle: number;
   turns: number;
@@ -152,6 +167,49 @@ export const coordinates = (l: Located): [string, number, (v: number) => [P2, P2
   ["EL", l.z, (v) => [l.a, l.b, v]],
 ];
 
+/** give the selection a name, to find it again under Select by; or take the name away */
+function GroupName({
+  names,
+  onName,
+  onRemove,
+}: {
+  /** the groups that are exactly the selection */
+  names?: { name: string }[];
+  onName: (name: string) => void;
+  onRemove: (name: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const btn = "rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-40";
+  if (names?.length)
+    return (
+      <button type="button" className={btn} onClick={() => names.forEach((g) => onRemove(g.name))}>
+        Remove the group {names.map((g) => g.name).join(", ")}
+      </button>
+    );
+  return (
+    <form
+      className="flex gap-1.5"
+      title="The selection as a named group: find it again under Select by, then show, hide, move or copy it as one"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (text.trim()) onName(text.trim());
+      }}
+    >
+      <input
+        className="min-w-0 flex-1 rounded-md border border-border bg-card px-1.5 py-0.5 text-xs"
+        placeholder="Group name"
+        aria-label="Group name"
+        maxLength={40}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <button type="submit" className={btn} disabled={!text.trim()}>
+        Save group
+      </button>
+    </form>
+  );
+}
+
 const RULES: [SelectRule, string, boolean][] = [
   ["all", "Everything on plan", false],
   ["failing", "Failing members", false],
@@ -173,6 +231,9 @@ export const TOOL_NAME: Record<Tool, string> = {
   rotate: "Rotate",
   mirror: "Mirror",
   divide: "Divide",
+  trim: "Extend / trim",
+  offset: "Offset",
+  paste: "Paste",
   opening: "Door / window",
   cut: "Floor / roof opening",
   dormer: "Dormer",
@@ -186,6 +247,10 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   joint: "Move a joint with every member end, post, footing and area corner that meets there",
   divide: "Cut a beam, bearing wall or strip footing in two, or into equal parts",
   rotate: "Turn the selection about a point, or copy it around the point at equal angles",
+  trim: "Bring beams, walls, footings and the sides of framing areas to a grid line or another member, or cut them off there",
+  offset: "Copies of the selected beams, walls or strip footings beside them, a distance apart",
+  paste:
+    "Put the members copied with Ctrl+C on the work level: at the same place, or at a point; from another project too",
   section: "Draw the line of a building section on plan: the section is drawn from the model on a sheet of its own",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
   cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
@@ -193,7 +258,7 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
     "Draw the front of a dormer on a roof slope: its rafters, front wall, headers, trimmers, ridge and valley beams are framed and designed",
 };
 /** tools that act on the selected members */
-export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror"]);
+export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror", "offset"]);
 
 /** the kinds of member behind each Draw command, the usual one first */
 export const DRAW_GROUPS: [name: string, kinds: DrawKind[], tip: string][] = [
@@ -241,6 +306,8 @@ export function ModelEditor({
   onSelect,
   onPoint,
   onDelete,
+  clip,
+  onPaste,
   part = "tools",
 }: {
   /** tools: the tool row and the selection (above the 3D view); settings: grids, levels, model ↔ design */
@@ -259,6 +326,10 @@ export function ModelEditor({
   onPoint: (text: string) => boolean;
   /** delete the selection */
   onDelete: () => void;
+  /** the members copied last, while the paste tool is on */
+  clip?: Clip;
+  /** put them at the same place on the work level */
+  onPaste: () => void;
 }) {
   const rows = levelRows(project, datums);
   const sp = spacingsOf(project.grids);
@@ -320,7 +391,10 @@ export function ModelEditor({
       value=""
       aria-label="Select members by"
       onChange={(e) => {
-        const found = selectBy(project, design, e.target.value as SelectRule, ed.sel);
+        const rule = e.target.value;
+        const found = rule.startsWith("group:")
+          ? groupRefs(project, rule.slice(6))
+          : selectBy(project, design, rule as SelectRule, ed.sel);
         const first = found.find((r) => r.id === ed.sel?.id && r.k === ed.sel.k) ?? found[0];
         setEd({ tool: "select", sel: first, more: found.filter((r) => r !== first) });
         if (first) onSelect(first.id);
@@ -332,6 +406,15 @@ export function ModelEditor({
           {name}
         </option>
       ))}
+      {project.groups?.length ? (
+        <optgroup label="Group">
+          {project.groups.map((g) => (
+            <option key={g.name} value={`group:${g.name}`}>
+              {g.name}
+            </option>
+          ))}
+        </optgroup>
+      ) : null}
     </select>
   );
 
@@ -357,7 +440,7 @@ export function ModelEditor({
   };
 
   const group = DRAW_GROUPS.find(([, kinds]) => kinds.includes(loc ? "beam" : (ed.draw as DrawKind)));
-  const pts = !["select", "quick", "divide", "opening"].includes(ed.tool);
+  const pts = !["select", "quick", "divide", "opening", "trim", "offset"].includes(ed.tool);
   const tools = (
     // one line whatever the tool: a row that wraps would move the 3D view under the pointer
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-amber-50/60 px-2 text-xs">
@@ -525,7 +608,26 @@ export function ModelEditor({
             ))}
           </select>
         ) : null}
-        {ed.tool === "copy" ? (
+        {ed.tool === "offset" ? <Len label="Distance (ft)" value={ed.gap} onChange={(v) => setEd({ gap: v })} /> : null}
+        {ed.tool === "paste" ? (
+          clip ? (
+            <>
+              <span>
+                {clip.members
+                  .map((m) => m.mark)
+                  .join(", ")
+                  .slice(0, 60)}
+                {clip.from !== project.info.name ? ` from ${clip.from || "another project"}` : ""}
+              </span>
+              <button type="button" className={`${sel_} shrink-0 hover:bg-muted`} onClick={onPaste}>
+                Same place on plan (Enter)
+              </button>
+            </>
+          ) : (
+            <span className="text-muted-foreground">Nothing copied yet: select members and press Ctrl+C</span>
+          )
+        ) : null}
+        {ed.tool === "copy" || ed.tool === "offset" ? (
           <label className={chk}>
             Copies
             <input
@@ -622,7 +724,7 @@ export function ModelEditor({
             </label>
           </>
         ) : null}
-        {ed.tool === "copy" || ed.tool === "mirror" || (ed.tool === "rotate" && ed.turns) ? (
+        {["copy", "mirror", "offset", "paste"].includes(ed.tool) || (ed.tool === "rotate" && ed.turns) ? (
           <select
             className={sel_}
             value={ed.copy}
@@ -768,6 +870,14 @@ export function ModelEditor({
                 Stud packs under point loads
               </button>
             ) : null}
+            <GroupName
+              key={ids.join()}
+              names={project.groups?.filter(
+                (g) => g.ids.length === ids.length && ids.every((id) => g.ids.includes(id)),
+              )}
+              onName={(name) => onProject((p) => setGroup(p, name, ids))}
+              onRemove={(name) => onProject((p) => setGroup(p, name, []))}
+            />
             <button type="button" className={`${btn} text-red-700`} onClick={onDelete}>
               Delete{refs.length > 1 ? ` ${refs.length} members` : ` ${sel.m.mark}${nLoc > 1 ? " here" : ""}`}
             </button>
@@ -776,7 +886,7 @@ export function ModelEditor({
       ) : null}
       <span
         className="shrink-0 p-1"
-        title="Esc cancels the picked points, then clears the selection. Delete removes the selection. Ctrl+Z and Ctrl+Y undo and redo. Lengths can be typed as 12.5, 12'-6&quot; or 25 / 2."
+        title="Right-click a member for its commands. Esc cancels the picked points, then clears the selection. Ctrl+A selects all, Ctrl+C and Ctrl+V copy and paste, Delete removes the selection. Ctrl+Z and Ctrl+Y undo and redo. Lengths can be typed as 12.5, 12'-6&quot; or 25 / 2."
       >
         <CircleHelp className="h-3.5 w-3.5" aria-label="Editing keys" />
       </span>
