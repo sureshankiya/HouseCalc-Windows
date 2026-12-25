@@ -146,6 +146,8 @@ export interface DesignOutcome {
   dependsOn: string[];
   /** loads created from links, as applied */
   linked: ExtraLoad[];
+  /** the same with the roof wind pushing down, where it reaches this member */
+  linkedDown?: ExtraLoad[];
 }
 
 export interface ProjectDesign {
@@ -996,6 +998,80 @@ function markPending(m: MemberSpec, r: AnyResult) {
   r.flags.unshift(`REQUIRED INPUT — ${list.join("; ")}: template values in use; results are not valid until entered.`);
 }
 
+/** a source as the members under it feel it when the roof wind pushes down */
+function pushedDown(o: DesignOutcome): DesignOutcome {
+  if (!o.result?.reactions.some((r) => r.Wdown)) return o;
+  const reactions = o.result.reactions.map((r) =>
+    r.Wdown
+      ? {
+          ...r,
+          byType: { ...r.byType, W: r.Wdown.P },
+          perFoot: r.perFoot && { ...r.perFoot, W: r.Wdown.w ?? r.perFoot.W },
+        }
+      : r,
+  );
+  return { ...o, result: { ...o.result, reactions } as AnyResult };
+}
+
+/**
+ * A member under a roof whose wind lifts and pushes: designed once for each direction. Every check keeps the worse
+ * of the two, the sheet prints the direction that governs, and the reactions carry both on.
+ */
+function bothWinds(up: AnyResult, down: AnyResult): AnyResult {
+  const tag = (combo: string, way: "up" | "down") => (/W/.test(combo) ? `${combo} (W ${way})` : combo);
+  const show = down.governing.ratio > up.governing.ratio + 1e-9 ? "down" : "up";
+  const [main, other] = show === "down" ? [down, up] : [up, down];
+  const way = show === "down" ? "up" : "down";
+  // the same check of the other run: its name, and its turn where a name repeats
+  const key = (list: AnyResult["checks"], i: number) =>
+    `${list[i].name}|${list.slice(0, i).filter((c) => c.name === list[i].name).length}`;
+  const rest = new Map(other.checks.map((c, i) => [key(other.checks, i), c]));
+  let changed = false;
+  const checks = main.checks.map((c, i) => {
+    const k = key(main.checks, i);
+    const o = rest.get(k);
+    rest.delete(k);
+    if (!o || o.ratio <= c.ratio + 1e-9) return c;
+    changed = true;
+    return { ...o, combo: tag(o.combo, way) };
+  });
+  // a check of the other run alone, unless nothing acts in it
+  const more = [...rest.values()].filter((c) => c.ratio > 1e-9);
+  for (const c of more) checks.push({ ...c, combo: tag(c.combo, way) });
+  changed ||= show === "down" || more.length > 0;
+  const turns = up.reactions.map(
+    (r, i) => !!down.reactions[i] && Math.abs(down.reactions[i].byType.W - r.byType.W) > 1e-9,
+  );
+  if (!changed && !turns.includes(true)) return up;
+  const reactions = up.reactions.map((r, i) => {
+    if (!turns[i]) return r;
+    const d = down.reactions[i];
+    return {
+      ...r,
+      Wdown: { P: d.byType.W, w: d.perFoot?.W },
+      ...(d.maxDown > r.maxDown + 1e-9 ? { maxDown: d.maxDown, maxDownCombo: tag(d.maxDownCombo, "down") } : {}),
+      ...(d.minNet < r.minNet - 1e-9 ? { minNet: d.minNet, minNetCombo: tag(d.minNetCombo, "down") } : {}),
+    };
+  });
+  return {
+    ...main,
+    checks,
+    reactions,
+    pass: up.pass && down.pass,
+    flags: [...new Set([...main.flags, ...other.flags])],
+    assumptions: changed
+      ? [
+          ...main.assumptions,
+          fromDefault(
+            "Roof wind direction",
+            `Designed for the uplift and for the downward roof wind; the calculation shown is the ${show === "down" ? "downward" : "uplift"} case, and checks marked (W ${way}) come from the other`,
+            "ASCE 7 §30.3",
+          ),
+        ]
+      : main.assumptions,
+  } as AnyResult;
+}
+
 export function designProject(p: Project): ProjectDesign {
   const ctx = contextOf(p);
   const basis = JSON.stringify([ctx, p.criteria]);
@@ -1028,6 +1104,8 @@ export function designProject(p: Project): ProjectDesign {
   const { order, circular } = designOrder(p.members);
   const run = () => {
     const outcomes = new Map<string, DesignOutcome>();
+    /** the same members with the roof wind pushing down; one no roof wind reaches is the same object */
+    const pushed = new Map<string, DesignOutcome>();
     for (const id of order) {
       const m = p.members.find((x) => x.id === id)!;
       const o: DesignOutcome = { spec: m, dependsOn: dependencies(m), linked: [] };
@@ -1035,9 +1113,14 @@ export function designProject(p: Project): ProjectDesign {
       try {
         o.linked = linkLoads(p, m, outcomes);
         o.result = designMember(p, ctx, m, o.linked, outcomes, lateral);
+        if (o.dependsOn.some((d) => pushed.get(d) !== outcomes.get(d))) {
+          o.linkedDown = linkLoads(p, m, pushed);
+          o.result = bothWinds(o.result, designMember(p, ctx, m, o.linkedDown, pushed, lateral));
+        }
       } catch (e) {
         o.error = e instanceof Error ? e.message : String(e);
       }
+      pushed.set(id, pushedDown(o));
     }
     for (const id of circular) {
       const m = p.members.find((x) => x.id === id)!;

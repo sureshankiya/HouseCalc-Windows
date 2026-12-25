@@ -518,8 +518,10 @@ export function connectionSchedule(p: Project, design: ProjectDesign): Joint[] {
       hip: src.kind === "beam" && !!src.pitch,
     });
     const R = line ? r.perFoot! : r.byType;
+    // the roof wind pushing down
+    const push = r.Wdown && { ...R, W: line ? (r.Wdown.w ?? R.W) : r.Wdown.P };
     const present: Partial<Record<LoadType, boolean>> = { D: true };
-    for (const x of LOAD_TYPES) if (Math.abs(R[x]) > 1e-9) present[x] = true;
+    for (const x of LOAD_TYPES) if (Math.abs(R[x]) > 1e-9 || Math.abs(push?.[x] ?? 0) > 1e-9) present[x] = true;
     const combos = relevantCombinations(
       asdCombinations({ asce7, SDS: design.ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
       present,
@@ -529,6 +531,8 @@ export function connectionSchedule(p: Project, design: ProjectDesign): Joint[] {
     for (const c of combos) {
       const v = combine(R, c);
       if (v > down.R) down = { R: v, combo: c.label, CD: loadDurationFactor(c, present) };
+      const vd = push ? combine(push, c) : v;
+      if (vd > down.R) down = { R: vd, combo: `${c.label} (W down)`, CD: loadDurationFactor(c, present) };
       if (v < -1e-6 && (!up || -v > up.R)) up = { R: -v, combo: c.label };
     }
     const base = {

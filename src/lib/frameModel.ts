@@ -50,6 +50,7 @@ import {
   frameShearWalls,
   isLateral,
   LATERAL_CASES,
+  DOWN_CASE,
   vectorOf,
   type CaseId,
   type CaseVector,
@@ -196,7 +197,15 @@ interface Reaction {
   x: number;
   byType: LoadVector;
   perFoot?: LoadVector;
+  Wdown?: { P: number; w?: number };
 }
+/** the member cases: by load type, and W again with the roof wind pushing down */
+const MEMBER_CASES = [...LOAD_TYPES, DOWN_CASE] as const;
+type MemberCase = (typeof MEMBER_CASES)[number];
+const typeOf = (t: MemberCase): LoadType => (t === DOWN_CASE ? "W" : t);
+const pointOf = (r: Reaction, t: MemberCase) => (t === DOWN_CASE && r.Wdown ? r.Wdown.P : r.byType[typeOf(t)]);
+const lineOf = (r: Reaction, t: MemberCase) =>
+  t === DOWN_CASE && r.Wdown?.w !== undefined ? r.Wdown.w : r.perFoot![typeOf(t)];
 const reactionsOf = (d: ProjectDesign, id: string): Reaction[] =>
   ((d.outcomes.get(id)?.result as { reactions?: Reaction[] } | undefined)?.reactions ?? []) as Reaction[];
 
@@ -882,7 +891,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** a line / point load on a beam or wall top chain, in its own coordinate */
   const onChain = (
     o: Obj,
-    t: LoadType,
+    t: MemberCase,
     ld: { x1: number; x2: number; w1: number; w2: number } | { x: number; P: number },
   ) => {
     const list = loads.get(t)!;
@@ -923,7 +932,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       }
     }
   };
-  const nodal = (o: Obj, t: LoadType, P: number) => {
+  const nodal = (o: Obj, t: MemberCase, P: number) => {
     const k = find(node(o, o.L));
     if (P && index.has(k)) loads.get(t)!.push({ kind: "node", node: index.get(k)!, F: [0, 0, -P, 0, 0, 0] });
   };
@@ -938,8 +947,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       }
     } else if (o.role === "beam") {
       const an: BeamAnalysis | undefined = analysisOf(res)?.analysis;
-      for (const t of LOAD_TYPES)
-        for (const l of (an?.byType[t]?.loads ?? []) as BeamLoad[]) {
+      for (const t of MEMBER_CASES)
+        for (const l of (an?.byType[typeOf(t)]?.loads ?? []) as BeamLoad[]) {
           if (l.kind === "point") onChain(o, t, { x: l.x ?? 0, P: l.P ?? 0 });
           else
             onChain(o, t, {
@@ -951,17 +960,17 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
         }
     } else if (o.role === "post") {
       const r = reactionsOf(own, m.id)[0];
-      for (const t of LOAD_TYPES) nodal(o, t, r?.byType[t] ?? 0);
+      for (const t of MEMBER_CASES) nodal(o, t, r ? pointOf(r, t) : 0);
     } else
       for (const r of reactionsOf(own, m.id))
-        for (const t of LOAD_TYPES) {
+        for (const t of MEMBER_CASES) {
           if (!r.perFoot) {
-            onChain(o, t, { x: r.x, P: r.byType[t] });
+            onChain(o, t, { x: r.x, P: pointOf(r, t) });
             continue;
           }
           // the wall's own load (self weight, entered loads) over a separate header goes to its jambs:
           // the wall above a window is mostly the opening, and the header carries what lands on the top plates
-          const w = r.perFoot[t];
+          const w = lineOf(r, t);
           let x0 = 0;
           for (const h of [...(headers.get(o.key) ?? [])].sort((x, y) => x.lo - y.lo)) {
             if (h.lo > x0) onChain(o, t, { x1: x0, x2: h.lo, w1: w, w2: w });
@@ -974,11 +983,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   }
   // joist / rafter / truss areas and anything else not in the frame: their reactions load what they bear on
   let lost = 0;
+  let pushes = false;
   for (const h of hits) {
     // what hangs on a ledger comes with the ledger's own reaction
     if (objs.has(keyOf(h.src)) || h.covered || h.recv.m.kind === "ledger") continue;
     const r = reactionsOf(design, h.src.m.id)[h.support];
     if (!r) continue;
+    pushes ||= !!r.Wdown;
     const recv = objs.get(keyOf(h.recv));
     const len = h.range ? h.range[1] - h.range[0] : 0;
     const [f1, f2] = (h.link.taper ?? [1, 1]).map((f) => f * h.link.factor);
@@ -987,8 +998,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       const fk = `${h.recv.m.id}#${h.recv.k}`;
       const on = soil?.direct ?? direct;
       const v = on.get(fk) ?? zero();
-      for (const t of LOAD_TYPES) {
-        const P = mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]);
+      for (const t of MEMBER_CASES) {
+        const P = mean * (r.perFoot && h.range ? lineOf(r, t) * len : pointOf(r, t));
         v[t] += P;
         if (soil && !recv && P)
           loads.get(t)!.push({ kind: "node", node: idx(padNode(h.recv)), F: [0, 0, -P, 0, 0, 0] });
@@ -1000,13 +1011,13 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       lost++;
       continue;
     }
-    for (const t of LOAD_TYPES) {
-      if (recv.role === "post") nodal(recv, t, mean * (r.perFoot && h.range ? r.perFoot[t] * len : r.byType[t]));
+    for (const t of MEMBER_CASES) {
+      if (recv.role === "post") nodal(recv, t, mean * (r.perFoot && h.range ? lineOf(r, t) * len : pointOf(r, t)));
       else if (h.link.kind === "line" && r.perFoot) {
         const x1 = h.link.x1 ?? 0;
         const x2 = h.link.x2 ?? recv.L;
-        onChain(recv, t, { x1, x2, w1: f1 * r.perFoot[t], w2: f2 * r.perFoot[t] });
-      } else onChain(recv, t, { x: h.link.x ?? 0, P: mean * r.byType[t] });
+        onChain(recv, t, { x1, x2, w1: f1 * lineOf(r, t), w2: f2 * lineOf(r, t) });
+      } else onChain(recv, t, { x: h.link.x ?? 0, P: mean * pointOf(r, t) });
     }
   }
   // wind and seismic: the overturning of each shear wall, up at one end and down at the other for a force along + X / Y
@@ -1053,7 +1064,10 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       : []),
     "No live-load patterning in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3).",
   );
-  const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length).map((t) => ({ id: t, loads: loads.get(t)! }));
+  const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length && (t !== DOWN_CASE || pushes)).map((t) => ({
+    id: t,
+    loads: loads.get(t)!,
+  }));
   return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, soil, notes };
 }
 
@@ -1363,7 +1377,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       if (k < 0) continue;
       const N = atType(k, 0, (f, j) => -f.N[j]);
       const e = envelope([N], gravity);
-      const r = reactionsOf(design, m.id)[0] as Reaction & { maxDown?: number };
+      const r = reactionsOf(design, m.id)[0];
       compare.push({
         memberId: m.id,
         mark: m.mark,
@@ -1371,7 +1385,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
         kind: m.kind,
         quantity: "P axial (compression)",
         unit: "lb",
-        design: r?.maxDown ?? 0,
+        design: r ? envelope([{ ...zero(), ...r.byType }], gravity).max : 0,
         frame: e.max,
         combo: e.cMax,
       });
@@ -1401,7 +1415,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   for (const [key, v] of model.soil?.direct ?? model.direct) {
     const [id, k] = [key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))];
     const f = at(id, k, p.members.find((m) => m.id === id)?.mark ?? id);
-    for (const t of LOAD_TYPES) f.v[t] += v[t];
+    for (const t of MEMBER_CASES) f.v[t] += v[t];
   }
   const footings = [...byFooting.values()].map((f) => {
     const e = envelope([f.v], gravity);

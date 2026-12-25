@@ -33,7 +33,7 @@ function onPosts(beam: string): Project {
   const sides = [seg(0, 0, 16, 0), seg(0, 12, 16, 12), seg(0, 0, 0, 12), seg(16, 0, 16, 12)];
   p = draw(p, "pad", 0, corners);
   p = draw(p, "beam", 1, sides, { section: beam });
-  p = draw(p, "post", 0, corners, { height: 10 - 11.5 / 12 });
+  p = draw(p, "post", 0, corners, { height: 10 - 11.875 / 12 });
   p = draw(p, "wall", 1, sides, { height: 9 });
   p = draw(p, "rafter", 2, [seg(0, 0, 16, 12)], { dir: "Y" });
   p = draw(p, "ceilingJoist", 2, [seg(0, 0, 16, 12)], { dir: "Y" });
@@ -74,7 +74,7 @@ describe("shear walls on beams and posts", () => {
   let d: ProjectDesign;
   let r: FrameResult;
   beforeAll(() => {
-    p = onPosts("6x12");
+    p = onPosts("(4) 1-3/4 × 11-7/8 LVL 2.0E");
     d = designProject(p);
     r = analyseFrame(p, d);
   });
@@ -111,11 +111,15 @@ describe("shear walls on beams and posts", () => {
     expect(couple).toBeLessThan(1.0001);
     expect(b.loads.reduce((s, l) => s + l.P!, 0)).toBeCloseTo(0, 3);
     expect(Math.abs(member("P-1").loads[0].P!) / ((omega * M) / 12)).toBeCloseTo(1, 2);
-    expect(Math.abs(member("PF-1").loads[0].P!) / (M / 12)).toBeCloseTo(1, 2);
+    // the pad's governing way may be the wind one, with the roof wind pushing down
+    const pad = member("PF-1");
+    const Mpad = w.V[pad.way.slice(-2) as "EY" | "WY"]! * w.h;
+    expect(Math.abs(pad.loads[0].P!) / (Mpad / 12)).toBeCloseTo(1, 2);
   });
 
-  it("the beam's own design checks it at C_D = 1.6 in the combinations with E", () => {
+  it("the beam's own design checks it at C_D = 1.6 in the combinations with E or W", () => {
     const b = member("B-2");
+    const type = b.loads[0].type;
     const again = designProject({
       ...p,
       lateral: undefined,
@@ -124,9 +128,13 @@ describe("shear walls on beams and posts", () => {
     const m = p.members.find((x) => x.mark === "B-2")!;
     const res = again.outcomes.get(m.id)!.result;
     if (res?.kind !== "beam") throw new Error();
-    const rows = res.design.combos.filter((c) => c.combo.factors.E);
+    const rows = res.design.combos.filter((c) => c.combo.factors[type]);
     expect(rows.every((c) => c.CD === 1.6)).toBe(true);
-    expect(b.worst!.ratio).toBeCloseTo(Math.max(...rows.flatMap((c) => [c.fbRatio, c.fbRatioNeg, c.fvRatio])), 6);
+    const named = res.checks.filter((c) => new RegExp(`[\\d ]${type}\\b`).test(c.combo)).map((c) => c.ratio);
+    expect(b.worst!.ratio).toBeCloseTo(
+      Math.max(...rows.flatMap((c) => [c.fbRatio, c.fbRatioNeg, c.fvRatio]), ...named),
+      6,
+    );
   });
 
   it("the member designs are compared with gravity only; the results view shows the cases", () => {

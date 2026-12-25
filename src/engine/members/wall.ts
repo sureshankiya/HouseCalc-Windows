@@ -212,9 +212,10 @@ const plfAt = (l: BeamLoad, x: number, length: number) => {
 };
 
 /** of two loads per foot, by type: the larger downward load, the more negative wind (uplift) */
+/** wind keeps its sign, uplift or push, whichever is larger */
 const worse = (a: LoadVector, b: LoadVector): LoadVector => {
   const w = { ...a };
-  for (const t of LOAD_TYPES) w[t] = t === "W" ? Math.min(a[t], b[t]) : Math.max(a[t], b[t]);
+  for (const t of LOAD_TYPES) w[t] = t === "W" ? (Math.abs(b[t]) > Math.abs(a[t]) ? b[t] : a[t]) : Math.max(a[t], b[t]);
   return w;
 };
 

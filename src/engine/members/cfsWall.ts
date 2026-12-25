@@ -260,14 +260,16 @@ export function designCfsWall(ctx: DesignContext, input: CfsWallInput): CfsWallR
     });
   const Pe = (Math.PI ** 2 * E_STEEL * Ix) / (w.K * L) ** 2;
   const present: Partial<Record<LoadType, boolean>> = { D: true, W: w.W > 0 };
+  // roof wind on the stud: the push counts, the relief of the uplift does not
   for (const tp of LOAD_TYPES) if (perStud[tp] > 0) present[tp] = true;
   const combos = relevantCombinations(
-    asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: w.W > 0, includeSeismic: false }),
+    asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: false }),
     present,
   );
   const rows: CfsComboRow[] = combos.map((c) => {
     let P = 0;
-    for (const tp of LOAD_TYPES) if (tp !== "W" && tp !== "E") P += (c.factors[tp] ?? 0) * perStud[tp];
+    for (const tp of LOAD_TYPES)
+      if (tp !== "E") P += (c.factors[tp] ?? 0) * (tp === "W" ? Math.max(0, perStud.W) : perStud[tp]);
     const wq = (c.factors.W ?? 0) * wW; // plf
     const H = w.height;
     let M = (wq * H * H * 12) / 8; // lb-in

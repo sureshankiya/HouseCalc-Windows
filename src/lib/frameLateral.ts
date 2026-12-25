@@ -34,16 +34,19 @@ import { hostOf, type Inst } from "./loadPath";
 export type LateralCase = "WX" | "WY" | "EX" | "EY";
 /** what the soil takes back in one combination where a footing on springs lifts (frameSoil.ts) */
 export type LiftCase = `~${number}`;
-export type CaseId = LoadType | LateralCase | LiftCase;
+/** the roof wind pushing down: W with the downward pressure in place of the uplift */
+export const DOWN_CASE = "Wd";
+export type CaseId = LoadType | typeof DOWN_CASE | LateralCase | LiftCase;
 export type CaseVector = Record<CaseId, number>;
 export const LATERAL_CASES: LateralCase[] = ["WX", "WY", "EX", "EY"];
-export const CASE_IDS: CaseId[] = [...LOAD_TYPES, ...LATERAL_CASES];
+export const CASE_IDS: CaseId[] = [...LOAD_TYPES, DOWN_CASE, ...LATERAL_CASES];
 export const CASE_NAME: Record<CaseId, string> = {
   D: "Dead",
   L: "Live",
   Lr: "Roof live",
   S: "Snow",
-  W: "Wind loads entered on members",
+  W: "Wind on members, the roof wind as uplift",
+  Wd: "Wind on members, the roof wind pushing down",
   E: "Seismic loads entered on members",
   WX: "Wind along X on the shear walls",
   WY: "Wind along Y on the shear walls",
@@ -60,9 +63,11 @@ export const combineCases = (v: CaseVector, c: FrameCombo): number =>
 export const vectorOf = (ix: Map<CaseId, number>, f: (i: number, t: CaseId) => number): CaseVector =>
   Object.fromEntries([...CASE_IDS.map((t) => [t, 0]), ...[...ix].map(([t, i]) => [t, f(i, t)])]) as CaseVector;
 export const isLateral = (c: FrameCombo): boolean =>
-  Object.keys(c.factors).some((t) => t === "W" || t === "E" || LATERAL_CASES.includes(t as LateralCase));
+  Object.keys(c.factors).some(
+    (t) => t === "W" || t === "E" || t === DOWN_CASE || LATERAL_CASES.includes(t as LateralCase),
+  );
 
-type Way = Partial<Record<LoadType | LateralCase, number>>;
+type Way = Partial<Record<LoadType | typeof DOWN_CASE | LateralCase, number>>;
 /** the ways wind or seismic acts: ± along each direction, and together where walls stand at an angle */
 function waysOf(t: "W" | "E", has: (c: CaseId) => boolean, both: boolean): Way[] {
   const [x, y] = [`${t}X`, `${t}Y`] as LateralCase[];
@@ -104,8 +109,12 @@ export function frameCombos(
       c.factors[x] && (has(x) || x === "D") ? [[x, c.factors[x]!]] : [],
     );
     const ways = waysOf(t, has, both);
-    return (ways.length ? ways : [{}]).map((way) => {
-      const lat = Object.entries({ ...(has(t) ? { [t]: 1 } : {}), ...way }) as [CaseId, number][];
+    const own: Way[] = (t === "W" ? ["W", DOWN_CASE] : [t]).filter(has).map((x) => ({ [x]: 1 }));
+    const all = (own.length ? own : [{}]).flatMap((o) =>
+      (ways.length ? ways : [{}]).map((way): Way => ({ ...o, ...way })),
+    );
+    return all.map((way) => {
+      const lat = Object.entries(way) as [CaseId, number][];
       const [t1, f1] = lat[0];
       const act = lat.length > 1 ? ` + ${num(a)}(${sum(lat)})` : ` ${f1 < 0 ? "-" : "+"} ${term(a, t1)}`;
       return {
@@ -258,9 +267,8 @@ const SMALL = 250;
 const extrasOf = (m: MemberSpec) => ("extra" in m ? (m.extra as ExtraLoad[]) : []);
 
 /** the member designed again with loads added; its own entries and linked loads stay */
-function redesign(p: Project, design: ProjectDesign, m: MemberSpec, add: ExtraLoad[]): AnyResult {
+function redesign(p: Project, m: MemberSpec, linked: ExtraLoad[], add: ExtraLoad[]): AnyResult {
   const out = (q: Project) => designProject(q).outcomes.get(m.id)!;
-  const linked = design.outcomes.get(m.id)?.linked ?? [];
   const extra = [...extrasOf(m), ...linked, ...add];
   const alone = out({ ...p, lateral: undefined, members: [{ ...m, links: [], extra } as MemberSpec] });
   if (alone.result) return alone.result;
@@ -426,13 +434,16 @@ export function frameLateral(p: Project, design: ProjectDesign, r: FrameResult):
             : [];
         });
         if (!loads.length) continue;
+        const o = design.outcomes.get(m.id);
         try {
-          const res = redesign(p, design, m, loads);
-          const g = lateralCheck(res);
-          // a check that fails without wind and seismic is the member design's own
-          if (res.checks.some((c) => !c.pass && !failing.has(c.name)) || (g?.ratio ?? 0) > 1) row.pass = false;
-          if (g && g.ratio > (row.worst?.ratio ?? -1))
-            Object.assign(row, { worst: g, way: sum(Object.entries(way)), loads });
+          for (const linked of [o?.linked ?? [], ...(t === "W" && o?.linkedDown ? [o.linkedDown] : [])]) {
+            const res = redesign(p, m, linked, loads);
+            const g = lateralCheck(res);
+            // a check that fails without wind and seismic is the member design's own
+            if (res.checks.some((c) => !c.pass && !failing.has(c.name)) || (g?.ratio ?? 0) > 1) row.pass = false;
+            if (g && g.ratio > (row.worst?.ratio ?? -1))
+              Object.assign(row, { worst: g, way: sum(Object.entries(way)), loads });
+          }
         } catch (e) {
           row.pass = false;
           row.error = e instanceof Error ? e.message : String(e);

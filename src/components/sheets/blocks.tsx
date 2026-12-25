@@ -127,23 +127,42 @@ export function ReactionTable({
   perFoot?: boolean;
 }) {
   const used = LOAD_TYPES.filter((t) => reactions.some((r) => Math.abs(r.byType[t]) > 1e-6));
+  const down = reactions.some((r) => r.Wdown);
   return (
     <DataTable
       caption={title}
       head={[
         "Support",
-        ...used.map((t) => `R${t} (lb)`),
+        ...used.map((t) => `R${t}${t === "W" && down ? " up" : ""} (lb)`),
+        ...(down ? ["RW down (lb)"] : []),
         "Max down (lb)",
         "Min net (lb)",
         ...(perFoot ? ["Per ft of support (plf)"] : []),
       ]}
-      align={["left", ...used.map(() => "right" as const), "right", "right", "left"]}
+      align={[
+        "left",
+        ...used.map(() => "right" as const),
+        ...(down ? ["right" as const] : []),
+        "right",
+        "right",
+        "left",
+      ]}
       rows={reactions.map((r) => [
         r.name,
         ...used.map((t) => f0(r.byType[t])),
+        ...(down ? [f0(r.Wdown?.P ?? r.byType.W)] : []),
         `${f0(r.maxDown)} (${r.maxDownCombo})`,
         r.minNet < -1e-6 ? <Flag key="u">{`${f0(r.minNet)} uplift (${r.minNetCombo})`}</Flag> : `${f0(r.minNet)}`,
-        ...(perFoot && r.perFoot ? [used.map((t) => `${t} ${f0(r.perFoot![t])}`).join(", ")] : perFoot ? ["—"] : []),
+        ...(perFoot && r.perFoot
+          ? [
+              [
+                ...used.map((t) => `${t} ${f0(r.perFoot![t])}`),
+                ...(r.Wdown?.w !== undefined ? [`W down ${f0(r.Wdown.w)}`] : []),
+              ].join(", "),
+            ]
+          : perFoot
+            ? ["—"]
+            : []),
       ])}
     />
   );

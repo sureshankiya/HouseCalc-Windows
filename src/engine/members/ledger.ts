@@ -88,7 +88,7 @@ export function designLedger(ctx: DesignContext, l: LedgerInput): LedgerResult {
     w[e.type] += e.w ?? 0;
     lines.push({ type: e.type, label: e.label, expr: `${fmt(e.w ?? 0, 1)} plf`, value: e.w ?? 0, unit: "plf" });
   }
-  const lat = { ...w, W: w.W + l.lateral.W, E: w.E + l.lateral.E };
+  const lat = { W: l.lateral.W, E: w.E + l.lateral.E };
   if (l.lateral.W)
     lines.push({
       type: "W",
@@ -106,7 +106,9 @@ export function designLedger(ctx: DesignContext, l: LedgerInput): LedgerResult {
       unit: "plf",
     });
   const present: Partial<Record<LoadType, boolean>> = { D: true };
-  for (const t of LOAD_TYPES) if (Math.abs(lat[t]) > 1e-9) present[t] = true;
+  for (const t of LOAD_TYPES) if (Math.abs(w[t]) > 1e-9) present[t] = true;
+  if (lat.W) present.W = true;
+  if (lat.E) present.E = true;
   const combos = relevantCombinations(
     asdCombinations({ asce7: asce7Of(ctx), SDS: ctx.SDS, includeWind: !!present.W, includeSeismic: !!present.E }),
     present,
@@ -121,9 +123,9 @@ export function designLedger(ctx: DesignContext, l: LedgerInput): LedgerResult {
       : `${support.kind === "cmu" ? "grouted CMU" : "concrete"} wall, dowel bearing F_e = ${fmt(support.Fe, 0)} psi, embedment ${fmt(support.embed, 2)} in.`;
   const rows: LedgerRow[] = combos.map((c) => {
     const CD = loadDurationFactor(c, present);
-    // vertical: gravity part of the combination (wind / seismic act along the ledger)
+    // vertical: gravity and the roof wind on what the ledger carries (the entered wind / seismic shear acts along it)
     let wv = 0;
-    for (const t of ["D", "L", "Lr", "S"] as const) wv += (c.factors[t] ?? 0) * w[t];
+    for (const t of ["D", "L", "Lr", "S", "W"] as const) wv += (c.factors[t] ?? 0) * w[t];
     if (c.factors.E) wv += 0; // E_v already in the D factor
     const h = Math.abs((c.factors.W ?? 0) * lat.W) + Math.abs((c.factors.E ?? 0) * lat.E);
     const Rv = l.continuity * wv * s;

@@ -336,7 +336,7 @@ export function hillsideHouseProject(): Project {
       { B, h, depth: h + 6, longitudinal: bars5(n), stories: 2 },
       { z },
     );
-  strip([0, 0, 24, 0], "Footing of the south basement wall", 2, 12, 2);
+  strip([0, 0, 24, 0], "Footing of the south basement wall", 2.25, 12, 2);
   strip([0, 0, 0, 28], "Footing of the west basement wall", 2.5, 12, 2);
   strip([0, 28, 24, 28], "Footing of the north basement wall", 2, 12, 2);
   strip([24, 0, 24, 28], "Footing of the wall between the basement and the crawl space", 4, 15, 3);

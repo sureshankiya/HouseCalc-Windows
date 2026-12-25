@@ -109,8 +109,8 @@ const RUNS: WallRun[][] = [
 
 const strip = (B: number, h: number, bars: number) => ({ B, h, depth: h + 6, bars });
 const LINES: Record<LineKey, Line> = {
-  "1": { dir: "X", pos: 0, from: 0, length: 48, footing: strip(3, 18, 3) },
-  "2": { dir: "X", pos: 28, from: 0, length: 48, footing: strip(3, 18, 3) },
+  "1": { dir: "X", pos: 0, from: 0, length: 48, footing: strip(3.25, 18, 3) },
+  "2": { dir: "X", pos: 28, from: 0, length: 48, footing: strip(3.25, 18, 3) },
   "3": { dir: "X", pos: 44, from: 0, length: 24, footing: strip(1.75, 24, 3) },
   A: { dir: "Y", pos: 0, from: 0, length: 44, footing: strip(1.5, 18, 2) },
   B: { dir: "Y", pos: 24, from: 14, length: 30, footing: strip(2.5, 24, 3) },

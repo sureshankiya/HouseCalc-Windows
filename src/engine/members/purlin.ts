@@ -449,6 +449,7 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
       x,
       byType: loadVector(by),
       perFoot: loadVector(Object.fromEntries(Object.entries(by).map(([t, v]) => [t, v / u.spacing])) as typeof by),
+      ...(wWu && wWd ? { Wdown: { P: wWd * an.byType.W.R[k], w: (wWd * an.byType.W.R[k]) / u.spacing } } : {}),
       maxDown: mx.v,
       maxDownCombo: mx.c,
       minNet: mn.v,

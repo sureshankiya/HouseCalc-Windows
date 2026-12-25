@@ -207,7 +207,7 @@ export function toEtabs(solved: Exchange, title: string, levels: FrameLevel[]): 
     ...assigns,
     "$ LOAD PATTERNS",
     ...m.cases.map(
-      (c) => `  LOADPATTERN "${c.id}"  TYPE  "${TYPE[c.id.replace(/^([WE])[XY]$/, "$1")] ?? "Other"}"  SELFWEIGHT  0`,
+      (c) => `  LOADPATTERN "${c.id}"  TYPE  "${TYPE[c.id.replace(/^([WE])[XYd]$/, "$1")] ?? "Other"}"  SELFWEIGHT  0`,
     ),
     "$ POINT OBJECT LOADS",
     ...joint,

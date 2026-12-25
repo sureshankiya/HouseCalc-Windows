@@ -547,6 +547,7 @@ export function designRafter(ctx: DesignContext, r: RafterInput): RafterResult {
       x: rx.x,
       byType,
       perFoot,
+      ...(ev.down ? { Wdown: { P: ev.down.vertical[i].W, w: (ev.down.vertical[i].W * 12) / r.spacing } } : {}),
       maxDown,
       maxDownCombo,
       minNet,

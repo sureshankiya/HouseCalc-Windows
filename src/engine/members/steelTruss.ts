@@ -750,7 +750,9 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
     }
     const perFoot = zeroLoads();
     for (const tp of LOAD_TYPES) perFoot[tp] = byType[tp] / t.spacing;
-    return { support: i, name: sd.name, x: sd.x, byType, perFoot, maxDown, maxDownCombo, minNet, minNetCombo };
+    const Wd = sd.pick(sol.Wd);
+    const Wdown = wWu && wWd ? { P: Wd, w: Wd / t.spacing } : undefined;
+    return { support: i, name: sd.name, x: sd.x, byType, perFoot, Wdown, maxDown, maxDownCombo, minNet, minNetCombo };
   });
   let Rx = 0;
   for (const cs of allCases) {

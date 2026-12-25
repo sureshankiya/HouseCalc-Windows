@@ -263,6 +263,79 @@ describe("computed wind on rafters, trusses and their ties", () => {
     expect(Number(/for ([\d,]+) lb/.exec(flag)![1].replace(",", ""))).toBeCloseTo(T, -1);
   });
 
+  it("the downward wind goes down the load path: rafter to beam to post to pad, and through a wall", () => {
+    const load = (sourceId: string, kind: "line" | "point", support = 0, o = {}) => ({
+      id: `k-${sourceId}-${support}`,
+      sourceId,
+      support,
+      label: "",
+      factor: 1,
+      kind,
+      ...o,
+    });
+    const build = (rafter: Partial<MemberSpec>) =>
+      project(150, [
+        { kind: "rafter", ridge: "beam", rise: 6, run: 14, overhang: 2, spacing: 24, ...rafter },
+        { kind: "beam", spans: [12], area: [], walls: [], extra: [], links: [load("t0", "line")] },
+        { kind: "post", links: [load("t1", "point")] },
+        { kind: "pad", B: 3, L: 3, h: 12, links: [load("t2", "point")] },
+        // the rafters stand on 6 of the wall's 16 ft
+        { kind: "wall", length: 16, area: [], walls: [], extra: [], links: [load("t0", "line", 0, { x1: 0, x2: 6 })] },
+        { kind: "footing", links: [load("t4", "line")] },
+      ] as Array<Partial<MemberSpec> & { kind: NewMemberKind }>);
+    const p = build({ windRoof: "gableEnd" });
+    const [rafter, beam, post, pad, wall, strip] = ["t0", "t1", "t2", "t3", "t4", "t5"].map((id) => run(p, id));
+    const w = rafter.reactions[0].Wdown!;
+    expect(w.w).toBeCloseTo((w.P * 12) / 24, 3);
+    expect(w.P).toBeGreaterThan(0);
+    expect(beam.reactions[0].Wdown!.P).toBeCloseTo(6 * w.w!, 3);
+    expect(post.reactions[0].Wdown!.P).toBeCloseTo(6 * w.w!, 3);
+    // the uplift goes on as before, and the largest load down now has the wind in it
+    for (const r of [beam, post]) {
+      const { byType, maxDown, maxDownCombo, minNet } = r.reactions[0];
+      expect(byType.W).toBeCloseTo(6 * rafter.reactions[0].perFoot!.W, 3);
+      expect(minNet).toBeCloseTo(0.6 * byType.D + 0.6 * byType.W, 3);
+      expect(maxDownCombo).toBe("D + 0.75L + 0.45W + 0.75Lr (W down)");
+      expect(maxDown).toBeCloseTo(byType.D + 0.75 * byType.Lr + 0.45 * 6 * w.w!, 3);
+    }
+    const soil = (r: typeof pad) => r.checks.find((c) => /Soil bearing/.test(c.name))!;
+    if (pad.kind !== "footing") throw new Error("kind");
+    const { D, Lr } = pad.applied;
+    expect(soil(pad).demand).toBeCloseTo((D + pad.weights.total + 0.75 * Lr + 0.45 * 6 * w.w!) / 9, 4);
+    expect(pad.checks.some((c) => /Uplift/.test(c.name) && /^0\.6D \+ 0\.6W/.test(c.combo))).toBe(true);
+    // the line load at the base of the wall is the one of its loaded stretch
+    expect(wall.reactions[0].Wdown!.w).toBeCloseTo(w.w!, 3);
+    expect(soil(strip).combo).toMatch(/0\.45W/);
+    // a typed pressure has no downward side: nothing is designed twice
+    const typed = build({ windRoof: undefined, windPressure: 20 });
+    for (const id of ["t0", "t1", "t2", "t3", "t4", "t5"]) {
+      const r = run(typed, id);
+      expect(r.reactions.every((x) => !x.Wdown)).toBe(true);
+      expect(r.checks.some((c) => /\(W (up|down)\)/.test(c.combo))).toBe(false);
+    }
+  });
+
+  it("ledger and steel stud wall: the wind pushing down is part of their vertical load", () => {
+    const wind = (W: number) => [
+      { kind: "line", type: "D", label: "Roof", w: 100 },
+      { kind: "line", type: "Lr", label: "Roof", w: 200 },
+      ...(W ? [{ kind: "line", type: "W", label: "Roof wind", w: W }] : []),
+    ];
+    const at = (kind: NewMemberKind, W: number, o = {}) =>
+      run(project(110, [{ kind, extra: wind(W), ...o } as Partial<MemberSpec> & { kind: NewMemberKind }]));
+    for (const [kind, o] of [
+      ["ledger", {}],
+      ["cfsWall", { W: 0, height: 9 }],
+    ] as const) {
+      const [none, push, lift] = [0, 200, -200].map((W) => at(kind, W, o).reactions[0].maxDown);
+      expect(push).toBeCloseTo(100 + 0.75 * 200 + 0.45 * 200, 6);
+      expect(none).toBeCloseTo(300, 6);
+      expect(lift).toBeCloseTo(300, 6);
+    }
+    // up at the ledger: 0.6 D + 0.6 W
+    expect(at("ledger", -200).reactions[0].minNet).toBeCloseTo(0.6 * 100 - 0.6 * 200, 6);
+  });
+
   it("a typed pressure keeps its value, and a blank one stays unchecked", () => {
     const typed = run(project(150, [{ kind: "rafter", ridge: "beam", windRoof: undefined, windPressure: -20 }]));
     expect(typed.loadLines.find((l) => l.type === "W")!.expr).toContain("-20");

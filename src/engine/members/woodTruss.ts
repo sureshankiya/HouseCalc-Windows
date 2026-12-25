@@ -634,7 +634,8 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
     }
     const perFoot = zeroLoads();
     for (const tp of LOAD_TYPES) perFoot[tp] = (byType[tp] * 12) / t.spacing;
-    return { support: i, name: s.name, x: s.x, byType, perFoot, maxDown, maxDownCombo, minNet, minNetCombo };
+    const Wdown = wWd ? { P: push.W, w: (push.W * 12) / t.spacing } : undefined;
+    return { support: i, name: s.name, x: s.x, byType, perFoot, Wdown, maxDown, maxDownCombo, minNet, minNetCombo };
   });
   const Rgov = reactions.reduce((a, b) => (b.maxDown > a.maxDown ? b : a));
   const Cb = bearingAreaFactor(t.bearingLen, false);

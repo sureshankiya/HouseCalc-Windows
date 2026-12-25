@@ -58,6 +58,8 @@ export interface MemberReaction {
   byType: LoadVector;
   /** reaction per foot of supporting member for repetitive members (lb / spacing), plf */
   perFoot?: LoadVector;
+  /** W of the reaction when the roof wind pushes down (byType.W is the uplift), lb and plf */
+  Wdown?: { P: number; w?: number };
   maxDown: number;
   maxDownCombo: string;
   /** most negative (uplift) net reaction over the combinations, lb */

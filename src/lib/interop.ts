@@ -93,8 +93,8 @@ export function onStruts(r: Exchange): Exchange {
 export const SOIL_NOTE = "footings on linear soil springs: they also pull where the soil would let go";
 
 const num = (v: number) => (Math.abs(v) < 1e-12 ? "0" : Number(v.toPrecision(8)).toString());
-/** by case, wind and seismic with or without a direction (W, WX, WY, E, EX, EY) */
-const typeIn = (names: Record<string, string>, id: string) => names[id] ?? names[id.replace(/^([WE])[XY]$/, "$1")];
+/** by case, wind and seismic with or without a direction (W, Wd, WX, WY, E, EX, EY) */
+const typeIn = (names: Record<string, string>, id: string) => names[id] ?? names[id.replace(/^([WE])[XYd]$/, "$1")];
 const STAAD_LOADTYPE: Record<string, string> = {
   D: "Dead",
   L: "Live",
