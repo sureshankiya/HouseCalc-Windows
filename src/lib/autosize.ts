@@ -302,7 +302,10 @@ function upstream(p: Project, m: MemberSpec): Project {
         stack.push(d);
       }
   const members = p.members.filter((x) => keep.has(x.id));
-  return members.some((x) => LATERAL.has(x.kind)) ? p : { ...p, lateral: undefined, members };
+  // the plan size, roof height and slope stay: the roof wind reads them
+  return members.some((x) => LATERAL.has(x.kind))
+    ? p
+    : { ...p, lateral: p.lateral && { ...p.lateral, enabled: false }, members };
 }
 
 /** the `n` lightest sizes that pass, lightest first; `fits`: sizes to try at all */

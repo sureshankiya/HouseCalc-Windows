@@ -31,13 +31,16 @@ import { firstPassing, maxPassing, maxPassingSpacing } from "../design/sizing";
 import type { Grade, Species } from "../data/sawn";
 import { sawnDressed } from "../data/sections";
 import type { SnowResult } from "../loads/snow";
+import type { RoofWindAt } from "../loads/wind";
 import {
   loadAssumptions,
   ndsOf,
   resolveDead,
   resolveDeflection,
   resolveRoofLive,
+  resolveRoofWind,
   resolveSnow,
+  roofWindLines,
   type DeadRef,
   type DeflectionInput,
   type DesignContext,
@@ -75,6 +78,8 @@ export interface RafterInput {
   snow: boolean;
   /** net C&C wind pressure normal to the roof, strength level, psf (negative = uplift) */
   windPressure?: number;
+  /** C&C wind by zone from the site wind, both directions (replaces windPressure) */
+  windRoof?: RoofWindAt;
   deflection: DeflectionInput;
   Kcr?: number;
   /** bracing interval of the bottom edge (ceiling / blocking) for negative moment, ft */
@@ -163,9 +168,11 @@ interface Built {
   wVert: LoadVector;
   dead: ReturnType<typeof resolveDead>;
   snow?: SnowResult;
+  wind?: ReturnType<typeof resolveRoofWind>;
 }
 
-function build(ctx: DesignContext, r: RafterInput): Built {
+/** down: the wind pushing on the roof instead of lifting it (computed wind only) */
+function build(ctx: DesignContext, r: RafterInput, down = false): Built {
   const geom = rafterGeometry(r);
   const { cos } = geom;
   const trib = r.spacing / 12;
@@ -237,7 +244,31 @@ function build(ctx: DesignContext, r: RafterInput): Built {
       });
     }
   }
-  if (r.windPressure) {
+  const wind = r.windRoof
+    ? resolveRoofWind(ctx, r.windRoof, {
+        thetaDeg: geom.thetaDeg,
+        L: geom.slopedSpan,
+        spacing: trib,
+        run: r.run,
+        overhang: r.overhang,
+        mono: !r.gable,
+      })
+    : undefined;
+  if (wind) {
+    const { up, down: push } = wind.wind;
+    if (down) loads.push({ type: "W", kind: "udl", x1: 0, x2: total, w1: push.p * trib, label: "Wind down (C&C)" });
+    if (!down)
+      for (const k of up)
+        loads.push({
+          type: "W",
+          kind: "udl",
+          x1: k.x1 / cos,
+          x2: k.x2 / cos,
+          w1: -k.p * trib,
+          label: "Wind uplift (C&C)",
+        });
+    lines.push(...roofWindLines(wind.wind, trib, cos));
+  } else if (r.windPressure) {
     const w = r.windPressure * trib;
     loads.push({ type: "W", kind: "udl", x1: 0, x2: total, w1: w, label: "Wind (C&C)" });
     lines.push({
@@ -249,7 +280,7 @@ function build(ctx: DesignContext, r: RafterInput): Built {
       ref: "ASCE 7 Ch. 30",
     });
   }
-  return { geom, trib, loads, lines, wVert, dead, snow };
+  return { geom, trib, loads, lines, wVert, dead, snow, wind };
 }
 
 function woodInput(ctx: DesignContext, r: RafterInput, b: Built, size = r.size): WoodBeamInput {
@@ -274,14 +305,26 @@ function woodInput(ctx: DesignContext, r: RafterInput, b: Built, size = r.size):
   };
 }
 
-function runDesign(ctx: DesignContext, r: RafterInput, size = r.size) {
-  const b = build(ctx, r);
+function runDesign(ctx: DesignContext, r: RafterInput, size = r.size, down = false) {
+  const b = build(ctx, r, down);
   return { b, design: designWoodBeam(woodInput(ctx, r, b, size)) };
 }
 
 /** Full rafter evaluation (used directly and by the sizing helpers). */
 function evaluate(ctx: DesignContext, r: RafterInput, size = r.size) {
-  const { b, design } = runDesign(ctx, r, size);
+  const up = evaluateWind(ctx, r, size, false);
+  if (!r.windRoof) return { ...up, down: undefined };
+  // the wind also pushes down: every check takes the worse direction
+  const down = evaluateWind(ctx, r, size, true);
+  const checks = up.checks.map((c) => {
+    const d = down.checks.find((x) => x.name === c.name);
+    return d && d.ratio > c.ratio ? { ...d, combo: d.combo.includes("W") ? `${d.combo} (W down)` : d.combo } : c;
+  });
+  return { ...up, checks, governing: governingCheck(checks), pass: checks.every((c) => c.pass), down };
+}
+
+function evaluateWind(ctx: DesignContext, r: RafterInput, size: string, down: boolean) {
+  const { b, design } = runDesign(ctx, r, size, down);
   const { geom } = b;
   const mat = design.mat;
   const checks: Check[] = design.checks.filter((c) => !c.name.startsWith("Bearing at support"));
@@ -293,11 +336,12 @@ function evaluate(ctx: DesignContext, r: RafterInput, size = r.size) {
     return v;
   });
   if (r.ridge === "board") {
-    // ridge board: the ridge carries no vertical load; all gravity load goes to the plate
+    // ridge board: the ridge carries no vertical load; the whole load of the slope goes to the plate, wind included
     const total = loadVector({});
     for (const t of GRAVITY) total[t] = b.wVert[t] * (r.run + r.overhang);
-    vertical[0] = { ...vertical[0], D: total.D, Lr: total.Lr, S: total.S };
-    vertical[1] = { ...vertical[1], D: 0, Lr: 0, S: 0 };
+    const W = vertical[0].W + vertical[1].W;
+    vertical[0] = { ...vertical[0], D: total.D, Lr: total.Lr, S: total.S, W };
+    vertical[1] = { ...vertical[1], D: 0, Lr: 0, S: 0, W: 0 };
   }
 
   // plate bearing: vertical reaction on the horizontal seat (F_c⊥, conservative for loads at an angle to grain)
@@ -433,8 +477,27 @@ export function designRafter(ctx: DesignContext, r: RafterInput): RafterResult {
   const flags: string[] = [];
   if (ev.b.snow) flags.push(...ev.b.snow.flags);
   if (r.ridge === "board") flags.push("Rafter ties assumed at the top-plate level (heel); raised ties are not covered");
-  if (r.windPressure && r.windPressure < 0) flags.push("Net uplift: rafter-to-plate tie-down per connection schedule");
+  const lifts = design.combos.some(
+    (row) => LOAD_TYPES.reduce((s, t) => s + (row.combo.factors[t] ?? 0) * ev.vertical[0][t], 0) < 0,
+  );
+  if (r.windRoof ? lifts : r.windPressure && r.windPressure < 0)
+    flags.push("Net uplift: rafter-to-plate tie-down per connection schedule");
+  if (!r.windRoof && r.windPressure === undefined)
+    flags.push("No roof wind on this member: uplift and the tie-down are not checked");
+  if (r.windRoof && r.ridge === "board") {
+    // moment about the plate: the ridge reaction normal to the rafter is held by the horizontal pull across the ridge
+    const pull = -Math.min(
+      ...design.combos.map((row) =>
+        LOAD_TYPES.reduce((s, t) => s + (row.combo.factors[t] ?? 0) * design.reactions[1].maxByType[t], 0),
+      ),
+    );
+    if (pull > 0)
+      flags.push(
+        `Net uplift pulls the rafters apart at the ridge: collar tie or ridge strap for ${fmt(pull / b.geom.sin, 0)} lb per pair of rafters (ASD)`,
+      );
+  }
   const assumptions = [...loadAssumptions(b.dead), ...design.assumptions];
+  if (b.wind) assumptions.push(b.wind.entry);
   assumptions.push({
     item: "Rafter analysis",
     value: `Analyzed along the slope (θ = ${fmt(b.geom.thetaDeg, 2)}°), loads resolved perpendicular to the rafter; deflection limits on sloped length`,
@@ -466,11 +529,12 @@ export function designRafter(ctx: DesignContext, r: RafterInput): RafterResult {
     let minNet = Infinity;
     let minNetCombo = "";
     for (const row of design.combos) {
-      let v = 0;
-      for (const t of LOAD_TYPES) v += (row.combo.factors[t] ?? 0) * byType[t];
-      if (v > maxDown) {
-        maxDown = v;
-        maxDownCombo = row.combo.label;
+      const at = (R: LoadVector) => LOAD_TYPES.reduce((s, t) => s + (row.combo.factors[t] ?? 0) * R[t], 0);
+      const v = at(byType);
+      const push = ev.down ? at(ev.down.vertical[i]) : v;
+      if (Math.max(v, push) > maxDown) {
+        maxDown = Math.max(v, push);
+        maxDownCombo = push > v ? `${row.combo.label} (W down)` : row.combo.label;
       }
       if (v < minNet) {
         minNet = v;

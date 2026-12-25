@@ -1202,7 +1202,11 @@ export function WoodMemberSheet({
           </>
         }
       />
-      <DesignBasis m={m} material={<>{materialStd}</>} tables={[d.mat.tableId, "ibc-1604.3"]} />
+      <DesignBasis
+        m={m}
+        material={<>{materialStd}</>}
+        tables={[d.mat.tableId, "ibc-1604.3", ...("windRoof" in r.input && r.input.windRoof ? ["asce7-30.3-2"] : [])]}
+      />
       <GeometryRows r={r} />
       {r.kind === "rafter" ? (
         <RafterGeometry

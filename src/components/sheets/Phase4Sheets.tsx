@@ -1062,7 +1062,7 @@ export function WoodTrussSheet({ m, r, index, total, received, connections }: Sh
       <DesignBasis
         m={m}
         material={<>ANSI/AWC {m.cycle.nds} Ch. 3, 4, 12</>}
-        tables={[m.cycle.nds === "NDS-2024" ? "nds2024-4A" : "nds2018-4A"]}
+        tables={[m.cycle.nds === "NDS-2024" ? "nds2024-4A" : "nds2018-4A", ...(t.windRoof ? ["asce7-30.3-2"] : [])]}
       />
       <SectionHead title="Truss" />
       <TR desc="Mark" expr={<B>{`${r.mark} — ${r.callout}`}</B>} />

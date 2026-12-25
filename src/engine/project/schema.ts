@@ -33,6 +33,9 @@ export const liveUseSchema = z.enum([
   "none",
 ]);
 
+/** where on the roof a rafter or truss sits, for its C&C wind (loads/wind.ts RoofWindAt) */
+export const roofWindSchema = z.enum(["gableEnd", "gable", "hipEnd", "hip"]);
+
 export const deadRefSchema = z.object({
   assemblyId: z.string().optional(),
   psf: nonneg.optional(),
@@ -217,6 +220,8 @@ export const rafterSpecSchema = z.object({
   roofLive: z.boolean(),
   snow: z.boolean(),
   windPressure: num.optional(),
+  /** roof C&C wind computed by zone (ASCE 7 Fig. 30.3-2) instead of the typed pressure */
+  windRoof: roofWindSchema.optional(),
   deflection: deflectionSchema,
   Kcr: pos.optional(),
   luBottom: nonneg,
@@ -1376,6 +1381,7 @@ export const woodTrussSpecSchema = z.object({
   roofLive: z.boolean(),
   snow: z.boolean(),
   windUplift: nonneg,
+  windRoof: roofWindSchema.optional(),
   netSection: pos,
   joint: z.union([
     z.object({ type: z.literal("plate"), value: pos, zone: pos, source: z.string() }),
@@ -1434,6 +1440,7 @@ export const steelTrussSpecSchema = z.object({
   snow: z.boolean(),
   windDown: nonneg,
   windUplift: nonneg,
+  windRoof: roofWindSchema.optional(),
   selfWeight: z.boolean(),
   netArea: pos.max(1),
   U: pos.max(1),

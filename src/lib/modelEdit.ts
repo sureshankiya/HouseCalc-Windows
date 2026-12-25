@@ -9,6 +9,7 @@
  *    request — a design length is never changed silently.
  */
 
+import { roofWindOf } from "@/engine/loads/wind";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { AREAS, BEAMS, FLOORS, isBeam, isPost, ON_GRADE, STANDING, WALLS } from "./kinds";
@@ -549,6 +550,7 @@ export function drawMember(
   if (m.kind === "footing" && shape === "line") m = { ...m, type: "strip" };
   // roof framing: peak rise from the pitch over half the width (gable), trusses over the span
   const ext = spanOf(area, a, end);
+  if (m.kind === "rafter") m = { ...m, windRoof: roofWindOf(m.rise, roof) };
   // a shed roof bears on a beam or wall at its high side
   if (m.kind === "rafter" && roof === "shed") m = { ...m, ridge: "beam", gable: false };
   const rise =

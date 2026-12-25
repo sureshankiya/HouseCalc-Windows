@@ -181,13 +181,16 @@ export function designPurlin(ctx: DesignContext, input: PurlinInput): PurlinResu
     if (!ctx.windCC) throw new Error("Wind C&C pressure requested but site wind is not set up");
     const L = Math.max(...u.spans);
     const A = L * Math.max(u.spacing, L / 3);
-    const cc = ccPressure(ctx.windCC.qEff, A, u.windZone, ctx.windCC.thetaDeg, ctx.windCC.GCpi);
+    const cc = ccPressure(ctx.windCC.qEff, A, u.windZone, ctx.windCC.thetaDeg, ctx.windCC.GCpi, {
+      asce7: asce7Of(ctx),
+      shape: "gable",
+    });
     Wup = cc.pNeg;
     Wdown = cc.pPos;
     assumptions.push(
       fromDefault(
         "Wind (C&C)",
-        `ASCE 7 roof zone ${u.windZone}, A = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → uplift ${fmt(Wup, 1)} psf, down ${fmt(Wdown, 1)} psf (min. 16 psf, §30.2.2)`,
+        `${asce7Of(ctx)} roof zone ${u.windZone} (θ = ${fmt(ctx.windCC.thetaDeg, 1)}°), A = ${fmt(A, 1)} ft², q_h K_d = ${fmt(ctx.windCC.qEff, 2)} psf, GCp ${fmt(cc.pos, 2)} / ${fmt(cc.neg, 2)}, GCpi ±${fmt(cc.GCpi, 2)} → uplift ${fmt(Wup, 1)} psf, down ${fmt(Wdown, 1)} psf (min. 16 psf, §30.2.2)`,
         "ASCE 7 §30.3",
       ),
     );

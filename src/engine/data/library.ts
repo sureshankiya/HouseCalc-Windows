@@ -190,6 +190,18 @@ export const TABLES: Record<string, TableMeta> = {
     edition: "ASCE 7-16 / 7-22",
     status: "unverified",
   },
+  "asce7-30.3-2": {
+    id: "asce7-30.3-2",
+    title: "External pressure coefficients GCp — gable and hip roofs and overhangs, components and cladding",
+    source: "ASCE 7 Figures 30.3-2A to 30.3-2I (7-16) / 30.3-2A to 30.3-2G (7-22)",
+    edition: "ASCE 7-16 / 7-22",
+    status: "corroborated",
+    note: "Roof curves above 7° reproduce the pressures printed in 2021 and 2024 IRC Table R301.2.1(1) within 3 %. ASCE 7-16 overhang curves read from the figures and checked at θ = 14° and 23°; the overhang curve up to 7° is read from the figure only.",
+    checked: {
+      against: "2021 and 2024 IRC Table R301.2.1(1); ASCE 7-16 wind guide example, θ = 14°",
+      on: "2026-12-25",
+    },
+  },
   "asce7-26.10-1": {
     id: "asce7-26.10-1",
     title: "Velocity pressure exposure coefficients Kz",

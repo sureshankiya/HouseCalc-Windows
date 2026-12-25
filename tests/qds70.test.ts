@@ -202,10 +202,12 @@ describe("QDS New 70 — wind (fix plan 2.1, 2.2)", () => {
     expect(t["5"].pNeg).toBeCloseTo(62.1, 1);
   });
 
-  it("16 psf minimum (§30.2.2) and roof zones only for θ ≤ 7°", async () => {
+  it("16 psf minimum (§30.2.2); roof zones by edition and slope", async () => {
     const { ccPressure, ccTable } = await import("@/engine/loads/wind");
     expect(ccPressure(5, 100, 4, 20).p).toBe(16);
-    expect(ccTable(40, 10, 18.4).map((r) => r.zone)).toEqual([4, 5]);
+    expect(ccTable(40, 10, 18.4).map((r) => r.zone)).toEqual([4, 5, "1", "2", "3"]);
+    const old = ccTable(40, 10, 18.4, 0.18, { asce7: "ASCE 7-16", shape: "gable" }).map((r) => String(r.zone));
+    expect(old.sort()).toEqual(["1", "2e", "2n", "2r", "3e", "3r", "4", "5"]);
   });
 });
 

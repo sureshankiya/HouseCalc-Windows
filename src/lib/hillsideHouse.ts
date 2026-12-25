@@ -168,7 +168,7 @@ export function hillsideHouseProject(): Project {
     ROOF,
     [target([0, 0, 48, 28])],
     "Hip roof rafters on the ridge beam and hip beams",
-    { size: "2x10", spacing: 16, ridge: "beam", plateSeat: 5.5, seatCut: 1.5, windPressure: -20 },
+    { size: "2x10", spacing: 16, ridge: "beam", plateSeat: 5.5, seatCut: 1.5 },
     { dir: "Y", roof: "hip", offset: 2 * IN }, // drawn for 2x8: the 2x10 sits on the same plate
   );
   s.draw<"ceilingJoist">(
@@ -184,7 +184,7 @@ export function hillsideHouseProject(): Project {
     UPPER,
     [target([24, 28, 48, 44])],
     "Wing roof trusses, bearing on the wing side walls",
-    { bearingLen: 5.5, windUplift: 20 },
+    { bearingLen: 5.5 },
     { dir: "X", offset: -1 },
   );
 
@@ -672,8 +672,6 @@ function workshop(s: Sketch) {
         V: { shape: "HSS2x2x1/8", grade: "A500C" },
         D: { shape: "HSS2x2x1/8", grade: "A500C" },
       },
-      windUplift: 20,
-      windDown: 16,
     },
     { dir: "X" },
   );

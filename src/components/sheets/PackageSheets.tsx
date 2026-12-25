@@ -10,7 +10,7 @@ import { assemblyDesignValue, assemblySum, needsVerify } from "@/engine/loads/de
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS, liveLoad } from "@/engine/loads/live";
 import { snowLoads } from "@/engine/loads/snow";
-import { ccTable } from "@/engine/loads/wind";
+import { ccTable, type RoofShape } from "@/engine/loads/wind";
 import { hardwareLabel } from "@/engine/data/hardware";
 import { steelGrade } from "@/engine/data/steel";
 import { fmtInFraction } from "@/engine/core/fmt";
@@ -443,6 +443,10 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const cr = p.criteria;
   const wood = materialsUsed(p).wood;
   const wcc = contextOf(p).windCC;
+  const hip = p.members.some(
+    (x) => ("windRoof" in x && x.windRoof?.startsWith("hip")) || (x.kind === "rafter" && x.plan?.roof === "hip"),
+  );
+  const roofShapes: RoofShape[] = hip ? ["gable", "hip"] : ["gable"];
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -567,21 +571,23 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
               </>
             }
           />
-          <DataTable
-            caption={`Components and cladding, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
-            head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
-            align={["left", "right", "right", "right"]}
-            small
-            rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi).map((r) => [
-              `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
-              `${f2(r.pos)} / ${f2(r.neg)}`,
-              `+${f1(r.pPos)}`,
-              `−${f1(r.pNeg)}`,
-            ])}
-          />
-          {wcc.thetaDeg > 7 ? (
-            <TextRow italic>Roof C&amp;C for θ &gt; 7° (gable / hip) is not tabulated here.</TextRow>
-          ) : null}
+          {roofShapes.map((shape, i) => (
+            <DataTable
+              key={shape}
+              caption={`Components and cladding, ${shape} roof at θ = ${f1(wcc.thetaDeg)}°, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
+              head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
+              align={["left", "right", "right", "right"]}
+              small
+              rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi, { asce7: m.cycle.asce7, shape })
+                .filter((r) => !i || r.surface === "roof")
+                .map((r) => [
+                  `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,
+                  `${f2(r.pos)} / ${f2(r.neg)}`,
+                  `+${f1(r.pPos)}`,
+                  `−${f1(r.pNeg)}`,
+                ])}
+            />
+          ))}
         </>
       ) : null}
       <TR

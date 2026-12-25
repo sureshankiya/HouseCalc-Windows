@@ -12,6 +12,7 @@ import { fromDefault, fromOverride, type AssumptionEntry } from "../core/provena
 import { assemblyDesignValue, type DeadAssembly } from "../loads/dead";
 import { deflectionLimits, type DeflectionPreset } from "../loads/deflection";
 import { liveDef, liveLoad, roofLiveReduction, type LiveBasis, type LiveUse } from "../loads/live";
+import { meanUplift, ROOF_WIND_AT, roofWind, type RoofWind, type RoofWindAt } from "../loads/wind";
 import { snowDrift, snowLoads, type Asce7Edition, type DriftCase, type SnowResult } from "../loads/snow";
 
 /** Site snow parameters; slope and eave-to-ridge distance come from each member. */
@@ -38,7 +39,17 @@ export interface DesignContext {
   SDS: number;
   /** site wind for components and cladding (from the lateral criteria), when set up */
   /** site C&C wind: q_h, q_h K_d (qEff) at the mean roof height h, roof angle, internal pressure GCpi */
-  windCC?: { qEff: number; q?: number; Kz?: number; thetaDeg: number; h: number; expr: string; GCpi?: number };
+  windCC?: {
+    qEff: number;
+    q?: number;
+    Kz?: number;
+    thetaDeg: number;
+    h: number;
+    expr: string;
+    GCpi?: number;
+    /** edge zone width a from the plan dimensions, ft (absent: 0.4h) */
+    a?: number;
+  };
   /** concrete for anchorage (from the foundation criteria) */
   concrete?: { fc: number; fy: number };
   /** project hardware list (connectors, hold-downs) */
@@ -146,6 +157,78 @@ export function resolveSnow(ctx: DesignContext, rise: number, W: number, gable: 
     W2: ctx.snow.W2,
     pgSource: ctx.snow.pgSource,
   });
+}
+
+/** C&C wind of a rafter or truss (half a truss: run to mid-span) from the site wind, and its printed basis. */
+export function resolveRoofWind(
+  ctx: DesignContext,
+  at: RoofWindAt,
+  o: { thetaDeg: number; L: number; spacing: number; run: number; overhang: number; mono?: boolean },
+): { wind: RoofWind; entry: AssumptionEntry } {
+  const site = ctx.windCC;
+  if (!site) throw new Error("Wind C&C pressure requested but site wind is not set up");
+  const A = o.L * Math.max(o.spacing, o.L / 3);
+  const wind = roofWind(site, asce7Of(ctx), at, { ...o, A });
+  const zones = [...new Set(wind.up.map((k) => `${k.zone}${k.overhang ? " overhang" : ""} ${fmt(k.GCp, 2)}`))];
+  return {
+    wind,
+    entry: fromDefault(
+      "Roof wind (C&C)",
+      `${wind.figure}, ${ROOF_WIND_AT[at].toLowerCase()}; θ = ${fmt(o.thetaDeg, 1)}°, A = ${fmt(o.L, 2)} × max(${fmt(o.spacing, 2)}, ${fmt(o.L / 3, 2)}) = ${fmt(A, 1)} ft², edge zones ${fmt(wind.width, 1)} ft wide; q_h K_d = ${fmt(site.qEff, 2)} psf, GCpi ±${fmt(wind.GCpi, 2)}; GCp by zone: ${zones.join(", ")}${wind.soffit ? ` (overhang: the roof zone plus wall GCp ${fmt(wind.soffit, 2)} on the underside)` : ""}; downward +${fmt(wind.down.GCp, 2)} (${fmt(wind.down.p, 1)} psf); min. 16 psf (§30.2.2); edge zones loaded together`,
+      `${asce7Of(ctx)} §30.3`,
+    ),
+  };
+}
+
+/** Printed wind lines by zone: x in ft from the edge of the overhang, along the slope for a rafter (cos θ given). */
+export function roofWindLines(w: RoofWind, trib: number, cos = 1, where = ""): LoadLine[] {
+  const ref = "ASCE 7 Ch. 30";
+  return [
+    ...w.up.map((k): LoadLine => ({
+      type: "W",
+      label: `Wind uplift (strength), zone ${k.zone}${k.overhang ? " overhang" : ""}: GCp ${fmt(k.GCp, 2)}, GCpi +${fmt(w.GCpi, 2)}`,
+      expr: `${fmt(k.p, 2)} psf × ${fmt(trib, 3)} ft from ${fmt(k.x1 / cos, 2)} ft to ${fmt(k.x2 / cos, 2)} ft${where}`,
+      value: -k.p * trib,
+      unit: "plf",
+      ref,
+    })),
+    {
+      type: "W",
+      label: `Wind downward (strength), all zones: GCp +${fmt(w.down.GCp, 2)}, GCpi −${fmt(w.GCpi, 2)}`,
+      expr: `${fmt(w.down.p, 2)} psf × ${fmt(trib, 3)} ft`,
+      value: w.down.p * trib,
+      unit: "plf",
+      ref,
+    },
+  ];
+}
+
+/**
+ * Computed wind on a symmetric truss, plf of horizontal projection: a pressure normal to the slope has the vertical
+ * component p per ft² of plan, and the horizontal parts of the two slopes balance.
+ */
+export function trussWind(
+  ctx: DesignContext,
+  at: RoofWindAt,
+  o: { thetaDeg: number; span: number; spacing: number; overhang: number },
+) {
+  const { span, spacing, overhang: oh } = o;
+  const { wind, entry } = resolveRoofWind(ctx, at, { ...o, L: span, run: span / 2 });
+  // both slopes, x from the left bearing
+  const both = {
+    ...wind,
+    up: [
+      ...wind.up.map((k) => ({ ...k, x1: k.x1 - oh, x2: k.x2 - oh })),
+      ...wind.up.map((k) => ({ ...k, x1: span + oh - k.x2, x2: span + oh - k.x1 })),
+    ],
+  };
+  return {
+    entry,
+    lines: roofWindLines(wind, spacing, 1, " (each side, from the eave edge)"),
+    /** mean uplift over x ± h */
+    up: (x: number, h: number) => meanUplift(both, x - h, x + h) * spacing,
+    down: wind.down.p * spacing,
+  };
 }
 
 /** A user-entered load on a member (line or point), by load type. */

@@ -37,11 +37,13 @@ import {
   resolveDeflection,
   resolveRoofLive,
   resolveSnow,
+  trussWind,
   type DeadRef,
   type DeflectionInput,
   type DesignContext,
   type LoadLine,
 } from "./common";
+import type { RoofWindAt } from "../loads/wind";
 import { steelCombos } from "./steel";
 import { K_VERIFY, rectKGap, toeGaps, rectLimits, rectTY, type JointMember } from "../design/hssJoints";
 import type { LimitState } from "../design/connections";
@@ -125,6 +127,8 @@ export interface SteelTrussInput {
   /** strength-level wind on the horizontal projection, psf (magnitudes) */
   windDown: number;
   windUplift: number;
+  /** C&C wind by zone from the site wind, both directions (replaces windDown and windUplift) */
+  windRoof?: RoofWindAt;
   selfWeight: boolean;
   /** tension members: A_n / A_g and shear-lag factor U (AISC D3, Table D3.1) */
   netArea: number;
@@ -433,12 +437,12 @@ function solve(g: TrussGeometry, EA: number[], fy: number[]): Solution {
 }
 
 /** Equivalent nodal loads from a line load q(x) (plf, horizontal projection) on chord nodes. */
-function nodal(g: TrussGeometry, ids: number[], q: (x: number) => number, out: number[], sign = -1) {
+function nodal(g: TrussGeometry, ids: number[], q: (x: number, h: number) => number, out: number[], sign = -1) {
   const xs = ids.map((id) => g.nodes[id].x);
   ids.forEach((id, i) => {
     let F = 0;
-    if (i > 0) F += q((xs[i - 1] + 3 * xs[i]) / 4) * ((xs[i] - xs[i - 1]) / 2);
-    if (i < ids.length - 1) F += q((3 * xs[i] + xs[i + 1]) / 4) * ((xs[i + 1] - xs[i]) / 2);
+    if (i > 0) F += q((xs[i - 1] + 3 * xs[i]) / 4, (xs[i] - xs[i - 1]) / 4) * ((xs[i] - xs[i - 1]) / 2);
+    if (i < ids.length - 1) F += q((3 * xs[i] + xs[i + 1]) / 4, (xs[i + 1] - xs[i]) / 4) * ((xs[i + 1] - xs[i]) / 2);
     out[id] += sign * F;
   });
 }
@@ -483,8 +487,20 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
   const wDc = cd.psf * trib;
   const wLr = (lr?.psf ?? 0) * trib;
   const wS = (sn?.balanced ?? 0) * trib;
-  const wWd = t.windDown * trib;
-  const wWu = t.windUplift * trib;
+  if (t.windRoof && !gable) throw new Error("Roof wind by zone covers gable and hip roofs. Type the pressures instead");
+  const zoned = t.windRoof
+    ? trussWind(ctx, t.windRoof, {
+        thetaDeg: (theta * 180) / Math.PI,
+        span: t.span,
+        spacing: trib,
+        overhang: g.overhang,
+      })
+    : undefined;
+  const wUp = zoned ? zoned.up : () => t.windUplift * trib;
+  const wWd = zoned?.down ?? t.windDown * trib;
+  /** mean uplift over the truss */
+  const wWu = wUp(t.span / 2, t.span / 2 + g.overhang);
+  const wOh = g.overhang > 0 ? wUp(-g.overhang / 2, g.overhang / 2) : 0;
   lines.push({
     type: "D",
     label: `Roof dead — ${rd.label}`,
@@ -528,7 +544,8 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
         ref: sn.refs.unbal,
       });
   }
-  if (wWd)
+  if (zoned) lines.push(...zoned.lines);
+  if (wWd && !zoned)
     lines.push({
       type: "W",
       label: "Wind, downward (strength)",
@@ -536,7 +553,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       value: wWd,
       unit: "plf",
     });
-  if (wWu)
+  if (wWu && !zoned)
     lines.push({
       type: "W",
       label: "Wind, net uplift (strength), upward",
@@ -563,7 +580,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
   nodal(g, tc, () => wS, cases.S);
   if (unbal) nodal(g, tc, (x) => (x < t.span / 2 ? unbal.windward : unbal.leeward) * trib, cases.Su);
   nodal(g, tc, () => wWd, cases.Wd);
-  nodal(g, tc, () => wWu, cases.Wu, +1);
+  nodal(g, tc, wUp, cases.Wu, +1);
   let self = 0;
   if (t.selfWeight)
     g.members.forEach((m, k) => {
@@ -582,7 +599,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
       cases.S[id] -= wS * g.overhang;
       if (unbal) cases.Su[id] -= (i === 0 ? unbal.windward : unbal.leeward) * trib * g.overhang;
       cases.Wd[id] -= wWd * g.overhang;
-      cases.Wu[id] += wWu * g.overhang;
+      cases.Wu[id] += wOh * g.overhang;
     });
   }
   if (t.selfWeight)
@@ -756,7 +773,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
           (f.D ?? 0) * (wD + (t.selfWeight ? tcm.shape.wt / cos : 0)) +
           (f.Lr ?? 0) * wLr +
           (f.S ?? 0) * sw +
-          (f.W ?? 0) * (cs.w === "Wd" ? wWd : -wWu);
+          (f.W ?? 0) * (cs.w === "Wd" ? wWd : -wOh);
         const M = (Math.abs(w) * g.overhang * g.overhang) / 2 / 1000; // kip-ft, w on horizontal projection
         if (!tail || M / Mc > tail.ratio) tail = { M, Mc, ratio: M / Mc, combo: cs.label, length: lt };
       }
@@ -1028,6 +1045,7 @@ export function designSteelTruss(ctx: DesignContext, t: SteelTrussInput): SteelT
     flags.push(
       `Reactions by type carry W as the uplift case; downward wind reaction ${reactions.map((r, i) => `${r.name} ${fmt(i ? sol.Wd.RyR : sol.Wd.RyL, 0)} lb`).join(", ")} — add at the supports where it governs`,
     );
+  if (zoned) assumptions.push(zoned.entry);
   if (reactions.some((r) => r.minNet < -1)) flags.push("Net uplift at the bearings — anchor each truss to its support");
   if (joints)
     assumptions.push(

@@ -7,6 +7,7 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import { sawnDressed } from "@/engine/data/sections";
 import { assemblyDesignValue } from "@/engine/loads/dead";
+import { roofWindOf } from "@/engine/loads/wind";
 import { designProject } from "@/engine/project/design";
 import { nextMark } from "@/engine/project/marks";
 import type { MemberSpec, Project } from "@/engine/project/schema";
@@ -317,6 +318,7 @@ export function addDormer(
     run,
     ridge: "beam",
     gable: !shed,
+    windRoof: main.windRoof && roofWindOf(o.rise, o.roof),
     plan: {
       ...plan,
       x1: e[0],

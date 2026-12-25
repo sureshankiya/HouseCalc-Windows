@@ -12,6 +12,7 @@ import { GRADES_BY_SPECIES, TIMBER_GRADES, type Grade, type Species } from "@/en
 import { DIMENSION_SIZES, GLULAM_WIDTHS, PSL_WIDTHS, SAWN_SIZES, SCL_DEPTHS } from "@/engine/data/sections";
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS } from "@/engine/loads/live";
+import { ROOF_WIND_AT, type RoofWindAt } from "@/engine/loads/wind";
 import {
   supportCount,
   supportLabels,
@@ -378,6 +379,36 @@ function DeflField({
           </Field>
         </Grid>
       ) : null}
+    </>
+  );
+}
+
+/** Wind on a rafter or truss: by zone from the project wind speed, or typed (the children) */
+function RoofWindField({
+  value,
+  onChange,
+  children,
+}: {
+  value: RoofWindAt | undefined;
+  onChange: (v: RoofWindAt | undefined) => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <Field
+        label="Roof wind, uplift and downward (ASCE 7 Ch. 30)"
+        hint={value ? "From the project wind speed, exposure and roof height; the sheet lists each zone" : undefined}
+      >
+        <Select
+          value={value ?? "typed"}
+          options={[
+            ...Object.entries(ROOF_WIND_AT).map(([value, label]) => ({ value, label })),
+            { value: "typed", label: "Type the pressure" },
+          ]}
+          onChange={(v) => onChange(v === "typed" ? undefined : (v as RoofWindAt))}
+        />
+      </Field>
+      {value ? null : children}
     </>
   );
 }
@@ -947,12 +978,14 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
             <DeadField p={p} value={m.dead} kinds={["roof"]} roof onChange={(v) => upd({ dead: v })} />
             <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load" />
             <Check checked={m.snow} onChange={(v) => upd({ snow: v })} label="Snow (site p_g)" />
-            <Field
-              label="C&C wind pressure normal to roof (psf, − = uplift)"
-              hint="Strength level; blank = not checked"
-            >
-              <NumberInput value={m.windPressure} allowEmpty onChange={(v) => upd({ windPressure: v })} />
-            </Field>
+            <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
+              <Field
+                label="C&C wind pressure normal to roof (psf, − = uplift)"
+                hint="Strength level; blank = not checked"
+              >
+                <NumberInput value={m.windPressure} allowEmpty onChange={(v) => upd({ windPressure: v })} />
+              </Field>
+            </RoofWindField>
             <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as typeof m.deflection })} />
             <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />
           </Section>
@@ -5493,15 +5526,16 @@ function SteelTrussEditor({ p, m, upd }: { p: Project; m: SteelTrussSpec; upd: U
           label="Bottom-chord dead load (ceiling / MEP)"
           onChange={(v) => upd({ ceilingDead: v })}
         />
-        <Grid cols={3}>
-          <Field label="Wind down (psf, strength)">
-            <NumberInput value={m.windDown} min={0} onChange={(v) => upd({ windDown: v ?? 0 })} />
-          </Field>
-          <Field label="Net wind uplift (psf, strength)">
-            <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
-          </Field>
-          <span />
-        </Grid>
+        <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
+          <Grid>
+            <Field label="Wind down (psf, strength)">
+              <NumberInput value={m.windDown} min={0} onChange={(v) => upd({ windDown: v ?? 0 })} />
+            </Field>
+            <Field label="Net wind uplift (psf, strength)">
+              <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
+            </Field>
+          </Grid>
+        </RoofWindField>
         <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load (project criteria)" />
         <Check
           checked={m.snow}
@@ -5644,12 +5678,14 @@ function WoodTrussEditor({ p, m, upd }: { p: Project; m: WoodTrussSpec; upd: Upd
           label="Ceiling dead load (bottom chord)"
           onChange={(v) => upd({ ceilingDead: v })}
         />
-        <Grid cols={3}>
-          <Field label="Attic storage live (psf)">
-            <NumberInput value={m.atticLive} min={0} onChange={(v) => upd({ atticLive: v ?? 0 })} />
-          </Field>
+        <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
           <Field label="Net wind uplift (psf, strength)">
             <NumberInput value={m.windUplift} min={0} onChange={(v) => upd({ windUplift: v ?? 0 })} />
+          </Field>
+        </RoofWindField>
+        <Grid>
+          <Field label="Attic storage live (psf)">
+            <NumberInput value={m.atticLive} min={0} onChange={(v) => upd({ atticLive: v ?? 0 })} />
           </Field>
           <Field label="Net section A_n / A_g">
             <NumberInput value={m.netSection} min={0.5} max={1} onChange={(v) => upd({ netSection: v ?? 0.85 })} />

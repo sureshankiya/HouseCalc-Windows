@@ -5,6 +5,7 @@
  * are starting points raised until the checks pass, and all inputs stay editable.
  */
 
+import type { HardwareItem, HardwareKind } from "../data/hardware";
 import { designProject } from "./design";
 import { defaultLateral, generateWeights } from "./lateral";
 import type { MemberSpec, Project } from "./schema";
@@ -253,6 +254,36 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
   /** line loads the roof puts on an eave wall (side 0 front, 1 rear) and on the center wall */
   let roofOnEave: (side: 0 | 1) => Array<[string, number, string]>;
   let roofOnCenter: Array<[string, number, string]> = [];
+  /** the tie of the roof framing to the plate, and the straps that carry its uplift down the walls */
+  const tieDown = (sourceId: string, what: string, supports: number[]) => {
+    const hw = (id: string, kind: HardwareKind) =>
+      p.hardware.find((h) => h.id === id)?.id ?? p.hardware.find((h) => h.kind === kind)?.id ?? "";
+    const strap = {
+      deadAbove: 0,
+      connector: { type: "hardware" as const, hardwareId: hw("CS16", "strap") },
+      spacing: 48,
+    };
+    for (const support of supports)
+      add<"connector">("connector", "RF", `${what}-to-plate tie for wind uplift`, {
+        hardwareId: hw("H2.5A", "tie"),
+        sourceId,
+        support,
+      });
+    add<"uplift">("uplift", "RF", `Wind uplift path of the ${what.toLowerCase()}s down to the sill plate`, {
+      sourceId,
+      support: 0,
+      levels: [
+        {
+          label: `${what} to the top plate`,
+          deadAbove: 0,
+          connector: { type: "hardware", hardwareId: hw("H2.5A", "tie") },
+          spacing: 24,
+        },
+        ...(two ? [{ ...strap, label: "Second-story studs to the first story" }] : []),
+        { ...strap, label: "First-story studs to the sill plate" },
+      ],
+    });
+  };
   if (o.roof === "rafters") {
     const r = add<"rafter">("rafter", "RF", "Main roof rafters, ridge board, tied by the ceiling joists", {
       run: half,
@@ -263,7 +294,6 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       seatCut: 1.5,
       size: half > 14 ? "2x10" : "2x8",
       tieSpacing: 24,
-      windPressure: -20,
     });
     roles.set(r, { t: "rafter" });
     const cj = add<"ceilingJoist">("ceilingJoist", "RF", "Ceiling joists / rafter ties, lapped over the center wall", {
@@ -279,11 +309,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       [cj, side ? 2 : 0, "Ceiling joists"],
     ];
     roofOnCenter = [[cj, 1, "Ceiling joists"]];
-    add<"connector">("connector", "RF", "Rafter-to-plate tie for wind uplift", {
-      hardwareId: p.hardware.find((h) => h.id === "H2.5A")?.id ?? p.hardware.find((h) => h.kind === "tie")?.id ?? "",
-      sourceId: r,
-      support: 0,
-    });
+    tieDown(r, "Rafter", [0]);
   } else {
     const t = add<"woodTruss">("woodTruss", "RF", "Roof trusses, bearing on the eave walls", {
       span: o.width,
@@ -292,6 +318,7 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
       bearingLen: 5.5,
     });
     roles.set(t, { t: "truss" });
+    tieDown(t, "Truss", [0, 1]);
     roofOnEave = (side) => [[t, side, "Roof trusses"]];
   }
   const top = stories[stories.length - 1].id;
@@ -780,10 +807,20 @@ const SCL: Array<[number, number]> = [
   [4, 18],
 ];
 
+/** the next stronger tie or strap of the hardware list; the same one when it is the strongest */
+function stronger(p: Project, id: string): string {
+  const cap = (h: HardwareItem) => (h.kind === "tie" ? h.uplift : h.tension) ?? 0;
+  const now = p.hardware.find((h) => h.id === id);
+  const more = p.hardware
+    .filter((h) => now && h.kind === now.kind && cap(h) > cap(now))
+    .sort((a, b) => cap(a) - cap(b));
+  return more[0]?.id ?? id;
+}
+
 /**
  * raises the members whose checks fail, one step per round, by the check that fails: a size up
  * its ladder (the lightest passing size where the check names one), closer sill anchors, closer
- * edge nailing, sheathing both faces, closer transfer nails, more chord splice nails, a wider footing, one
+ * edge nailing, sheathing both faces, a stronger tie or strap, closer transfer nails, more chord splice nails, a wider footing, one
  * footing under two shear walls of a line
  */
 function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>): Project {
@@ -848,7 +885,9 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
         } else if (m.kind === "woodTruss") {
           const k = fails(/^Top chord/) ? "tc" : fails(/^Bottom chord/) ? "bc" : fails(/web/i) ? "web" : undefined;
           const size = k && up(SAWN, m[k].size);
-          if (k && size) next = { ...m, [k]: { ...m[k], size } };
+          if (fails(/^Slenderness|^Web compression/) && m.webBracing !== "midpoint")
+            next = { ...m, webBracing: "midpoint" };
+          else if (k && size) next = { ...m, [k]: { ...m[k], size } };
         } else if (m.kind === "ijoist") {
           const depth = up(IJOIST_DEPTHS, m.depth);
           if (depth) next = { ...m, depth };
@@ -869,7 +908,13 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
         ) {
           // overturning, bearing, sliding: a longer piece of the continuous footing first (weight and lever arm)
           next = { ...m, Lf: r3(Math.min(m.Lf + 4, hfMax.get(m.id)!)) };
-        } else if (m.kind === "footing" && m.type === "strip" && m.B < 4) next = { ...m, B: m.B + 0.25 };
+        } else if (m.kind === "footing" && m.type === "strip")
+          // under uplift deeper as well as wider: its weight holds the wall down
+          next = {
+            ...m,
+            B: Math.min(m.B + 0.25, 4),
+            ...(fails(/^Uplift/) && m.h < 24 ? { h: m.h + 2, depth: m.depth + 2 } : {}),
+          };
         else if (m.kind === "holdownFooting" && m.B < 6) next = { ...m, B: m.B + 0.5 };
         else if (m.kind === "shearWall") {
           const sp = up(SILL_SPACINGS, m.sill.spacing);
@@ -891,7 +936,17 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
               : m.sides.length === 1
                 ? { ...m, sides: [m.sides[0], m.sides[0]] }
                 : m;
-        } else if (m.kind === "transfer" && m.connector.type === "nails") {
+        } else if (m.kind === "connector") next = { ...m, hardwareId: stronger(p, m.hardwareId) };
+        else if (m.kind === "uplift")
+          next = {
+            ...m,
+            levels: m.levels.map((l) =>
+              l.connector.type === "hardware" && failing.some((n) => n.startsWith(`${l.label}:`))
+                ? { ...l, connector: { ...l.connector, hardwareId: stronger(p, l.connector.hardwareId) } }
+                : l,
+            ),
+          };
+        else if (m.kind === "transfer" && m.connector.type === "nails") {
           const sp = up(NAIL_SPACINGS, m.spacing);
           if (sp) next = { ...m, spacing: sp };
           else if (m.connector.rows < 3)
@@ -899,7 +954,7 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
         } else if (m.kind === "diaphragm" && fails(/splice/i) && m.chord.splice.nails < 32)
           next = { ...m, chord: { ...m.chord, splice: { ...m.chord.splice, nails: m.chord.splice.nails + 4 } } };
         else if (m.kind === "diaphragm" && fails(/shear|deflection/i) && !m.blocked) next = { ...m, blocked: true };
-        changed ||= next !== m;
+        changed ||= JSON.stringify(next) !== JSON.stringify(m);
         return next;
       }),
     };

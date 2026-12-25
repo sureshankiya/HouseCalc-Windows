@@ -165,7 +165,7 @@ export function twoStoryHouseProject(): Project {
     2,
     [target([0, 0, 48, 28])],
     "Main roof rafters, ridge board, tied by the ceiling joists",
-    { size: "2x8", spacing: 16, ridge: "board", plateSeat: 5.5, seatCut: 1.5, tieSpacing: 16, windPressure: -20 },
+    { size: "2x8", spacing: 16, ridge: "board", plateSeat: 5.5, seatCut: 1.5, tieSpacing: 16 },
     { dir: "Y" },
   );
   house.draw<"ceilingJoist">(
@@ -300,15 +300,27 @@ export function twoStoryHouseProject(): Project {
         dir,
         unblockedCase: dir === "X" ? 1 : 2,
       });
-  for (const [sourceId, what] of [
-    [rafter, "Rafter"],
-    [truss, "Truss"],
-  ])
-    house.add<"connector">("connector", 2, `${what} to top plate, uplift`, {
-      hardwareId: house.hardware("H2.5A"),
-      quantity: 1,
+  const tie = (model: string) => ({ type: "hardware" as const, hardwareId: house.hardware(model) });
+  for (const [sourceId, what, spacing, supports] of [
+    [rafter, "Rafter", 16, [0]],
+    [truss, "Truss", 24, [0, 1]],
+  ] as const) {
+    for (const support of supports)
+      house.add<"connector">("connector", 2, `${what} to top plate, uplift`, {
+        hardwareId: house.hardware("H2.5A"),
+        quantity: 1,
+        sourceId,
+        support,
+      });
+    house.add<"uplift">("uplift", 2, `Wind uplift path of the ${what.toLowerCase()}s down to the footing`, {
       sourceId,
       support: 0,
+      levels: [
+        { label: `${what} to the top plate`, deadAbove: 0, connector: tie("H2.5A"), spacing },
+        { label: "Second-story studs to the first story", deadAbove: 100, connector: tie("CS16"), spacing: 48 },
+        { label: "First-story studs to the sill plate", deadAbove: 250, connector: tie("CS16"), spacing: 48 },
+      ],
     });
+  }
   return { ...house.p, frameReport: true, footingSprings: true, buildingReport: true };
 }

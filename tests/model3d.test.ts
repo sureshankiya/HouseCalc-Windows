@@ -85,10 +85,10 @@ describe("3D model of a house-wizard building", () => {
     const p = houseWizard(newProject("W"), o);
     const m = buildModel3D(p, designProject(p))!;
     const byLabel = (l: string) => m.members.find((x) => x.label === l)!;
-    // every member with geometry is placed; diaphragms, transfers and connectors are not drawn
-    expect(p.members.filter((x) => !x.plan).every((x) => ["diaphragm", "transfer", "connector"].includes(x.kind))).toBe(
-      true,
-    );
+    // every member with geometry is placed; diaphragms, transfers, connectors and uplift paths are not drawn
+    expect(
+      p.members.filter((x) => !x.plan).every((x) => ["diaphragm", "transfer", "connector", "uplift"].includes(x.kind)),
+    ).toBe(true);
     const ij = p.members.find((x) => x.kind === "ijoist")!;
     const upper = p.members.find((x) => x.kind === "wall" && x.levelId === "L2")!;
     // second story bears on the subfloor: plate + I-joist depth + 3/4 in.

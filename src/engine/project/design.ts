@@ -28,7 +28,7 @@ import { along, bothWays, onLine } from "./skew";
 import { semiRigidDistribution } from "../lateral/semiRigid";
 import { resolveWood } from "../design/wood";
 import { driftLimitFactor } from "../loads/seismic";
-import { GCPI, velocityPressure } from "../loads/wind";
+import { endZoneA, GCPI, velocityPressure } from "../loads/wind";
 import {
   designBeam,
   designCeilingJoist,
@@ -200,6 +200,7 @@ export function contextOf(p: Project): DesignContext {
       h,
       expr: vp.expr,
       GCpi: GCPI[p.criteria.wind.enclosure ?? "enclosed"],
+      a: p.lateral ? endZoneA(Math.min(p.lateral.Lx, p.lateral.Ly), h) : undefined,
     },
     hardware: p.hardware,
     concrete: { fc: p.criteria.concrete.fc, fy: p.criteria.concrete.fy },

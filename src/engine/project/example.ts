@@ -104,7 +104,7 @@ export function exampleProject(): Project {
       dead: { assemblyId: "RD1" },
       roofLive: true,
       snow: true,
-      windPressure: -20,
+      windRoof: "gableEnd",
       deflection: { preset: "roof-nonplaster" },
       luBottom: 4,
       rule441: false,
