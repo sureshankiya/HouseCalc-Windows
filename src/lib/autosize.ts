@@ -123,6 +123,25 @@ function candidates(m: MemberSpec, all = false): Cand[] {
         ? SCL_DEPTHS.filter((d) => d >= 9.25).flatMap((d) => PSL_WIDTHS.map((w) => lvl(mat.product, w, 1, d)))
         : LVL(mat.product, mat.plyWidth);
     }
+    case "stair": {
+      const mat = m.material;
+      const sizes: [string, number, object][] =
+        mat.kind === "sawn"
+          ? ["2x12", "2x14"].map((size) => [size, dress(size), { size }])
+          : SCL_DEPTHS.filter((d) => d >= 11.25 && d <= 18).map((d) => [
+              mat.kind === "scl" ? `${fmtInFraction(mat.plyWidth)} × ${fmtInFraction(d)} ${mat.product}` : "",
+              d,
+              { d },
+            ]);
+      return [0, 1, 2].flatMap((more) =>
+        sizes.map(([label, d, size]) =>
+          set(`(${m.stringers + more}) ${label}`, (m.stringers + more) * d, {
+            stringers: m.stringers + more,
+            material: { ...mat, ...size },
+          }),
+        ),
+      );
+    }
     case "steelBeam":
     case "steelColumn": {
       const names = m.shape.startsWith("HSS") ? HSS_NAMES : W_SHAPES.map((s) => s.name);
@@ -261,8 +280,13 @@ const WOOD: Extract<MemberSpec, { kind: "beam" }>["material"][] = [
   { kind: "scl", product: "PSL 2.2E", plies: 1, plyWidth: 3.5, d: 11.875 },
   { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 },
 ];
+const STRINGER: Extract<MemberSpec, { kind: "stair" }>["material"][] = [
+  { kind: "sawn", species: "DF-L", grade: "No.2", size: "2x12", plies: 1 },
+  { kind: "scl", product: "LSL 1.55E", plies: 1, plyWidth: 1.75, d: 14 },
+  { kind: "scl", product: "LVL 2.0E", plies: 1, plyWidth: 1.75, d: 14 },
+];
 const groupOf = (m: MemberSpec) =>
-  m.kind === "beam" || m.kind === "post"
+  m.kind === "beam" || m.kind === "post" || m.kind === "stair"
     ? m.material.kind === "sawn"
       ? `Sawn ${m.material.species} ${m.material.grade}`
       : m.material.kind === "glulam"
@@ -285,9 +309,17 @@ export function sectionOptions(m: MemberSpec): { group: string; label: string; m
           m,
           ...WOOD.filter((w) => w.kind !== m.material.kind || w.kind === "scl").map((material) => ({ ...m, material })),
         ]
-      : m.kind === "steelBeam" || m.kind === "steelColumn"
-        ? [W_SHAPES[0].name, HSS_NAMES[0]].map((shape) => ({ ...m, shape }))
-        : [m];
+      : m.kind === "stair"
+        ? [
+            m,
+            ...STRINGER.filter((w) => w.kind !== m.material.kind || w.kind === "scl").map((material) => ({
+              ...m,
+              material,
+            })),
+          ]
+        : m.kind === "steelBeam" || m.kind === "steelColumn"
+          ? [W_SHAPES[0].name, HSS_NAMES[0]].map((shape) => ({ ...m, shape }))
+          : [m];
   const bars = m.kind === "footing" ? m.rebar?.count : undefined;
   const seen = new Set<string>();
   return as
@@ -371,7 +403,8 @@ const keepsDepth = (m: MemberSpec) => (x: MemberSpec) =>
       ? (x as typeof m).depth === m.depth
       : m.kind === "concreteSlab"
         ? (x as typeof m).h === m.h
-        : true;
+        : // the depth under the notches of a stringer
+          m.kind !== "stair" || JSON.stringify((x as typeof m).material) === JSON.stringify(m.material);
 type WoodStick = Extract<MemberSpec, { kind: "beam" | "post" }>;
 const woodSize = ({ material: w }: WoodStick) => {
   if (w.kind === "glulam") return w;

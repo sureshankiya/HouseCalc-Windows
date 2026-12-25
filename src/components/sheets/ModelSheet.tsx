@@ -16,6 +16,7 @@ const FRAME = new Set<string>([...BEAMS, ...POSTS]);
 const ROWS: [string, (m: ModelMember) => boolean][] = [
   ["Roof and floor framing", (m) => AREAS.has(m.kind)],
   ["Beams, headers and ledgers", (m) => BEAMS.has(m.kind) || m.kind === "ledger"],
+  ["Stairs", (m) => m.kind === "stair"],
   ["Posts and columns", (m) => POSTS.has(m.kind) || m.kind === "guardPost"],
   ["Walls", (m) => WALL.has(m.kind)],
   ["Lintels and framed openings", (m) => m.kind === "lintel" || m.kind === "cfsOpening"],

@@ -9,6 +9,7 @@
 import { inputChecks } from "@/lib/inputChecks";
 import { BEAMS, POSTS, STANDING } from "@/lib/kinds";
 import { findLoadPath, type RawHit } from "@/lib/loadPath";
+import { footOnFraming } from "@/lib/stairs";
 import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
@@ -383,6 +384,8 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "ledger") return;
       // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
       if (o.result!.kind === "shearWall") return;
+      // its foot on the slab
+      if (o.spec.kind === "stair" && !i && !footOnFraming(p, o.spec)) return;
       if (ENDS.has(o.result!.kind) || (o.spec.kind === "wall" && o.spec.nonBearing)) return;
       if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`) && !typical(o.spec.id, i))
         uncarried.push(`${o.result!.mark} ${r.name}`);

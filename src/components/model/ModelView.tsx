@@ -78,7 +78,8 @@ import { follow } from "@/lib/modelFollow";
 import { loadAxis, placeLoad, takesLoad, xOn } from "@/lib/modelLoads";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
 import { addDormer, addRoofBeams, joinRoofs, supportRafters, underRafters } from "@/lib/modelRoof";
-import { addSection, levelOf } from "@/lib/modelSetup";
+import { addSection, levelBelow, levelOf } from "@/lib/modelSetup";
+import { addStair, newStair, stairLines, stairText } from "@/lib/modelStair";
 import { connectionSchedule, type Joint, jointSticks, jointText } from "@/lib/connections";
 import { BEAMS, FLOORS, POSTS, ROOF, STANDING, TRUSSES, WALLS } from "@/lib/kinds";
 import {
@@ -87,6 +88,7 @@ import {
   areaCorners,
   beamRise,
   buildModel3D,
+  sizeTag,
   type CheckState,
   type Mat,
   type Model3D,
@@ -144,7 +146,7 @@ const MAT_NAME: Record<Mat, string> = {
 };
 /** two clicks give the corners of a rectangle */
 const areaTool = (s: { ed: Pick<EditState, "tool">; shape: string }) =>
-  s.ed.tool === "cut" || (s.ed.tool === "draw" && s.shape === "area");
+  s.ed.tool === "cut" || s.ed.tool === "stair" || (s.ed.tool === "draw" && s.shape === "area");
 
 type Group = "walls" | "floor" | "roof" | "beam" | "post" | "steel" | "foundation";
 const TYPE_COLOR: Record<Group, number> = {
@@ -168,7 +170,7 @@ const GROUP_NAME: Record<Group, string> = {
 const groupOf = (m: ModelMember): Group =>
   WALLS.has(m.kind) || m.kind === "lintel" || m.kind === "cfsOpening"
     ? "walls"
-    : FLOORS.has(m.kind) || m.kind === "ceilingJoist"
+    : FLOORS.has(m.kind) || m.kind === "ceilingJoist" || m.kind === "stair"
       ? "floor"
       : ROOF.has(m.kind)
         ? "roof"
@@ -397,9 +399,8 @@ export function ModelView({
   const planOnly = editing && ed.planOnly && !!workRow;
   const elev = planOnly ? undefined : model?.grids.find((g) => level === `grid:${g.name}`);
   const shownLevel = planOnly ? `work:${workRow.id}` : level.startsWith("grid:") && !elev ? "all" : level;
-  const belowId = lvRows
-    .filter((r) => r.structureId === workRow?.structureId && r.z < workZ)
-    .sort((a, b) => b.z - a.z)[0]?.id;
+  const below = levelBelow(lvRows, workRow);
+  const belowId = below?.id;
   /** what the next click needs */
   const need = (): "point" | "line" | "area" =>
     ed.draw.startsWith("loc:") ? shapeOfMember(project, ed.draw.slice(4)) : DRAW_SHAPE[ed.draw as DrawKind];
@@ -484,6 +485,17 @@ export function ModelView({
                 "Click one end of the front wall of the dormer, over the rafters of the work level.",
                 "Click its other end (Esc: cancel).",
               ),
+          stair: elev
+            ? "Stairs are drawn on the plan or in 3D, not in an elevation."
+            : ed.stair.from === "top" && below
+              ? step(
+                  "Click the corner of the stairs at the header of the floor opening.",
+                  "Click down the run, on the side the stairs take (Esc: cancel).",
+                )
+              : step(
+                  "Click the corner of the stairs at the first riser.",
+                  "Click up the run, on the side the stairs take (Esc: cancel).",
+                ),
           under: `Click the roof ${ed.under.from ? "" : "slope where"} the ${ed.under.kind === "beam" ? "purlin" : "knee wall"} goes${ed.under.from ? " under" : ""}: it is drawn along the eave, under both slopes of a gable.`,
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
           section: elev
@@ -573,6 +585,12 @@ export function ModelView({
     locations(project).find(
       (l) => shapeOfMember(project, l.id) === "area" && levelOf(l, lvRows) === ed.levelId && inArea(l, q),
     )?.m.plan?.angle;
+  /** the next flight: the level it stands on, and the end clicked first */
+  const nextStair = () => {
+    const from = below ? ed.stair.from : "bottom";
+    const row = from === "top" ? below : workRow;
+    return row && { row, o: { ...ed.stair, from } };
+  };
   /** a click in the 3D view while editing: a snapped plan point on the work plane and the member hit */
   const pick = (at: P2 | undefined, hit: LocRef | undefined, add = false, z?: number) => {
     setEditMsg("");
@@ -745,6 +763,28 @@ export function ModelView({
         return made.project;
       });
       if (ok && made) roofMade(made.refs, `Dormer ${made.mark} framed: ${made.marks.join(", ")}.`, made.failing);
+      return;
+    }
+    if (ed.tool === "stair") {
+      const s = nextStair();
+      if (elev || !s) return;
+      if (pts.length < 2) {
+        pending.current = pts;
+        setNPend(1);
+        return;
+      }
+      pending.current = [];
+      setNPend(0);
+      let made: ReturnType<typeof addStair> | undefined;
+      const ok = edit((p) => (made = addStair(p, s.row, pts[0], pts[1], s.o, angleAt(pts[0]))).project);
+      if (!ok || !made) return;
+      const { stair, failing } = made;
+      roofMade(
+        [{ id: stair.id, k: 0 }],
+        `${stair.mark} drawn: ${stairText(stair)}, ${sizeTag(stair)}.`,
+        failing ? [stair.mark] : [],
+        "add stringers or a landing",
+      );
       return;
     }
     if (ed.tool === "sheetMove" || ed.tool === "sheetScale") {
@@ -921,7 +961,7 @@ export function ModelView({
   };
   const live = {
     ...{ pick, pickBox, editing, ed, shape, project, targets, drawAt, edit, elev, rowAt, lvRows, angleAt },
-    ...{ copy, paste, selectAll, openMenu, clip },
+    ...{ copy, paste, selectAll, openMenu, clip, nextStair },
   };
   const editRef = useRef(live);
   editRef.current = live;
@@ -953,7 +993,7 @@ export function ModelView({
     const last = pending.current[pending.current.length - 1];
     let at = parsePoint(text, last);
     // the size of an area is along its own sides
-    const turn = !last || !areaTool({ ed, shape }) ? 0 : ed.tool === "cut" ? angleAt(last) : ed.areaAngle;
+    const turn = !last || !areaTool({ ed, shape }) ? 0 : ed.tool === "draw" ? ed.areaAngle : angleAt(last);
     if (at && last && turn && text.trim().startsWith("@")) {
       const [c, s] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
       const [x, y] = [at[0] - last[0], at[1] - last[1]];
@@ -1118,7 +1158,7 @@ export function ModelView({
         !hidden.has(m.id) &&
         (lvMode === "all" ||
           (lvMode === "grid" && onGrid.has(`${m.id}#${m.k}`)) ||
-          (lvMode === "work" && (m.levelId === lvId || (m.levelId === belowId && STANDING.has(m.kind)))) ||
+          (lvMode === "work" && m.levelId === belowId && (STANDING.has(m.kind) || m.kind === "stair")) ||
           (lvMode === "work" || lvMode === "only"
             ? m.levelId === lvId
             : lvMode === "upto" && (levelNo.get(m.levelId) ?? 0) <= (levelNo.get(lvId) ?? 0)));
@@ -1490,15 +1530,16 @@ export function ModelView({
 
       if (mode === "physical") {
         const mats = new Map<string, T.Material>();
-        const matFor = (color: number, opacity: number) => {
-          const key = `${color}-${opacity}-${bw}`;
+        /** both: seen from its two sides */
+        const matFor = (color: number, opacity: number, both = opacity < 1) => {
+          const key = `${color}-${opacity}-${both}-${bw}`;
           if (!mats.has(key)) {
             const common = {
               color,
               transparent: opacity < 1,
               opacity,
               depthWrite: opacity >= 1,
-              side: opacity < 1 ? THREE.DoubleSide : THREE.FrontSide,
+              side: both ? THREE.DoubleSide : THREE.FrontSide,
               // faces pushed back so the edges draw crisply over them
               polygonOffset: true,
               polygonOffsetFactor: 1,
@@ -1529,35 +1570,41 @@ export function ModelView({
         const chosen = new Set(selection({ sel: ed.sel, more: ed.more }).map((r) => `${r.id}#${r.k}`));
         for (const m of members) {
           const active = editing && ed.sel ? chosen.has(`${m.id}#${m.k}`) : m.id === activeId;
-          for (const st of m.physical) {
-            const spec = MAT[st.mat ?? "wood"];
-            const panel = st.mat === "sheathing" || st.mat === "gypsum";
-            const structural = !panel && st.mat !== "rebar";
-            if (panel && (!sheathing || bw)) continue;
-            let color = spec.color;
-            let opacity = spec.opacity;
+          /** color and opacity of its pieces of a material; none for a covering that is not shown */
+          const paint = (name: Mat) => {
+            const covering = name === "sheathing" || name === "gypsum";
+            if (covering && (!sheathing || bw)) return undefined;
+            let { color, opacity } = MAT[name];
+            const structural = !covering && name !== "rebar";
             if (bw) {
-              color = st.mat === "rebar" ? 0x111111 : 0xffffff;
+              color = name === "rebar" ? 0x111111 : 0xffffff;
               opacity = 1;
             } else if (structural && colorBy === "type") color = TYPE_COLOR[groupOf(m)];
             else if (structural && colorBy === "size") color = sizes.get(m.tag) ?? OTHER_SIZE;
             else if (structural && colorBy === "check") color = STATE_COLOR[m.state ?? "none"];
             if (active && structural) color = ACTIVE;
-            addStick(st, matFor(color, opacity), `${m.id}#${m.k}`, spec.edges || bw ? edgeMat : undefined);
+            return { color, opacity };
+          };
+          for (const st of m.physical) {
+            const name = st.mat ?? "wood";
+            const c = paint(name);
+            if (c)
+              addStick(st, matFor(c.color, c.opacity), `${m.id}#${m.k}`, MAT[name].edges || bw ? edgeMat : undefined);
           }
-          if (sheathing && !bw)
-            for (const q of m.panels) {
-              const tri = q.pts.slice(1, -1).flatMap((_, i) => [q.pts[0], q.pts[i + 1], q.pts[i + 2]]);
-              const g = new THREE.BufferGeometry().setFromPoints(tri.map(V));
-              g.computeVertexNormals();
-              // one face, where a sheathing box shows two: more opaque to read the same
-              const mesh = new THREE.Mesh(g, matFor(MAT[q.mat].color, Math.min(1, MAT[q.mat].opacity * 1.6)));
-              mesh.userData.memberId = m.id;
-              mesh.userData.k = m.k;
-              pickable.push(mesh);
-              scene.add(mesh);
-              scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.pts.map(V)), edgeMat));
-            }
+          for (const q of m.panels) {
+            const c = paint(q.mat);
+            if (!c) continue;
+            const tri = q.pts.slice(1, -1).flatMap((_, i) => [q.pts[0], q.pts[i + 1], q.pts[i + 2]]);
+            const g = new THREE.BufferGeometry().setFromPoints(tri.map(V));
+            g.computeVertexNormals();
+            // one face, where a sheathing box shows two: more opaque to read the same
+            const mesh = new THREE.Mesh(g, matFor(c.color, Math.min(1, c.opacity * 1.6), true));
+            mesh.userData.memberId = m.id;
+            mesh.userData.k = m.k;
+            pickable.push(mesh);
+            scene.add(mesh);
+            scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.pts.map(V)), edgeMat));
+          }
           if (m.label) label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
         }
         flush();
@@ -2660,6 +2707,14 @@ export function ModelView({
         }
         const row = s.rowAt(zAt(e))?.z ?? workZ;
         const p0 = pending.current[pending.current.length - 1];
+        const next = s.ed.tool === "stair" && s.nextStair();
+        if (next) {
+          const stair = newStair(s.project, next.row, p0 ?? sn.at, sn.at, next.o, p0 && s.angleAt(p0));
+          mark(sn.at, workZ, `${GLYPH[sn.kind]}${sn.name ? ` ${sn.name}` : ""}  ${stairText(stair)}`);
+          setBands(p0 ? stairLines(stair) : []);
+          render();
+          return;
+        }
         const area = areaTool(s);
         const turn = !area || !p0 ? 0 : s.ed.tool === "cut" ? s.angleAt(p0) : s.ed.areaAngle;
         const len = !p0

@@ -13,6 +13,7 @@ import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit"
 import { addPacks, overOpening } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
 import { followRoofs } from "./modelRoof";
+import { fitStairs } from "./stairs";
 
 /** every location as a member of its own, id "<id>#<k>", so each is checked */
 const byLocation = (p: Project): Project => ({
@@ -208,7 +209,7 @@ function withLateral(r: { project: Project; notes: string[] }): { project: Proje
  */
 export function follow(before: Project, edited: Project): { project: Project; notes: string[] } {
   if (edited === before) return { project: edited, notes: [] };
-  const roofed = followRoofs(before, edited);
+  const roofed = fitStairs(followRoofs(before, edited));
   const first = !edited.lateral?.enabled && shearWalls(edited) > 0 && !shearWalls(before);
   const after = first ? takeLateral(roofed) : roofed;
   const r = settle(before, after.lateral?.fromModel ? ownShearWalls(after) : after);
@@ -235,13 +236,14 @@ export function followSizes(before: Project, after: Project): Project {
   if (after === before || !after.members.some((m) => m.plan)) return after;
   if (followed.has(after)) return after;
   const was = new Map(before.members.map((m) => [m.id, m]));
-  // what a roof carries and rests on changes with its slopes
-  const roof = after.members.some((m) => {
+  // what a roof carries and rests on changes with its slopes, and the length of a flight with its risers and treads
+  const moved = after.members.some((m) => {
     const o = was.get(m.id);
+    if (m.kind === "stair") return !!m.plan && m !== o;
     if (m.kind !== "rafter" || o?.kind !== "rafter") return false;
     return m.plan !== o.plan || (!!m.plan && (m.rise !== o.rise || m.size !== o.size));
   });
-  if (roof || (after.lateral?.fromModel && ownShearWalls(after) !== after)) return follow(before, after).project;
+  if (moved || (after.lateral?.fromModel && ownShearWalls(after) !== after)) return follow(before, after).project;
   const project = after.members === before.members ? after : settle(before, after, true).project;
   return withLateral({ project, notes: [] }).project;
 }

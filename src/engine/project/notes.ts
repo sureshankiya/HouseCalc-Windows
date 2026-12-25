@@ -185,6 +185,7 @@ export function generateNotes(p: Project, d: ProjectDesign): GeneratedNotes {
     "woodTruss",
     "diaphragm",
     "guardPost",
+    "stair",
   );
   if (wood)
     sections.push({

@@ -357,6 +357,8 @@ export function sizeTag(m: MemberSpec): string {
       return `${m.shape} brace`;
     case "crawlSpace":
       return `Crawl space, ${fr(m.area)} sf`;
+    case "stair":
+      return `(${m.stringers}) ${wood(m.material)} ${m.cut ? "cut " : ""}stringers`;
     default:
       return "";
   }

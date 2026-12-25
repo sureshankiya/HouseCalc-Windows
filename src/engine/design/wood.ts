@@ -111,6 +111,11 @@ export interface WoodBeamInput {
    * level beam (V ≥ the shear across the slope); self weight and the vertical deflection grow by 1 / cos θ
    */
   cosSlope?: number;
+  /**
+   * the part of the section that carries, in: the depth left under the notches of a stair stringer, a tread laid
+   * flat; the size factors and the self weight stay those of the full piece
+   */
+  section?: { b: number; d: number };
   /** S_DS for the ASCE 7 §2.4.5 seismic combinations, when E acts on the member */
   SDS?: number;
   nds: "NDS-2018" | "NDS-2024";
@@ -454,7 +459,11 @@ export function governingCheck(checks: Check[]): Check {
 }
 
 export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
-  const mat = resolveWood(input.material, input.nds);
+  const full = resolveWood(input.material, input.nds);
+  const net = input.section;
+  const mat = net
+    ? { ...full, ...net, A: net.b * net.d, S: (net.b * net.d ** 2) / 6, I: (net.b * net.d ** 3) / 12 }
+    : full;
   const assumptions: AssumptionEntry[] = [];
   const g = input.geometry;
   const total = memberLength(g);

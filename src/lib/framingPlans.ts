@@ -11,17 +11,28 @@
  */
 import { fmtInFraction } from "@/engine/core/fmt";
 import { steelShape } from "@/engine/data/steel";
+import { flight } from "@/engine/members/stair";
 import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { up } from "./detailKit";
 import type { DxfNotes, DxfTable, Pen } from "./dxf";
-import { AREAS, BEAMS, isTruss, ON_GRADE, POSTS, ROOF, STANDING } from "./kinds";
+import { AREAS, BEAMS, FLOORS, isTruss, ON_GRADE, POSTS, ROOF, STANDING } from "./kinds";
 import { areaBox, areaCorners, buildModel3D, dressed, sizeTag, woodSection, type ModelWall } from "./model3d";
-import { locations, type P2 } from "./modelEdit";
+import { inArea, locations, type P2 } from "./modelEdit";
 import { placeTags, Recorder, segBox, segGap, type Rect, type TagAsk } from "./noteLayout";
 import { arialWidth, clearMid, ftIn, sectionMarker } from "./penTools";
 import { rafterLines, roofShapes, type RoofCell } from "./roof";
+import { flightOn } from "./stairs";
 
-type Loc = { m: MemberSpec; k: number; a: P2; b: P2; z: number; cells?: RoofCell[] };
+type Loc = {
+  m: MemberSpec;
+  k: number;
+  a: P2;
+  b: P2;
+  z: number;
+  cells?: RoofCell[];
+  /** the floor framing a flight of stairs passes under */
+  under?: Loc[];
+};
 
 export interface PlanSheet {
   key: string;
@@ -125,6 +136,8 @@ export function describe(m: MemberSpec): string {
       return "CONCRETE LINTEL";
     case "angleBrace":
       return "STEEL BRACING";
+    case "stair":
+      return "STAIR STRINGERS";
     default:
       return m.kind.replace(/([A-Z])/g, " $1").toUpperCase();
   }
@@ -255,6 +268,21 @@ function remarks(m: MemberSpec, r: AnyResult | undefined, z?: number): string {
         return [`${ftIn(m.height)} HIGH`, rest ?? ""];
       case "slabOnGrade":
         return [`SAWCUT JOINTS PER PLAN`, ...el("T.O.S.", z ?? 0)];
+      case "stair": {
+        const g = flight(m);
+        return [
+          `${m.risers} RISERS @ ${fmtInFraction(g.r)}"`,
+          `${g.treads} TREADS @ ${fmtInFraction(g.t)}"`,
+          `${ftIn(m.width)} WIDE X ${ftIn(g.run)} RUN`,
+          ...(r?.kind === "stair"
+            ? [
+                `STRINGERS @ ${fmtInFraction(r.spacing * 12)}" O.C.`,
+                // rounded down: what the calculation leaves is the least the cut may
+                ...(m.cut ? [`${fmtInFraction(Math.floor(r.throat * 16) / 16)}" MIN. UNDER THE NOTCHES`] : []),
+              ]
+            : []),
+        ];
+      }
       // the size says it all
       case "ledger":
         return [];
@@ -317,12 +345,15 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
       else walls[i].push(l);
       if (low && POSTS.has(l.m.kind)) fnd.push(l);
     }
-    // headers on the framing plan of the floor or roof they carry (walls of their story drawn below it)
-    else if (l.m.kind === "beam" && l.m.role === "header") framing[top ? i : i + 1].push(l);
+    // headers on the framing plan of the floor or roof they carry (walls of their story drawn below it), stairs on
+    // the plan of the floor they go up to
+    else if ((l.m.kind === "beam" && l.m.role === "header") || l.m.kind === "stair") framing[top ? i : i + 1].push(l);
     // a framed first floor (over a crawl space): its own framing plan
     else if (low && !AREAS.has(l.m.kind) && !BEAMS.has(l.m.kind)) fnd.push(l);
     else framing[i].push(l);
   }
+  for (const own of framing)
+    for (const l of own) if (l.m.kind === "stair") l.under = own.filter((x) => FLOORS.has(x.m.kind));
   // wall lines taken from the drawn walls are not walls of their own
   const latLines = levels.map((_, i) => (p.lateral?.fromModel ? [] : model.lines.filter((w) => levelOfZ(w.z0) === i)));
   const latShear = levels.map((_, i) => model.shearWalls.filter((w) => levelOfZ(w.z0) === i));
@@ -338,7 +369,9 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
   /** the grid lines a sheet is set out on: something on it ends on them */
   const gridsOf = (items: Loc[], lines: ModelWall[]) => {
     const pts = [
-      ...items.flatMap((l) => (AREAS.has(l.m.kind) ? areaCorners(areaBox(l.m.plan, l.a, l.b)) : [l.a, l.b])),
+      ...items.flatMap((l) =>
+        AREAS.has(l.m.kind) || l.m.kind === "stair" ? areaCorners(areaBox(l.m.plan, l.a, l.b)) : [l.a, l.b],
+      ),
       ...lines.flatMap((w): P2[] => [[w.x0, w.y0], w.dir === "X" ? [w.x0 + w.length, w.y0] : [w.x0, w.y0 + w.length]]),
     ];
     return grids.filter((g) => {
@@ -477,6 +510,8 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
     add(`walls:${lv.id}`, "walls", levelsWithWalls > 1 ? `${name} WALL LAYOUT PLAN` : "WALL LAYOUT PLAN", own, {
       walls: latLines[i],
       shear: latShear[i],
+      // the flights that stand on it
+      below: framing.flat().filter((l) => l.m.kind === "stair" && l.m.levelId === lv.id),
       holds: held((_, j) => j === i),
     });
   });
@@ -485,7 +520,7 @@ export function planSheets(p: Project, d?: ProjectDesign): PlanSheet[] {
 
 /** framing of sawn lumber or engineered wood */
 const woody = (l: Loc) =>
-  ["beam", "joist", "ijoist", "rafter", "ceilingJoist", "truss", "woodTruss", "ledger"].includes(l.m.kind);
+  ["beam", "joist", "ijoist", "rafter", "ceilingJoist", "truss", "woodTruss", "ledger", "stair"].includes(l.m.kind);
 
 function notesFor(
   kind: PlanSheet["kind"],
@@ -549,6 +584,11 @@ function notesFor(
           "BEAMS AND HEADERS: FULL BEARING ON POSTS OR STUDS BELOW; CONNECTORS PER CONNECTION SCHEDULE.",
         ]
       : []),
+    ...(has("stair")
+      ? [
+          "STAIRS: ALL RISERS OF EQUAL HEIGHT AND ALL TREADS OF EQUAL DEPTH. STRINGERS, TREADS AND THEIR SUPPORT PER DETAIL.",
+        ]
+      : []),
     ...(steel ? [STEEL] : []),
     ...(has("concreteBeam") || has("concreteSlab")
       ? [
@@ -605,7 +645,7 @@ function extents(s: PlanSheet): [number, number, number, number] {
       const L = (l.m.L ?? l.m.B) / 2;
       pt(l.a[0] - B, l.a[1] - L);
       pt(l.a[0] + B, l.a[1] + L);
-    } else if (AREAS.has(l.m.kind) || ON_GRADE.has(l.m.kind))
+    } else if (AREAS.has(l.m.kind) || ON_GRADE.has(l.m.kind) || l.m.kind === "stair")
       for (const v of areaCorners(areaBox(l.m.plan, l.a, l.b))) pt(...v);
     else {
       pt(...l.a);
@@ -965,6 +1005,15 @@ class Marked implements Pen {
       }
     }
   }
+  /** a text along a direction, the callouts kept off it */
+  label(o: P2, h: number, text: string, rot: number) {
+    const [c, s, hw] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180), tw(text, h) / 2];
+    this.lines.push([
+      [o[0] - c * hw - (s * h) / 2, o[1] - s * hw + (c * h) / 2],
+      [o[0] + c * hw - (s * h) / 2, o[1] + s * hw + (c * h) / 2],
+    ]);
+    this.w.text("S-ANNO-TEXT", o[0], o[1], h, text, { ha: 1, rot: rot || undefined, style: "HC-NOTE" });
+  }
   /** the callout of a member along a → b (paper): mark and size, `off` clear of the line */
   callout(m: MemberSpec, a: P2, b: P2, off: number) {
     this.calls.push({ m, a, b, off });
@@ -1220,6 +1269,10 @@ function drawMember(
     if (!hidden) drawOnGrade(w, l, P);
     return;
   }
+  if (m.kind === "stair") {
+    drawStair(w, l, P, k, hidden);
+    return;
+  }
   if (m.kind === "concreteBeam") {
     band(w, L ?? "S-BEAM", P, l.a, l.b, m.b / 12);
     if (!hidden) w.callout(m, P(...l.a), P(...l.b), (m.b / 24) * k + 0.06);
@@ -1286,6 +1339,46 @@ function drawHoldowns(w: Marked, l: Loc, P: Map2, k: number, mid: P2) {
     const at = (x: number, y: number): P2 => [o[0] + u[0] * x + n[0] * (face + y), o[1] + u[1] * x + n[1] * (face + y)];
     w.solid("S-ANNO-SYMB", [at(0, 0), at(-0.05, 0.1), at(0.05, 0.1)]);
   }
+}
+
+/** a flight of stairs: its sides and risers, dashed under the floor, and the arrow down it (up it, from the floor below) */
+function drawStair(w: Marked, l: Loc, P: Map2, k: number, hidden: boolean) {
+  if (l.m.kind !== "stair") return;
+  const { t, treads } = flight(l.m);
+  const on = flightOn({ x1: l.a[0], y1: l.a[1], x2: l.b[0], y2: l.b[1], dir: l.m.plan?.dir, angle: l.m.plan?.angle });
+  const at = (s: number, c: number) => P(...on.at(s, c));
+  const line = (s0: number, c0: number, s1: number, c1: number) => {
+    const under = l.under?.some((x) => inArea(x, on.at((s0 + s1) / 2, (c0 + c1) / 2)));
+    w.line(hidden || under ? "S-HIDN" : "S-JOIS", ...at(s0, c0), ...at(s1, c1));
+  };
+  for (let i = 0; i <= treads; i++) {
+    const s = Math.min(on.run, (i * t) / 12);
+    line(s, 0, s, on.width);
+    if (i) for (const c of [0, on.width]) line(((i - 1) * t) / 12, c, s, c);
+  }
+  // from the end it is seen from, 1/4 of its width off the side
+  const c = on.width / 4;
+  const [a, b] = hidden ? [at(0.3, c), at(on.run - 0.3, c)] : [at(on.run - 1, c), at(0.3, c)];
+  const L = len(sub(b, a)) || 1;
+  const u: P2 = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+  const A = "S-ANNO-SYMB";
+  const word = `${hidden ? "UP" : "DN"} ${l.m.risers} R`;
+  // the text at the tail of the arrow, reading left to right or bottom to top
+  const hw = tw(word, TAG_H) / 2;
+  const deg = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
+  const rot = deg > 90.01 ? deg - 180 : deg <= -89.99 ? deg + 180 : deg;
+  const [cs, sn] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180)];
+  const o: P2 = [a[0] + u[0] * hw + (sn * TAG_H) / 2, a[1] + u[1] * hw - (cs * TAG_H) / 2];
+  w.mask(o, [cs, sn], hw, TAG_H);
+  w.label(o, TAG_H, word, rot);
+  const tail: P2 = [a[0] + u[0] * (2 * hw + 0.06), a[1] + u[1] * (2 * hw + 0.06)];
+  w.line(A, ...tail, ...b);
+  w.solid(A, [
+    b,
+    [b[0] - u[0] * 0.14 - u[1] * 0.045, b[1] - u[1] * 0.14 + u[0] * 0.045],
+    [b[0] - u[0] * 0.14 + u[1] * 0.045, b[1] - u[1] * 0.14 - u[0] * 0.045],
+  ]);
+  if (!hidden) w.callout(l.m, at(0, on.width * 0.6), at(on.run, on.width * 0.6), Math.min(0.05, (on.width * k) / 20));
 }
 
 /** a slab on grade or a crawl space: its outline, the control joints, the callout across the middle */
@@ -1411,6 +1504,12 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
       [x0 + 0.42, yc + 0.06],
       [x0 + 0.3, yc + 0.06],
     ]);
+  const stairSym =
+    (layer: string): Sym =>
+    (x0, yc) => {
+      for (const y of [-0.07, 0.07]) w.line(layer, x0, yc + y, x0 + 0.7, yc + y);
+      for (let i = 0; i <= 6; i++) w.line(layer, x0 + (i * 0.7) / 6, yc - 0.07, x0 + (i * 0.7) / 6, yc + 0.07);
+    };
   const beamSym: Sym = (x0, yc) => w.pline("S-BEAM", [[x0, yc], [x0 + 0.7, yc]], 0.035); // prettier-ignore
   const holdSym: Sym = (x0, yc) =>
     w.solid(S, [
@@ -1450,6 +1549,7 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
     if (has("angleBrace")) rows.push([beamSym, "VERTICAL BRACING, MARK: SIZE"]);
     if (has("lintel", "cfsOpening")) rows.push([bandSym("S-HIDN"), "LINTEL / HEADER OVER OPENING"]);
     if (s.holds.length) rows.push([holdSym, "HOLD-DOWN, SEE SCHEDULE"]);
+    if (s.below.some((l) => l.m.kind === "stair")) rows.push([stairSym("S-HIDN"), "STAIRS, SEE FRAMING PLAN ABOVE"]);
   } else {
     if (has("concreteBeam")) rows.push([bandSym("S-BEAM"), "CONCRETE BEAM, MARK: SIZE"]);
     if (has("guardPost")) rows.push([postSym, "GUARD POST"]);
@@ -1472,6 +1572,7 @@ export function drawLegend(w: Pen, s: PlanSheet, x: number, y: number, width: nu
         },
         "SPAN OF REPETITIVE MEMBERS, MARK: SIZE @ SPACING",
       ]);
+    if (has("stair")) rows.push([stairSym("S-JOIS"), "STAIRS, DASHED UNDER THE FLOOR"]);
     if (s.below.length || s.belowWalls.length) rows.push([bandSym("S-HIDN"), "WALL / POST BELOW"]);
   }
   if (!rows.length) return y;

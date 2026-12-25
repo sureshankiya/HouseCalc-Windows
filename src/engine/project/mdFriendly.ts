@@ -520,6 +520,7 @@ const TEXT_KINDS: Array<[RegExp, NewMemberKind]> = [
   [/crawl\s*space|crawl vent/i, "crawlSpace"],
   [/concrete lintel|foundation (?:wall )?lintel|opening lintel|lintel in/i, "lintel"],
   [/guard/i, "guardPost"],
+  [/stair|stringer/i, "stair"],
   [/purlin/i, "purlin"],
   [/(?:cfs|metal stud|steel stud) opening|opening framing/i, "cfsOpening"],
   [/cold.?formed|cfs|metal stud/i, "cfsWall"],
@@ -558,6 +559,7 @@ export function kindFromText(text: string, keys: NewMemberKind[]): NewMemberKind
 }
 
 const MARK_KINDS: Array<[string, NewMemberKind]> = [
+  ["STAIR", "stair"],
   ["STR", "steelTruss"],
   ["SSW", "shearPanel"],
   ["HSS", "steelColumn"],
@@ -610,7 +612,7 @@ export function kindFromMark(mark: string): NewMemberKind | undefined {
   return MARK_KINDS.find(([k]) => p === k)?.[1] ?? MARK_KINDS.find(([k]) => p.startsWith(k) && k.length > 1)?.[1];
 }
 
-export const looksLikeMark = (s: string) => /^\d?[A-Z]{1,4}-?\d+[A-Z]?(?:-[A-Z0-9]+)?$/i.test(s.trim());
+export const looksLikeMark = (s: string) => /^\d?[A-Z]{1,5}-?\d+[A-Z]?(?:-[A-Z0-9]+)?$/i.test(s.trim());
 
 interface MemberCtx {
   /** schema kind */

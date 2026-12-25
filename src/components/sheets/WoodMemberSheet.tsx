@@ -6,11 +6,11 @@
  * serviceability, summary, result, final summary, assumptions, notes.
  */
 
-import { RafterGeometry, WoodSection } from "../report/geometryDiagrams";
+import { RafterGeometry, StairGeometry, WoodSection } from "../report/geometryDiagrams";
 import type React from "react";
 import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
 import type { WoodBeamResult } from "@/engine/design/wood";
-import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult } from "@/engine/members";
+import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult, StairResult } from "@/engine/members";
 import {
   B,
   Beside,
@@ -41,7 +41,7 @@ import {
   govDeflection,
 } from "./blocks";
 
-export type WoodMemberResult = JoistResult | RafterResult | CeilingJoistResult | BeamResult;
+export type WoodMemberResult = JoistResult | RafterResult | CeilingJoistResult | BeamResult | StairResult;
 
 const psi = (v: number, d = 1) => `${fmt(v, d)} lb/in²`;
 
@@ -55,11 +55,14 @@ function sheetTitle(r: WoodMemberResult, nds: string) {
           ? r.title === "Ceiling joist"
             ? "Ceiling joist"
             : "Ceiling joist / rafter tie"
-          : r.title;
+          : r.kind === "stair"
+            ? "Stair stringer"
+            : r.title;
   return `Structural ${what} design calculations (${nds})`;
 }
 
 function supportNames(r: WoodMemberResult, n: number): string[] {
+  if (r.kind === "stair") return ["Foot", "Head"];
   if (r.kind === "rafter") {
     const under = r.reactions.slice(2);
     return ["Plate", ...under.map((_, i) => (under.length > 1 ? `Support ${i + 1}` : "Support")), "Ridge"];
@@ -176,6 +179,8 @@ function GeometryRows({ r }: { r: WoodMemberResult }) {
             }
           />
         </>
+      ) : r.kind === "stair" ? (
+        <StairRows r={r} />
       ) : (
         <>
           {g.leftCantilever > 0 ? (
@@ -261,8 +266,151 @@ function GeometryRows({ r }: { r: WoodMemberResult }) {
   );
 }
 
+function StairRows({ r: s }: { r: StairResult }) {
+  const { r, t, run, pitch, cos, notch, treads } = s.flight;
+  const { input: i } = s;
+  return (
+    <>
+      <TR desc="Rise, floor to floor or landing" expr={<>H{eq(`${fmtFtIn(i.rise)}`)}</>} />
+      <TR
+        desc="Riser height"
+        expr={
+          <>
+            r = H / n = {f3(i.rise)} × 12 / {i.risers}
+            {eq(`${f3(r)} in`)}
+          </>
+        }
+      />
+      <TR desc="Tread depth, nosing to nosing" expr={<>t{eq(`${f2(t)} in`)}</>} />
+      <TR
+        desc="Horizontal run"
+        expr={
+          <>
+            L = (n − 1) × t = {treads} × {f2(t)} / 12
+            {eq(`${f3(run)} ft`)}
+          </>
+        }
+      />
+      <TR
+        desc="Slope"
+        expr={
+          <>
+            p = √(r² + t²){eq(`${f3(pitch)} in`)} ; cos θ = t / p{eq(f3(cos))} ; θ
+            {eq(`${f2((Math.acos(cos) * 180) / Math.PI)}°`)}
+          </>
+        }
+      />
+      <TR desc="Width of the stair" expr={<>B{eq(fmtFtIn(i.width))}</>} />
+      <TR
+        desc="Stringers"
+        expr={
+          <>
+            <B>{`${i.stringers} ${i.cut ? "cut" : "solid"}`}</B> ; spacing c = (B − b) / ({i.stringers} − 1)
+            {eq(`${f2(s.spacing * 12)} in`)}
+          </>
+        }
+      />
+      <TR
+        desc="Width of stair on the stringer with the most load"
+        expr={
+          <>
+            {i.stringers > 2 ? "c" : "B / 2"}
+            {eq(`${f3(s.trib)} ft`)}
+          </>
+        }
+      />
+      {i.cut ? (
+        <TR
+          desc="Depth under the notches, square to the slope"
+          expr={
+            <>
+              d<sub>n</sub> = d − r × t / p = {f2(s.depth)} − {f3(notch)}
+              {eq(`${f3(s.throat)} in`)}
+            </>
+          }
+        />
+      ) : null}
+      <TR
+        desc="Analysis model"
+        expr={<>Simple span on the horizontal run, vertical loads per foot of horizontal length</>}
+      />
+    </>
+  );
+}
+
+/** a tread of sawn lumber laid flat between two stringers */
+function TreadRows({ d }: { d: WoodBeamResult }) {
+  const row = d.combos.find((c) => c.combo.label === d.bending.combo) ?? d.combos[0];
+  const m = d.mat;
+  const point = d.input.loads.find((l) => l.kind === "point");
+  const x = d.deflection[0];
+  return (
+    <>
+      <SectionHead title="Treads — sawn lumber laid flat, simple span between the stringers" />
+      <TR desc="Tread" expr={<B>{m.label}</B>} />
+      <TR
+        desc="Section laid flat"
+        expr={
+          <>
+            b × d{eq(`${f2(m.b)} in × ${f2(m.d)} in`)} ; S = b × d² / 6{eq(`${f3(m.S)} in³`)} ; I = b × d³ / 12
+            {eq(`${f3(m.I)} in⁴`)}
+          </>
+        }
+      />
+      <TR
+        desc="Governing live load on a span between stringers"
+        expr={
+          point ? (
+            <>
+              P{eq(`${f0(point.P ?? 0)} lb`)} at midspan ; c{eq(`${f3(d.analysis.totalLength)} ft`)}
+            </>
+          ) : (
+            <>
+              w<sub>L</sub>
+              {eq(`${f1(d.input.loads[0].w1 ?? 0)} plf`)} ; c{eq(`${f3(d.analysis.totalLength)} ft`)}
+            </>
+          )
+        }
+      />
+      <TR
+        desc="Bending"
+        expr={
+          <>
+            f<sub>b</sub> = M / S = {f1(row.Mpos)} × 12 / {f3(m.S)}
+            {eq(psi(d.bending.demand))} ≤ F<sub>b</sub>'{eq(psi(d.bending.capacity))} (C<sub>D</sub> = {f2(row.CD)}, C
+            <sub>F</sub> = {f2(d.factors.CF)}, C<sub>fu</sub> = {f2(d.factors.Cfu)}) — D/C {f3(d.bending.ratio)}
+          </>
+        }
+        pass={d.bending.pass}
+      />
+      <TR
+        desc="Shear"
+        expr={
+          <>
+            f<sub>v</sub>
+            {eq(psi(d.shear.demand))} ≤ F<sub>v</sub>'{eq(psi(d.shear.capacity))} — D/C {f3(d.shear.ratio)}
+          </>
+        }
+        pass={d.shear.pass}
+      />
+      <TR
+        desc="Deflection, live"
+        expr={
+          <>
+            δ<sub>L</sub>
+            {eq(`${f3(x.live)} in`)} ≤ c / {fmt(d.input.defl.live, 0)}
+            {eq(`${f3(x.liveLimit)} in`)} — D/C {f3(x.liveRatio)}
+          </>
+        }
+        pass={x.livePass}
+      />
+    </>
+  );
+}
+
 function MaterialRows({ d }: { d: WoodBeamResult }) {
   const m = d.mat;
+  const net = d.input.section;
   return (
     <>
       <SectionHead title="Material and section properties" />
@@ -341,20 +489,29 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
           }
         />
         <TR
-          desc="Breadth / depth of section"
+          desc={net ? "Breadth / depth under the notches" : "Breadth / depth of section"}
           expr={
             <>
-              b × d{eq(`${fmtInFraction(m.b)} in × ${fmtInFraction(m.d)} in`)}
+              b × d{net ? <sub>n</sub> : null}
+              {eq(`${fmtInFraction(m.b)} in × ${net ? f3(m.d) : fmtInFraction(m.d)} in`)}
               {m.plies > 1 ? ` (${m.plies} plies × ${fmtInFraction(m.bPly)} in)` : ""}
             </>
           }
         />
-        <TR desc="Cross-sectional area" expr={<>A = b × d{eq(`${f3(m.A)} in²`)}</>} />
+        <TR
+          desc="Cross-sectional area"
+          expr={
+            <>
+              A = b × d{net ? <sub>n</sub> : null}
+              {eq(`${f3(m.A)} in²`)}
+            </>
+          }
+        />
         <TR
           desc="Section modulus"
           expr={
             <>
-              S<sub>x</sub> = b × d² / 6{eq(`${f3(m.S)} in³`)}
+              S<sub>x</sub> = b × d{net ? <sub>n</sub> : null}² / 6{eq(`${f3(m.S)} in³`)}
             </>
           }
         />
@@ -362,7 +519,7 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
           desc="Second moment of area"
           expr={
             <>
-              I<sub>x</sub> = b × d³ / 12{eq(`${f3(m.I)} in⁴`)}
+              I<sub>x</sub> = b × d{net ? <sub>n</sub> : null}³ / 12{eq(`${f3(m.I)} in⁴`)}
             </>
           }
         />
@@ -370,7 +527,8 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
           desc="Member self weight"
           expr={
             <>
-              w<sub>sw</sub> = ρ × A{eq(`${f2(m.selfWeight)} lb/ft`)}{" "}
+              w<sub>sw</sub> = ρ × A{net ? <sub>full</sub> : null}
+              {eq(`${f2(m.selfWeight)} lb/ft`)}{" "}
               {d.input.includeSelfWeight ? "(included)" : "(in the assembly framing allowance)"}
             </>
           }
@@ -1131,13 +1289,23 @@ function DeflectionRows({ r, m }: { r: WoodMemberResult; m: SheetMeta }) {
               ? "Left cantilever"
               : "Right cantilever"
             : `Span ${x.segment + 1 - (g.leftCantilever > 0 ? 1 : 0)}`;
-        return <DeflOne key={x.segment} x={x} nm={nm} simple={d.simpleUDL} />;
+        return <DeflOne key={x.segment} x={x} nm={nm} simple={d.simpleUDL} slope={!!d.input.cosSlope} />;
       })}
     </>
   );
 }
 
-function DeflOne({ x, nm, simple }: { x: WoodBeamResult["deflection"][number]; nm: string; simple: boolean }) {
+function DeflOne({
+  x,
+  nm,
+  simple,
+  slope,
+}: {
+  x: WoodBeamResult["deflection"][number];
+  nm: string;
+  simple: boolean;
+  slope: boolean;
+}) {
   return (
     <>
       <SubHead
@@ -1151,7 +1319,7 @@ function DeflOne({ x, nm, simple }: { x: WoodBeamResult["deflection"][number]; n
             {simple ? (
               <>
                 {" "}
-                = 5 w<sub>L</sub> L⁴ / (384 E' I)
+                = 5 w<sub>L</sub> L⁴ / (384 E' I{slope ? " cos θ" : ""})
               </>
             ) : null}
             {eq(`${f3(x.live)} in`)} ≤ δ<sub>lim</sub> = {f3(x.liveLimit)} in
@@ -1281,6 +1449,7 @@ export function WoodMemberSheet({
           supports={r.input.supports}
         />
       ) : null}
+      {r.kind === "stair" ? <StairGeometry r={r} /> : null}
       <MaterialRows d={d} />
       <FactorTable r={r} />
       <LoadLines lines={r.loadLines} />
@@ -1293,10 +1462,7 @@ export function WoodMemberSheet({
       <ComboTable d={d} />
       <SectionHead title="Load path" />
       <TR desc="Loads received from" expr={<>{received.length ? received.join("; ") : "— (area loads only)"}</>} />
-      <ReactionTable
-        reactions={along}
-        perFoot={r.kind === "joist" || r.kind === "rafter" || r.kind === "ceilingJoist"}
-      />
+      <ReactionTable reactions={along} perFoot={r.kind !== "beam"} />
       <SectionHead title="Analysis" />
       <TR
         desc="Analysis"
@@ -1320,6 +1486,26 @@ export function WoodMemberSheet({
       {r.kind === "rafter" ? <RafterBearing r={r} /> : <BearingRows d={d} names={names} />}
       <StabilityRows r={r} />
       <DeflectionRows r={r} m={m} />
+      {r.kind === "stair" ? (
+        <>
+          {r.tread ? <TreadRows d={r.tread} /> : null}
+          <SectionHead title="Riser, tread, width and rise of the flight — residential code limits" />
+          {r.checks
+            .filter((c) => c.category === "detailing")
+            .map((c) => (
+              <TR
+                key={c.name}
+                desc={c.name}
+                expr={
+                  <>
+                    {f3(c.demand)} in ≤ {f3(c.capacity)} in
+                  </>
+                }
+                pass={c.pass}
+              />
+            ))}
+        </>
+      ) : null}
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
       <Divider />

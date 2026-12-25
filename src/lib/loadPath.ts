@@ -24,6 +24,7 @@ import { newId } from "@/engine/project/templates";
 import { AREAS, BEAMS, isBeam, isPost, isTruss, ON_GRADE, POSTS, STANDING, WALLS } from "./kinds";
 import { analysisOf, areaBox, beamRise, buildMember, dressed, placedMembers, type Placed, type Vec } from "./model3d";
 import { roofBearings, type RoofEdge } from "./roof";
+import { flightOn, stringersOf } from "./stairs";
 
 export const PLAN_TOL = 0.75;
 export const MAX_GAP = 1.5;
@@ -307,6 +308,20 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
         zMax: topAt(i, a) + FLUSH_TOL,
       });
     });
+  } else if (m.kind === "stair") {
+    // across the flight: the level cut on the floor, and the face of the framing it hangs from
+    const on = flightOn(pl);
+    const k = stringersOf(m);
+    const at = (s: number) => ({ a: on.at(s, 0), b: on.at(s, on.width), line: true });
+    out.push(
+      { support: 0, name: rx[0].name, r: rx[0], ...at(k.toe / 2), z: pl.z, zMax: pl.z + FLUSH_TOL },
+      {
+        ...{ support: 1, name: rx[1].name, r: rx[1], ...at(on.run) },
+        z: pl.z + k.under(on.run),
+        zMax: pl.z + m.rise + FLUSH_TOL,
+        high: true,
+      },
+    );
   } else if (AREAS.has(m.kind)) {
     const box = areaBox(pl, i.a, i.b);
     const [s0, s1] = box.s;
@@ -618,6 +633,9 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           ? ` (${near.m.mark} is below in plan but its top is at EL ${r3(under(near, b))} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
           : "";
       };
+      const foot = src.m.kind === "stair" && !b.support;
+      // the head of a stair wants a header: a wall under the flight is not made for it
+      const head = src.m.kind === "stair" && !!b.support;
       const fail = (text: string, a: P2 = b.a, e?: P2) =>
         issues.push({
           memberId: src.m.id,
@@ -625,7 +643,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           support: b.name,
           at,
           text: text + misfit(),
-          gap: { a, b: e, z: b.z, standing: STANDING.has(src.m.kind), misfit: !!misfitOf() },
+          gap: head ? undefined : { a, b: e, z: b.z, standing: STANDING.has(src.m.kind) || foot, misfit: !!misfitOf() },
         });
       if (!b.line) {
         const hit = below(b, src);
@@ -656,10 +674,12 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       }
       const u = along(b.b!, b.a, b.b!).u;
       const pt = (v: number): P2 => [r3(b.a[0] + u[0] * v), r3(b.a[1] + u[1] * v)];
-      // a partition stands on the floor framing or the slab: its weight is in their partition load
+      // a partition stands on the floor framing or the slab: its weight is in their partition load; the foot of a
+      // stair stands on the slab
       const onFloor = (q: P2) =>
         every.some((i) => {
-          if ((!AREAS.has(i.m.kind) && !ON_GRADE.has(i.m.kind)) || Math.abs(i.top - b.z) > MAX_GAP) return false;
+          const floor = foot ? i.m.kind === "slabOnGrade" : AREAS.has(i.m.kind) || ON_GRADE.has(i.m.kind);
+          if (!floor || Math.abs(i.top - b.z) > MAX_GAP) return false;
           const { s, c, of } = areaBox(i.m.plan, i.a, i.b);
           const [v, w] = of(q);
           return v > s[0] - 0.5 && v < s[1] + 0.5 && w > c[0] - 0.5 && w < c[1] + 0.5;
@@ -697,8 +717,14 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
             link: { sourceId: src.m.id, support: b.support, label: "", factor: 1, kind: "line" },
             covered: true,
           });
-        else if (y - x > 1 && !(isPartition(src.m) && onFloor(pt((x + y) / 2))))
-          fail(`${r3(y - x)} ft of the bearing line has no beam, wall or footing below`, pt(x), pt(y));
+        else if (y - x > 1 && !((foot || isPartition(src.m)) && onFloor(pt((x + y) / 2))))
+          fail(
+            head
+              ? `${r3(y - x)} ft of the head of the flight has no beam: cut the floor opening there, or draw its header`
+              : `${r3(y - x)} ft of the bearing line has no beam, wall or footing below`,
+            pt(x),
+            pt(y),
+          );
       }
     }
   }

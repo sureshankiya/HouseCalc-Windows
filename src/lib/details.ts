@@ -1774,6 +1774,10 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
       case "post":
         add(postBearing(r), "floor");
         break;
+      case "stair":
+        add(more.stairFoot(r, p), "floor");
+        add(more.stairHead(r), "floor");
+        break;
       case "ledger":
         add(libLedger(r) ?? more.ledgerOnWall(r), "floor");
         break;
@@ -2163,7 +2167,7 @@ export const GENERAL_DETAILS: GeneralDetail[] = [
     cat: "floor",
     tpl: "stair-stringer",
     from: "2CONNECTION S-6/8",
-    on: floorFramed,
+    on: (c) => floorFramed(c) && !has(c, "stair"),
     text: () => [["^ELEV\\. 100", "Elev. see plan"]],
   },
   {

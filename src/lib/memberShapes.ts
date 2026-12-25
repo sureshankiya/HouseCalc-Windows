@@ -25,6 +25,8 @@ import {
   type Vec,
 } from "./model3d";
 
+import { flightOn, stairPieces, stringersOf } from "./stairs";
+
 type Rx = { x: number; maxDown: number; maxDownCombo: string }[];
 
 /** the solid parts of a wall len x H around its openings, as [s0, s1, z0, z1] */
@@ -440,6 +442,18 @@ export function buildOther(m: MemberSpec, result: unknown, ctx: PlanContext): Bu
         push(at(e - 0.35, zz), at(e + 0.35, zz), m.gusset.t * IN, 0.7, "steel");
       an.releases.push(at(0, z), at(len, z + rise));
       return built();
+    }
+    case "stair": {
+      const k = stringersOf(m);
+      const on = flightOn(pl);
+      // from the floor at the first riser, along the pitch, to the framing at the head
+      k.across.forEach((c, i) => {
+        const [a, b] = [0, on.run].map((s): Vec => [...on.at(s, c), z + k.slope * s]);
+        if (i === Math.floor(k.across.length / 2))
+          lineElement(an, result, a, b, [...on.u, k.slope], rx, [0, on.run], 0);
+        else an.lines.push([a, b]);
+      });
+      return { ...stairPieces(m, pl), analytical: an };
     }
     case "crawlSpace": {
       const box = areaBox(pl, [x1, y1], [x2, y2]);

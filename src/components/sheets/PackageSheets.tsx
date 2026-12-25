@@ -118,6 +118,8 @@ export function spansText(r: AnyResult): string {
       return `${fmtFtIn(r.input.length)} long`;
     case "connection":
       return r.title;
+    case "stair":
+      return `${fmtFtIn(r.flight.run)} run, ${fmtFtIn(r.input.rise)} rise`;
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
@@ -901,6 +903,7 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
   const cons = [...of("woodConnection"), ...of("steelConnection")];
   const rws = of("retainingWall");
   const gps = of("guardPost");
+  const strp = of("stair");
   const css = of("cfsWall");
   const pus = of("purlin");
   const ops = of("cfsOpening");
@@ -1688,6 +1691,23 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
             String(r.input.sagRods),
             r.nested.length ? `${fmtFtIn(r.input.lap ?? 0)} each side` : "—",
             f3(r.governing.ratio),
+            pf(r),
+          ])}
+        />
+      ) : null}
+      {strp.length ? (
+        <DataTable
+          caption="Stair schedule"
+          head={["Mark", "Stringers", "Risers", "Treads", "Width", "Run", "Under the notches", "Result"]}
+          small
+          rows={strp.map((r) => [
+            r.mark,
+            `(${r.input.stringers}) ${r.design.mat.label}${r.input.cut ? ", cut" : ""} @ ${fmtInFraction(r.spacing * 12)}"`,
+            `${r.input.risers} @ ${fmtInFraction(r.flight.r)}"`,
+            `${r.flight.treads} @ ${fmtInFraction(r.flight.t)}"`,
+            fmtFtIn(r.input.width),
+            fmtFtIn(r.flight.run),
+            r.input.cut ? `${f2(r.throat)}"` : "—",
             pf(r),
           ])}
         />

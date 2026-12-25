@@ -141,7 +141,8 @@ const common = {
    * top of footing; dir the span direction of a framing area; angle its own X and Y turned from the plan's,
    * degrees counter-clockwise (x1, y1 and x2, y2 stay its opposite corners); rise the peak rise of a truss /
    * rafter area; roof the roof form of a rafter area (hip: all four sides slope; shed: one slope, up from the
-   * side of (x1, y1) to the side of (x2, y2)); a retaining wall holds its soil on
+   * side of (x1, y1) to the side of (x2, y2)); a stair goes up along dir, from its foot at the side of
+   * (x1, y1) and elevation z to its head at the side of (x2, y2); a retaining wall holds its soil on
    * the left of (x1, y1) → (x2, y2); also: further locations of the same typical member (each post,
    * header or wall the one design covers), drawn alike in the 3D model; z defaults to the member's z;
    * s0: for a beam drawn longer than its design span (part of it seated on a wall), where the design's
@@ -1029,6 +1030,28 @@ export const retainingWallSpecSchema = z.object({
   extra: z.array(extraLoadSchema).default([]),
 });
 
+export const stairSpecSchema = z.object({
+  kind: z.literal("stair"),
+  ...common,
+  rise: pos,
+  risers: z.number().int().min(2).max(60),
+  treadDepth: pos,
+  width: pos,
+  stringers: z.number().int().min(2).max(12),
+  material: woodMaterialSchema,
+  cut: z.boolean(),
+  treads: z.object({ species: speciesSchema, grade: gradeSchema, size: z.string() }).optional(),
+  finish: z.string(),
+  dead: deadRefSchema,
+  live: liveRefSchema,
+  extra: z.array(extraLoadSchema).default([]),
+  bearing: z.array(pos).min(1),
+  deflection: deflectionSchema,
+  Kcr: pos.optional(),
+  wetService: z.boolean().optional(),
+  incised: z.boolean().optional(),
+});
+
 export const guardPostSpecSchema = z.object({
   kind: z.literal("guardPost"),
   ...common,
@@ -1576,6 +1599,7 @@ export const memberSpecSchema = z.discriminatedUnion("kind", [
   concreteColumnSpecSchema,
   concreteSlabSpecSchema,
   slabOnGradeSpecSchema,
+  stairSpecSchema,
 ]);
 
 export const hardwareItemSchema = z.object({
@@ -1988,6 +2012,7 @@ export type CfsWallSpec = z.infer<typeof cfsWallSpecSchema>;
 export type PurlinSpec = z.infer<typeof purlinSpecSchema>;
 export type CfsOpeningSpec = z.infer<typeof cfsOpeningSpecSchema>;
 export type HandCalcSpec = z.infer<typeof handCalcSpecSchema>;
+export type StairSpec = z.infer<typeof stairSpecSchema>;
 export type AngleBraceSpec = z.infer<typeof angleBraceSpecSchema>;
 export type ConnectionSpec = z.infer<typeof connectionSpecSchema>;
 export type ConcreteBeamSpec = z.infer<typeof concreteBeamSpecSchema>;

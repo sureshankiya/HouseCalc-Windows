@@ -36,6 +36,8 @@ import {
 } from "@/lib/modelEdit";
 import type { ClickLoad } from "@/lib/modelLoads";
 import type { DormerOptions, UnderOptions } from "@/lib/modelRoof";
+import { levelBelow } from "@/lib/modelSetup";
+import type { StairOptions } from "@/lib/modelStair";
 import type { Clip } from "@/lib/modelClip";
 import {
   generateFrame,
@@ -69,6 +71,7 @@ export type Tool =
   | "load"
   | "cut"
   | "dormer"
+  | "stair"
   | "under"
   | "measure"
   | "section"
@@ -113,6 +116,8 @@ export interface EditState {
   /** the next load; part: a line load between two points, else over the whole length */
   load: ClickLoad & { part: boolean };
   dormer: DormerOptions;
+  /** the next flight of stairs, down from the work level or up from it */
+  stair: StairOptions;
   /** the next purlin or knee wall under a roof */
   under: UnderOptions;
   /** the known distance between the two points that set the scale of the plan underlay, ft */
@@ -247,6 +252,7 @@ export const TOOL_NAME: Record<Tool, string> = {
   load: "Load",
   cut: "Floor / roof opening",
   dormer: "Dormer",
+  stair: "Stairs",
   under: "Under rafters",
   sheetMove: "Move the plan",
   sheetScale: "Scale the plan",
@@ -268,6 +274,8 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
   dormer:
     "Draw the front of a dormer on a roof slope: its rafters, front wall, headers, trimmers, ridge and valley beams are framed and designed",
+  stair:
+    "A flight of stairs by two clicks, down from the header of the floor opening or up from the floor below: risers, treads and stringers are set and designed, and the header carries it",
 };
 /** drawn under the rafters by one click on a roof, in the lists of these Draw commands */
 const UNDER: [kind: UnderOptions["kind"], label: string, group: string][] = [
@@ -459,6 +467,8 @@ export function ModelEditor({
     onSelect(made[0].id);
   };
 
+  const work = rows.find((r) => r.id === ed.levelId);
+  const below = levelBelow(rows, work);
   const under = ed.tool === "under";
   const group = DRAW_GROUPS.find(([, kinds]) =>
     kinds.includes(under ? (ed.under.kind === "beam" ? "beam" : "wall") : loc ? "beam" : (ed.draw as DrawKind)),
@@ -849,6 +859,47 @@ export function ModelEditor({
                 onChange={(e) => setEd({ dormer: { ...ed.dormer, rise: Number(e.target.value) || 0 } })}
               />
             </label>
+          </>
+        ) : null}
+        {ed.tool === "stair" ? (
+          <>
+            <select
+              className={sel_}
+              value={below ? ed.stair.from : "bottom"}
+              aria-label="Direction of the stairs"
+              onChange={(e) => setEd({ stair: { ...ed.stair, from: e.target.value as StairOptions["from"] } })}
+            >
+              <option value="top" disabled={!below}>
+                Down from this level
+              </option>
+              <option value="bottom">Up from this level</option>
+            </select>
+            <Len label="Width" value={ed.stair.width} onChange={(width) => setEd({ stair: { ...ed.stair, width } })} />
+            <span title="From floor to floor; 0: the height of the story">
+              <Len
+                label="Rise"
+                value={ed.stair.rise || ((below && ed.stair.from === "top" ? below : work)?.height ?? 9)}
+                onChange={(rise) => setEd({ stair: { ...ed.stair, rise } })}
+              />
+            </span>
+            {(
+              [
+                ["tread", "Tread, in.", 6, 0.25],
+                ["stringers", "Stringers", 2, 1],
+              ] as const
+            ).map(([k, label, min, step]) => (
+              <label key={k} className={chk}>
+                {label}
+                <input
+                  className={inp}
+                  type="number"
+                  min={min}
+                  step={step}
+                  value={ed.stair[k] || ""}
+                  onChange={(e) => setEd({ stair: { ...ed.stair, [k]: Number(e.target.value) || 0 } })}
+                />
+              </label>
+            ))}
           </>
         ) : null}
         {["copy", "mirror", "offset", "paste"].includes(ed.tool) || (ed.tool === "rotate" && ed.turns) ? (

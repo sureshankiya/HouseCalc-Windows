@@ -46,6 +46,7 @@ import type {
   SteelConnectionSpec,
   WoodTrussSpec,
   SteelTrussSpec,
+  StairSpec,
 } from "./schema";
 import { zeroLoads } from "../core/loads";
 
@@ -98,7 +99,8 @@ export type NewMemberKind =
   | "concreteBeam"
   | "concreteColumn"
   | "concreteSlab"
-  | "slabOnGrade";
+  | "slabOnGrade"
+  | "stair";
 
 export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   joist: "Floor joist (FJ)",
@@ -150,6 +152,7 @@ export const NEW_MEMBER_LABEL: Record<NewMemberKind, string> = {
   concreteColumn: "Reinforced concrete column (CC)",
   concreteSlab: "Reinforced concrete one-way slab (S)",
   slabOnGrade: "Slab on grade (SG)",
+  stair: "Stairs — flight of wood stringers (STAIR)",
 };
 
 let counter = 0;
@@ -995,6 +998,24 @@ export function newMemberSpec(p: Project, kind: NewMemberKind, structureId: stri
         base: "4 in. of clean gravel",
         vapor: "15 mil vapor retarder",
       } satisfies SlabOnGradeSpec;
+    case "stair":
+      return {
+        kind: "stair",
+        ...base,
+        rise: 9,
+        risers: 14,
+        treadDepth: 10,
+        width: 3,
+        stringers: 3,
+        material: { kind: "scl", product: "LSL 1.55E", plies: 1, plyWidth: 1.75, d: 14 },
+        cut: true,
+        finish: "1 in. plywood treads and risers",
+        dead: { psf: 10 },
+        live: { use: "stairs" },
+        extra: [],
+        bearing: [3.5, 1.5],
+        deflection: { preset: "floor" },
+      } satisfies StairSpec;
   }
 }
 
@@ -1010,6 +1031,7 @@ export function supportCount(m: MemberSpec): number {
     case "rafter":
     case "woodTruss":
     case "steelTruss":
+    case "stair":
       return 2;
     case "truss":
       return m.bearings.length;
@@ -1061,6 +1083,8 @@ export function supportLabels(m: MemberSpec): string[] {
   switch (m.kind) {
     case "rafter":
       return ["Plate", "Ridge"];
+    case "stair":
+      return ["Foot (line)", "Head (line)"];
     case "woodTruss":
       return ["Left heel (line)", "Right heel (line)"];
     case "steelTruss":

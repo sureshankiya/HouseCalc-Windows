@@ -8,6 +8,7 @@ import { fmt } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { BEAMS, POSTS } from "./kinds";
 import { JACKS } from "./loadPath";
+import { flight } from "@/engine/members/stair";
 
 const TOL = 0.05; // ft
 
@@ -23,6 +24,7 @@ export function loadLength(m: MemberSpec): number | undefined {
     m.kind === "concreteSlab"
   )
     return m.spans.reduce((s, v) => s + v, 0) + (m.leftCantilever ?? 0) + (m.rightCantilever ?? 0);
+  if (m.kind === "stair") return flight(m).run;
   if (m.kind === "ceilingJoist") return m.spans.reduce((s, v) => s + v, 0);
   return undefined;
 }

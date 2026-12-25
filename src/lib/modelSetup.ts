@@ -5,7 +5,7 @@
 
 import type { Project, SectionLine } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
-import { levelRows, locations, setLocation, shapeOfMember, type Located, type P2 } from "./modelEdit";
+import { levelRows, locations, setLocation, shapeOfMember, type LevelRow, type Located, type P2 } from "./modelEdit";
 import { moveGroup } from "./modelGroup";
 
 type Grid = NonNullable<Project["grids"]>[number];
@@ -95,6 +95,9 @@ export function renameGrid(p: Project, i: number, name: string): Project {
 
 type Datums = { id: string; z: number }[];
 
+/** the next level down in the same structure */
+export const levelBelow = (rows: LevelRow[], at?: LevelRow): LevelRow | undefined =>
+  rows.filter((r) => at && r.structureId === at.structureId && r.z < at.z).sort((a, b) => b.z - a.z)[0];
 /** the level a location is on: its member's, or for a typical copy on another story the nearest datum */
 export const levelOf = (l: Located, rows: ReturnType<typeof levelRows>) => {
   if (l.k === 0 || Math.abs(l.z - l.m.plan!.z) < 0.01) return l.m.levelId;

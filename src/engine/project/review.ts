@@ -212,6 +212,15 @@ export function targetFields(m: MemberSpec): TargetField[] {
         { field: "spacing", label: "Stud spacing (in)", numeric: true },
         { field: "height", label: "Stud height (ft)", numeric: true },
       ];
+    case "stair":
+      return [
+        ...common,
+        { field: "rise", label: "Rise, floor to floor (ft)", numeric: true },
+        { field: "risers", label: "Risers", numeric: true },
+        { field: "treadDepth", label: "Tread depth (in)", numeric: true },
+        { field: "width", label: "Width (ft)", numeric: true },
+        { field: "stringers", label: "Stringers", numeric: true },
+      ];
     case "guardPost":
       return [
         ...common,

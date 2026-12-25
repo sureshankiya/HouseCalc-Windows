@@ -246,6 +246,8 @@ export function extendTo(p: Project, ref: LocRef, a: P2, b: P2, pick: P2): Proje
   if (!l) return p;
   const shape = shapeOfMember(p, l.id);
   if (shape === "point") throw new Error(`${l.m.mark} has no length to extend`);
+  if (l.m.kind === "stair")
+    throw new Error(`${l.m.mark}: a flight is as long as its treads. Change them in Properties`);
   const cross = (u: P2, v: P2) => u[0] * v[1] - u[1] * v[0];
   /** the end to move, of two on a line with the target t between or beyond them, and the point picked at s */
   const end = (from: number, to: number, t: number, s: number) => {

@@ -22,6 +22,7 @@ import { passingSizes } from "./autosize";
 import { AREAS, BEAMS, isBeam, POSTS, TRUSSES, WALLS } from "./kinds";
 import { designSeg, findLoadPath, instances, JACKS, topAt, type Inst, type P2, type RawHit } from "./loadPath";
 import { areaBox, dressed, type Stick, type Vec, woodSection } from "./model3d";
+import { stringersOf } from "./stairs";
 
 /** how a joint is made: sets its shape in the model, its detail and its place in the schedule */
 export type JointCode =
@@ -139,7 +140,7 @@ export const JOINT_NAME: Record<JointCode, string> = {
 
 /** width and depth of a wood member's section, in */
 export function sectionIn(m: MemberSpec): { b: number; d: number } | undefined {
-  if (m.kind === "beam" || m.kind === "post") return woodSection(m.material);
+  if (m.kind === "beam" || m.kind === "post" || m.kind === "stair") return woodSection(m.material);
   if ("size" in m && typeof m.size === "string") return dressed(m.size);
   return undefined;
 }
@@ -153,6 +154,8 @@ const sizeOf = (m: MemberSpec): string =>
 
 /** hardware made for the member: by its own dimensions, else (a list entered by hand) by a size named in its text */
 function fits(h: HardwareItem, src: MemberSpec, recv: MemberSpec, place?: JointPlace): boolean {
+  // the slope and the notches of a stringer take a hanger made for them
+  if (src.kind === "stair" && !/stair|stringer/i.test(h.description)) return false;
   const s = sectionIn(src) ?? (place && { b: place.w * 12, d: place.d * 12 });
   if (h.size && s) {
     const near = (made: number, is: number) => made > is - 0.03 && made < is + 0.25;
@@ -193,6 +196,7 @@ interface Made {
 }
 
 const CONCRETE = new Set<MemberSpec["kind"]>([
+  "slabOnGrade",
   "footing",
   "holdownFooting",
   "retainingWall",
@@ -209,7 +213,7 @@ const NAILS = {
 function madeOf(
   src: MemberSpec,
   recv: MemberSpec,
-  o: { flush: boolean; line: boolean; via?: RawHit["via"]; jack?: boolean; hip?: boolean },
+  o: { flush: boolean; line: boolean; via?: RawHit["via"]; jack?: boolean; hip?: boolean; head?: boolean },
 ): Made {
   const s = src.kind;
   const r = recv.kind;
@@ -255,6 +259,17 @@ function madeOf(
         : r === "steelBeam"
           ? `2x nailer, 1/2 in. bolts at 24 in. o.c. staggered; ${NAILS.joist}`
           : NAILS.joist,
+    };
+  }
+  if (s === "stair") {
+    if (o.head && (BEAMS.has(r) || r === "ledger"))
+      return { code: "hanger", type: "Stringer hanger, each stringer", kind: "hanger" };
+    return {
+      code: "bearing",
+      type: "Stringers on a 2x4 plate",
+      detail: concrete
+        ? "P.T. 2x4 plate, 1/2 in. dia. A307 bolts at 24 in. o.c., 3-1/2 in. embedment; (3) A23 clips each stringer"
+        : `2x4 plate, ${NAILS.sole}; (3) A23 clips each stringer`,
     };
   }
   if (s === "steelBeam") {
@@ -384,6 +399,22 @@ function placeOf(h: RawHit, design: ProjectDesign): JointPlace {
   };
   const t = recv.w / 2;
   const base = { w, t, k: src.k, recvK: recv.k };
+  if (src.m.kind === "stair" && h.b) {
+    const k = stringersOf(src.m);
+    const u = unit(h.a, h.b);
+    const n: P2 = [-u[1], u[0]];
+    const c = mid(src.a, src.b);
+    const side = (c[0] - h.a[0]) * n[0] + (c[1] - h.a[1]) * n[1] >= 0 ? 1 : -1;
+    const [lo, hi] = h.range ?? [0, src.m.width];
+    return {
+      ...base,
+      at: [h.a[0], h.a[1], h.z],
+      to: [h.b[0], h.b[1], h.z],
+      along: k.across.filter((x) => x > lo - 0.01 && x < hi + 0.01),
+      dir: [n[0] * side, n[1] * side],
+      d: k.depth / Math.sqrt(1 + k.slope ** 2),
+    };
+  }
   if (!AREAS.has(src.m.kind) || !h.b) {
     const from: P2 = h.b ? mid(h.a, h.b) : h.a;
     const seg = BEAMS.has(src.m.kind) ? designSeg(src, design) : src;
@@ -516,6 +547,7 @@ export function connectionSchedule(p: Project, design: ProjectDesign): Joint[] {
       via: h?.via,
       jack: pair.label === JACKS || h?.link.label === JACKS,
       hip: src.kind === "beam" && !!src.pitch,
+      head: pair.support === 1,
     });
     const R = line ? r.perFoot! : r.byType;
     // the roof wind pushing down

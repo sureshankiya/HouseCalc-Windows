@@ -7,6 +7,7 @@ import { angleShape } from "@/engine/data/steel";
 import { bar, straightLd } from "@/engine/design/concrete";
 import type { MemberSpec, Project } from "@/engine/project";
 import { boltEnd, boltSide, brk, cut, Draw, dressed, heads, inch, type Detail, type Pt, type R } from "./detailKit";
+import { footOnFraming } from "./stairs";
 
 const oc = (b: { size: string; spacing: number }) => `${b.size} @ ${fmt(b.spacing, 0)}" o.c.`;
 const psi = (f: number) => `f'c = ${fmt(f, 0)} psi`;
@@ -773,4 +774,155 @@ export function ledgerOnWall(r: R<"ledger">): Detail | undefined {
     `Fasteners and hangers in contact with treated wood: hot-dip galvanized or stainless steel; stagger top and bottom bolts`,
   );
   return D.done(`Ledger on ${cmu ? "CMU" : "concrete"} wall`, r.mark);
+}
+
+/** a stringer in side view from the floor up its first steps, or its last ones to the framing at the head, in */
+function stringer(D: Draw, r: R<"stair">, from: number, to: number, x0: number, y0: number) {
+  const s = r.input;
+  const { r: R, t, cos, pitch } = r.flight;
+  const slope = R / t;
+  const TH = 1;
+  const X = (x: number) => x + x0;
+  const Y = (y: number) => y + y0;
+  /** underside */
+  const under = (x: number) => slope * x + R - TH - r.depth / cos;
+  const line = (a: Pt, b: Pt, hidden = false) => D.line([X(a[0]), Y(a[1])], [X(b[0]), Y(b[1])], hidden);
+  const lumber = s.treads && dressed(s.treads.size);
+  const treadAt = (i: number) => {
+    const x = (i - 1) * t;
+    if (lumber) D.wood(X(x), Y(i * R - lumber[0]), Math.min(t, lumber[1]), lumber[0]);
+    else D.rect(X(x - TH), Y(i * R - TH), t + TH, TH);
+    if (!lumber) D.rect(X(x - TH), Y((i - 1) * R), TH, R - TH);
+  };
+  for (let i = from; i <= to; i++) {
+    treadAt(i);
+    if (s.cut) {
+      line([(i - 1) * t, i === 1 ? 0 : (i - 1) * R - TH], [(i - 1) * t, i * R - TH]);
+      line([(i - 1) * t, i * R - TH], [i * t, i * R - TH]);
+    }
+  }
+  /** the end of the stringer square to its slope, at the inner corner of the notch at step i */
+  const square = (i: number): [Pt, Pt] => {
+    const x = i * t;
+    const y = s.cut ? i * R - TH : under(x) + r.depth / cos;
+    return [
+      [X(x), Y(y)],
+      [X(x + (r.throat * R) / pitch), Y(y - (r.throat * t) / pitch)],
+    ];
+  };
+  return { under, line, square, slope, X, Y };
+}
+
+const stringerNote = (r: R<"stair">) =>
+  `(${r.input.stringers}) ${r.design.mat.label} ${r.input.cut ? "cut" : "solid"} stringers @ ${inch(r.spacing * 12)} o.c.`;
+/** what the calculation counts on under the notches, rounded down to the sixteenth */
+const least = (r: R<"stair">) => `${inch(Math.floor(r.throat * 16) / 16)} min.`;
+const treadsNote = (r: R<"stair">) =>
+  r.input.treads
+    ? `${r.input.treads.size} ${r.input.treads.species} ${r.input.treads.grade} treads on a tread angle at each stringer`
+    : `${r.input.finish}; 10d nails: (3) horizontal face, (2) vertical face, each stringer`;
+
+/** the foot of a flight on its 2x4 plate: on a thickened slab, as on the engineer's typical, or on blocked framing */
+export function stairFoot(r: R<"stair">, p: Project): Detail {
+  const s = r.input;
+  const D = new Draw();
+  const n = Math.min(3, r.flight.treads);
+  const spec = p.members.find((m) => m.id === r.id);
+  const framed = !!spec && spec.kind === "stair" && footOnFraming(p, spec);
+  const k = stringer(D, r, 1, n, 0, 0);
+  // level cut on the floor, over the plate
+  const toe = Math.max(4, -k.under(0) / k.slope);
+  k.line([4, 0], [toe, 0]);
+  if (!s.cut) k.line([0, 0], [0, r.flight.r - 1]);
+  D.wood(0.5, 0, 3.5, 1.5);
+  const [a, b] = k.square(n);
+  if (!s.cut) k.line([0, r.flight.r - 1], a);
+  k.line([toe, 0], b);
+  brk(D, a, b);
+  const { r: R, t, pitch } = r.flight;
+  const x1 = Math.max(b[0], 30);
+  if (framed) {
+    D.rect(-16, -0.75, x1 + 16, 0.75);
+    cut(D, -16, -10, x1 + 16, 9.25, "lr");
+    D.wood(0.75, -10, 3, 9.25);
+    D.note("2x4 plate, 16d common nails at 16 in. o.c. to the blocking", [2.25, 0.75]);
+    D.note("Solid 4x blocking between the joists under the plate", [2.25, -6]);
+    D.note("Floor sheathing and joists per plan", [x1 * 0.7, -5]);
+  } else {
+    // the thickened slab under the plate
+    D.conc(-8, -12, 24, 12);
+    D.conc(-22, -4, 14, 4);
+    D.conc(16, -4, Math.max(8, x1 - 16), 4);
+    D.anchor(2.25, 2, -3.5, 0.5, "hook");
+    D.line([-5, -9], [13, -9]);
+    for (const x of [-4.4, 4, 12.4]) D.circle([x, -8.4], 0.25);
+    D.note(
+      "Cont. P.T. 2x4 plate w/ 1/2 in. dia. A307 bolts at 24 in. o.c., 3-1/2 in. embedment, nut and washer",
+      [3.6, 0.75],
+    );
+    D.note('Thickened slab with #4 @ 9" o.c. each way, 3 in. clear; extend the full width of the stair', [9, -9]);
+    D.note("Slab on grade per plan", [x1 - 4, -2]);
+    D.dim([-8, -12], [16, -12], -5, "2'-0\"");
+    D.dim([-8, -12], [-8, 0], 18, "12 in.");
+  }
+  D.note(stringerNote(r), [t * 1.5 + 2.5, k.under(t * 1.5 + 2.5) + 2]);
+  D.note(treadsNote(r), [t * 1.4, 2 * R - 0.4]);
+  D.note("Simpson A23 clips, (3) each stringer", [0, 3]);
+  if (s.cut) {
+    const e: Pt = [t + (r.throat * R) / pitch, R - 1 - (r.throat * t) / pitch];
+    D.line([t, R - 1], e, true);
+    D.note(`${least(r)} under the notches`, [(t + e[0]) / 2, (R - 1 + e[1]) / 2]);
+  }
+  D.dim([0, n * R], [t, n * R], 4, inch(t));
+  D.dim([-1, 0], [-1, R], 6, inch(R));
+  D.footnote("All risers of equal height, all treads of equal depth");
+  return D.done(framed ? "Stair stringer at floor framing" : "Stair stringer at slab", r.mark);
+}
+
+/** the head of a flight hung on the framing of the opening */
+export function stairHead(r: R<"stair">): Detail {
+  const s = r.input;
+  const D = new Draw();
+  const { r: R, t } = r.flight;
+  const N = r.flight.treads;
+  const n0 = Math.max(1, N - 1);
+  // the face of the header at x = 0, the floor above at y = 0
+  const run = N * t;
+  const rise = s.rise * 12;
+  const k = stringer(D, r, n0, N, -run, -rise);
+  const y = (x: number) => k.under(x) - rise;
+  // plumb cut against the header
+  const top = s.cut ? -R - 1 : k.under(run) + r.depth * Math.hypot(1, k.slope) - rise;
+  D.line([0, y(run)], [0, top]);
+  const [a, b] = k.square(n0 - 1);
+  if (!s.cut) D.line(a, [0, top]);
+  D.line(b, [0, y(run)]);
+  brk(D, a, b);
+  const low = Math.min(-11, y(run) - 2);
+  D.wood(0, low, 3.5, -low - 0.75);
+  cut(D, 3.5, -10, 24, 9.25, "r");
+  D.rect(-1, -0.75, 28, 0.75);
+  D.rect(-1, -R, 1, R - 0.75);
+  slopedHanger(D, y(run), top, k.slope);
+  D.note("Header or beam of the opening per plan", [1.75, low + 1.5]);
+  D.note("Hanger per connection schedule, each stringer, all nail holes filled", [-2.2, y(run) + 1.2]);
+  const x = b[0] / 2;
+  D.note(stringerNote(r), [x, y(x + run) + 2]);
+  D.note(treadsNote(r), [-t * 0.55, -R - 0.4]);
+  D.note("Joists per plan or 3x blocking", [15, -6]);
+  D.note(`Plumb cut ${inch(Math.floor((top - y(run)) * 16) / 16)} deep, tight to the header`, [-0.2, top - 1.5]);
+  D.dim([-1, -R], [-1, 0], 6, inch(R));
+  D.footnote("All risers of equal height, all treads of equal depth");
+  return D.done("Stair stringer at head", r.mark);
+}
+
+/** a hanger with its seat along the underside of the stringer */
+function slopedHanger(D: Draw, y0: number, y1: number, slope: number) {
+  const L = 3;
+  D.line([0, y0 - 0.25], [-L, y0 - L * slope - 0.25]);
+  D.line([-L, y0 - L * slope - 0.25], [-L, Math.min(y1, y0 + (y1 - y0) * 0.75) - L * slope]);
+  heads(
+    D,
+    [0.25, 0.5, 0.75].map((f): Pt => [-1.4, y0 - 1.4 * slope + (y1 - y0) * f * 0.75]),
+  );
 }

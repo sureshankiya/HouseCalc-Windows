@@ -61,6 +61,7 @@ import { designWoodTruss, type WoodTrussResult } from "../members/woodTruss";
 import { designSteelTruss, type SteelTrussResult } from "../members/steelTruss";
 import { designRetainingWall, type RetainingWallResult } from "../members/retainingWall";
 import { designGuardPost, type GuardPostResult } from "../members/guardPost";
+import { designStair, type StairResult } from "../members/stair";
 import { designSillAnchor, type SillAnchorResult } from "../members/sillAnchor";
 import { designLintel, type LintelResult } from "../members/lintel";
 import { designBeamBearing, type BeamBearingResult } from "../members/beamBearing";
@@ -136,7 +137,8 @@ export type AnyResult =
   | ConcreteBeamResult
   | ConcreteColumnResult
   | ConcreteSlabResult
-  | SlabOnGradeResult;
+  | SlabOnGradeResult
+  | StairResult;
 
 export interface DesignOutcome {
   spec: MemberSpec;
@@ -490,6 +492,7 @@ const SELF_CONTAINED = new Set<MemberSpec["kind"]>([
   "cfsOpening",
   "crawlSpace",
   "guardPost",
+  "stair",
   "connection",
   "tieIn",
   "handCalc",
@@ -753,6 +756,8 @@ function designOne(
     }
     case "guardPost":
       return designGuardPost(ctx, m);
+    case "stair":
+      return designStair(ctx, m);
     case "cfsWall":
       return designCfsWall(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "purlin":

@@ -1053,7 +1053,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     shear.length
       ? "Wind and seismic: the force of each shear wall from its design (lateral analysis, strength level, seismic ρ Q_E) acts as its overturning, V h / b up at one end and down at the other, along + X and + Y; the combinations take both ways."
       : "Wind and seismic on shear walls are not in the frame: no placed shear wall has a force from the lateral analysis.",
-    "Joist, rafter, truss and slab areas are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
+    "Joist, rafter, truss and slab areas and stairs are not frame members: their bearing reactions are applied to the members under them (one-way distribution).",
     ...([...objs.values()].some((o) => o.inst.m.kind === "concreteBeam" || o.inst.m.kind === "concreteColumn")
       ? [
           `Concrete members have cracked sections: ${CRACKED.beam} Ig for beams, ${CRACKED.column.toFixed(2)} Ig for columns (ACI 318-19 Table 6.6.3.1.1(a)).`,

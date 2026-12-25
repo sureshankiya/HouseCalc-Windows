@@ -16,6 +16,7 @@ import { AREAS, BEAMS, FLOORS, isBeam, isPost, ON_GRADE, STANDING, WALLS } from 
 import { instances, isPartition, liftAt, MAX_GAP, PLAN_TOL, topAt, underAt, type Inst } from "./loadPath";
 import { areaBox, dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
+import { fitStairs, flightOn, withRise } from "./stairs";
 
 export type P2 = [number, number];
 type Plan = NonNullable<MemberSpec["plan"]>;
@@ -493,7 +494,7 @@ export function clearHeight(
 ): number | undefined {
   let lo = Infinity;
   for (const i of all) {
-    if (i.m.id === skip || i.bottom < z + 1) continue;
+    if (i.m.id === skip || i.bottom < z + 1 || i.m.kind === "stair") continue;
     const pl = i.m.plan!;
     const over = AREAS.has(i.m.kind) ? inArea(i, at, PLAN_TOL) : toSeg(at, i.a, i.b) <= PLAN_TOL;
     // a member standing above starts at its base; anything else at the underside of its pieces
@@ -614,7 +615,7 @@ const LINE_MEMBERS = new Set<MemberSpec["kind"]>([
 export function shapeOfMember(p: Project, id: string): "point" | "line" | "area" {
   const m = p.members.find((x) => x.id === id);
   if (!m) return "point";
-  if (AREAS.has(m.kind) || ON_GRADE.has(m.kind)) return "area";
+  if (AREAS.has(m.kind) || ON_GRADE.has(m.kind) || m.kind === "stair") return "area";
   if (LINE_MEMBERS.has(m.kind) || (m.kind === "footing" && m.type === "strip")) return "line";
   return "point";
 }
@@ -872,8 +873,8 @@ export interface LengthCheck {
   id: string;
   mark: string;
   /**
-   * the design field: "span", "length", "run", "b", "height"; "spans": supports the beam or the rafters are not
-   * designed for
+   * the design field: "span", "length", "run", "b", "height", "rise"; "spans": supports the beam or the rafters are
+   * not designed for
    */
   field: string;
   drawn: number;
@@ -1132,6 +1133,19 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
       case "lintel":
         add("opening", L, m.opening, true);
         break;
+      case "stair": {
+        // up to the top of the beam at its head
+        const on = flightOn(pl);
+        const head = on.at(on.run, on.width / 2);
+        const tops = all
+          .filter((i) => (isBeam(i.m) || i.m.kind === "ledger") && toSeg(head, i.a, i.b) <= PLAN_TOL)
+          .map((i) => topAt(i, head) - pl.z)
+          .filter((h) => h > 1);
+        const top = tops.reduce((x, h) => (Math.abs(h - m.rise) < Math.abs(x - m.rise) ? h : x), tops[0]);
+        // the finished floors are up to 3 in. over the framing
+        if (top !== undefined && Math.abs(top - m.rise) > 0.25) add("rise", top, m.rise, true);
+        break;
+      }
     }
   }
   return out;
@@ -1161,6 +1175,7 @@ export function setLengthFromModel(p: Project, c: LengthCheck): Project {
       } as MemberSpec;
     });
   }
+  if (c.field === "rise") return fitStairs(mapMember(p, c.id, (m) => (m.kind === "stair" ? withRise(m, c.drawn) : m)));
   if (c.field === "height")
     return mapMember(p, c.id, (m) => {
       const pl = m.plan!;

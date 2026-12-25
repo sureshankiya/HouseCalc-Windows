@@ -468,6 +468,7 @@ const REPETITIVE = new Set([
   "masonryWall",
   "ledger",
   "concreteSlab",
+  "stair",
 ]);
 
 /**

@@ -57,6 +57,7 @@ import {
   type ConcreteColumnSpec,
   type ConcreteSlabSpec,
   type SlabOnGradeSpec,
+  type StairSpec,
 } from "@/engine/project";
 import { ANGLE_NAMES, C_SHAPES, HSS_NAMES, ROUND_NAMES, STEEL_GRADES, W_SHAPES, steelShape } from "@/engine/data/steel";
 import { buildTruss, type CustomLayout, type MemberGroup } from "@/engine/analysis/trussGeometry";
@@ -70,6 +71,8 @@ import { ANCHOR_STEELS } from "@/engine/design/anchors";
 import { BARS } from "@/engine/design/concrete";
 import { along, onLine } from "@/engine/project/skew";
 import { newId } from "@/engine/project/templates";
+import { flight, STAIR_LIMITS } from "@/engine/members/stair";
+import { withRise } from "@/lib/stairs";
 import { AREAS, BEAMS, ON_GRADE, POSTS, ROOF, STANDING } from "@/lib/kinds";
 import { areaBox } from "@/lib/model3d";
 import {
@@ -581,6 +584,7 @@ const LINE_SOURCES = new Set<MemberSpec["kind"]>([
   "masonryWall",
   "shearWall",
   "ledger",
+  "stair",
 ]);
 const LINE_RECEIVERS = new Set<MemberSpec["kind"]>([
   "beam",
@@ -1266,6 +1270,9 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
     case "concreteColumn":
       body = <ConcreteColumnEditor p={p} m={m} upd={upd as Upd<ConcreteColumnSpec>} />;
       break;
+    case "stair":
+      body = <StairEditor p={p} m={m} upd={upd as Upd<StairSpec>} />;
+      break;
     case "slabOnGrade":
       body = <SlabOnGradeEditor p={p} m={m} upd={upd as Upd<SlabOnGradeSpec>} />;
       break;
@@ -1283,7 +1290,22 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
   );
 }
 
-function MaterialEditor({ m, upd }: { m: BeamSpec; upd: Upd<BeamSpec> }) {
+type WoodMaterial = BeamSpec["material"];
+const BEAM_START: Record<WoodMaterial["kind"], WoodMaterial> = {
+  sawn: { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 },
+  glulam: { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 },
+  scl: { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
+};
+function MaterialEditor({
+  m,
+  upd,
+  start = BEAM_START,
+}: {
+  m: { material: WoodMaterial };
+  upd: (patch: { material: WoodMaterial }) => void;
+  /** the size another material starts with; only these are offered */
+  start?: Partial<typeof BEAM_START>;
+}) {
   const mat = m.material;
   return (
     <>
@@ -1294,17 +1316,8 @@ function MaterialEditor({ m, upd }: { m: BeamSpec; upd: Upd<BeamSpec> }) {
             { value: "sawn", label: "Sawn lumber / built-up plies" },
             { value: "glulam", label: "Glued laminated timber" },
             { value: "scl", label: "Structural composite lumber (LVL / PSL / LSL)" },
-          ]}
-          onChange={(v) =>
-            upd({
-              material:
-                v === "sawn"
-                  ? { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x10", plies: 1 }
-                  : v === "glulam"
-                    ? { kind: "glulam", combo: "24F-V4", b: 5.125, d: 12 }
-                    : { kind: "scl", product: "LVL 2.0E", plies: 2, plyWidth: 1.75, d: 11.875 },
-            })
-          }
+          ].filter((x) => x.value in start || x.value === mat.kind)}
+          onChange={(v) => upd({ material: start[v as WoodMaterial["kind"]] ?? mat })}
         />
       </Field>
       {mat.kind === "sawn" ? (
@@ -6084,6 +6097,93 @@ function RetainingWallEditor({ p, m, upd }: { p: Project; m: RetainingWallSpec; 
   );
 }
 
+const STRINGER_START: Partial<typeof BEAM_START> = {
+  sawn: { kind: "sawn", species: "DF-L", grade: "No.2", size: "2x12", plies: 1 },
+  scl: { kind: "scl", product: "LSL 1.55E", plies: 1, plyWidth: 1.75, d: 14 },
+};
+function StairEditor({ p, m, upd }: { p: Project; m: StairSpec; upd: Upd<StairSpec> }) {
+  const f = flight(m);
+  return (
+    <>
+      <Section title="Stairs">
+        <CommonFields p={p} m={m} upd={upd as Upd<MemberSpec>} />
+        <Grid cols={3}>
+          <Field label="Rise (ft)" hint="Finished floor to finished floor">
+            <NumberInput
+              value={m.rise}
+              min={0.5}
+              late
+              onChange={(v) => {
+                const { rise, risers } = withRise(m, v ?? m.rise);
+                upd({ rise, risers });
+              }}
+            />
+          </Field>
+          <Field label="Risers" hint={`${fmtInFraction(f.r)} in. each, ${STAIR_LIMITS.riser} at most`}>
+            <NumberInput
+              value={m.risers}
+              min={2}
+              max={60}
+              step="1"
+              late
+              onChange={(v) => upd({ risers: Math.round(v ?? m.risers) })}
+            />
+          </Field>
+          <Field label="Tread (in)" hint={`${f.treads} treads, run ${fmtFtIn(f.run)}`}>
+            <NumberInput value={m.treadDepth} min={6} late onChange={(v) => upd({ treadDepth: v ?? 10 })} />
+          </Field>
+          <Field label="Width (ft)">
+            <NumberInput value={m.width} min={1} late onChange={(v) => upd({ width: v ?? 3 })} />
+          </Field>
+          <Field label="Stringers">
+            <NumberInput
+              value={m.stringers}
+              min={2}
+              max={12}
+              step="1"
+              onChange={(v) => upd({ stringers: Math.round(v ?? 3) })}
+            />
+          </Field>
+        </Grid>
+        <MaterialEditor m={m} upd={upd} start={STRINGER_START} />
+        <Check checked={m.cut} onChange={(cut) => upd({ cut })} label="Stringers cut (notched) for the treads" />
+        <Check
+          checked={!!m.treads}
+          onChange={(v) => upd({ treads: v ? { species: "DF-L", grade: "No.2", size: "2x12" } : undefined })}
+          label="Treads of sawn lumber laid flat, designed here"
+        />
+        {m.treads ? (
+          <SawnFields
+            species={m.treads.species}
+            grade={m.treads.grade}
+            size={m.treads.size}
+            sizes={["2x8", "2x10", "2x12"]}
+            onChange={(x) => upd({ treads: { ...m.treads!, ...x } })}
+          />
+        ) : (
+          <Field label="Treads and risers">
+            <TextInput value={m.finish} onChange={(finish) => upd({ finish })} />
+          </Field>
+        )}
+      </Section>
+      <Section title="Loads and criteria">
+        <DeadField p={p} value={m.dead} kinds={["floor", "deck"]} onChange={(v) => upd({ dead: v })} />
+        <LiveField value={m.live} onChange={(v) => upd({ live: v as typeof m.live })} />
+        <Collapsible title={`Loads on each stringer (${m.extra.length})`} open={m.extra.length > 0}>
+          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} />
+        </Collapsible>
+        <BearingFields bearing={m.bearing} n={2} names={["Foot", "Head"]} onChange={(b) => upd({ bearing: b })} />
+        <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as StairSpec["deflection"] })} />
+        <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />
+        <Grid>
+          <Check checked={!!m.wetService} onChange={(v) => upd({ wetService: v })} label="Wet service" />
+          <Check checked={!!m.incised} onChange={(v) => upd({ incised: v })} label="Incised" />
+        </Grid>
+      </Section>
+    </>
+  );
+}
+
 function GuardPostEditor({ p, m, upd }: { p: Project; m: GuardPostSpec; upd: Upd<GuardPostSpec> }) {
   const num = (v: number | undefined, d: number) => v ?? d;
   return (
@@ -7697,13 +7797,23 @@ function SlabOnGradeEditor({ p, m, upd }: { p: Project; m: SlabOnGradeSpec; upd:
 /** plan location for the 3D model (ft from the project origin, X east, Y north) */
 function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<MemberSpec> }) {
   const pl = m.plan;
-  const area = AREAS.has(m.kind) || ON_GRADE.has(m.kind);
+  const stair = m.kind === "stair";
+  const area = AREAS.has(m.kind) || ON_GRADE.has(m.kind) || stair;
   const point = POSTS.has(m.kind) || m.kind === "guardPost" || (m.kind === "footing" && m.type === "pad");
   const set = (patch: Partial<NonNullable<MemberSpec["plan"]>>) =>
     upd({ plan: { x1: 0, y1: 0, z: 0, ...pl, ...patch } } as Partial<MemberSpec>);
   const n = (k: "x1" | "y1" | "x2" | "y2" | "z" | "rise" | "s0" | "angle", label: string) => (
     <Field label={label}>
-      <NumberInput value={pl?.[k]} allowEmpty late={m.kind === "rafter"} onChange={(v) => set({ [k]: v })} />
+      <NumberInput
+        value={pl?.[k]}
+        allowEmpty
+        late={m.kind === "rafter" || stair}
+        onChange={(v) => {
+          // a flight goes along with its head
+          const by = stair && pl && v !== undefined && (k === "x2" || k === "y2") ? v - (pl[k] ?? v) : 0;
+          set({ [k]: v, ...(by ? (k === "x2" ? { x1: pl!.x1 + by } : { y1: pl!.y1 + by }) : {}) });
+        }}
+      />
     </Field>
   );
   /** a slope of the whole width bears on a wall or beam at its high side; two slopes meet at the ridge */
@@ -7722,20 +7832,20 @@ function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
       </summary>
       <div className="mt-2 space-y-2">
         <Grid cols={3}>
-          {n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
-          {n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
+          {stair && pl ? null : n("x1", point ? "X (ft)" : area ? "Corner 1 X (ft)" : "Start X (ft)")}
+          {stair && pl ? null : n("y1", point ? "Y (ft)" : area ? "Corner 1 Y (ft)" : "Start Y (ft)")}
           {n(
             "z",
-            (point && m.kind !== "guardPost") || STANDING.has(m.kind) || m.kind === "retainingWall"
+            (point && m.kind !== "guardPost") || STANDING.has(m.kind) || m.kind === "retainingWall" || stair
               ? "Base elev. (ft)"
               : m.kind === "footing"
                 ? "Top elev. (ft)"
                 : "Top elev. (ft)",
           )}
-          {point ? null : n("x2", area ? "Corner 2 X (ft)" : "End X (ft)")}
-          {point ? null : n("y2", area ? "Corner 2 Y (ft)" : "End Y (ft)")}
+          {point ? null : n("x2", stair ? "Head corner X (ft)" : area ? "Corner 2 X (ft)" : "End X (ft)")}
+          {point ? null : n("y2", stair ? "Head corner Y (ft)" : area ? "Corner 2 Y (ft)" : "End Y (ft)")}
           {area ? (
-            <Field label="Span direction">
+            <Field label={stair ? "Runs along" : "Span direction"}>
               <Select
                 value={pl?.dir ?? "X"}
                 options={[
@@ -7746,7 +7856,7 @@ function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
               />
             </Field>
           ) : null}
-          {area ? n("angle", "Angle of the area (°)") : null}
+          {area ? n("angle", stair ? "Angle on plan (°)" : "Angle of the area (°)") : null}
           {ROOF.has(m.kind) ? n("rise", "Peak rise (ft, 0 flat)") : null}
           {m.kind === "angleBrace" ? n("rise", "Height of the braced bay (ft)") : null}
           {BEAMS.has(m.kind) ? n("s0", "Design span starts at (ft along; blank = centered)") : null}

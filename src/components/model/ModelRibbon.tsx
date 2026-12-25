@@ -50,6 +50,7 @@ const SECTION_ICON = icon(
   "M19.5 9.5V5l-2 2.5M19.5 5l2 2.5",
 );
 const CUT_ICON = icon("cut", "M3 3h18v18H3z", "M8 8h8v8H8z", "M8 8l8 8", "M16 8l-8 8");
+const STAIR_ICON = icon("stair", "M3 21h4.5v-4.5H12V12h4.5V7.5H21");
 const DORMER_ICON = icon("dormer", "M2 20L12 6l10 14z", "M8 20v-6l4-3 4 3v6");
 const LOAD_ICON = icon(
   "load",
@@ -151,6 +152,13 @@ export function ModelRibbon({
             on={on("cut")}
             disabled={!hasMembers}
             onClick={() => tools.use("cut")}
+          />
+          <SmallCommand
+            icon={STAIR_ICON}
+            label={TOOL_NAME.stair}
+            title={TOOL_TIP.stair}
+            on={on("stair")}
+            onClick={() => tools.use("stair")}
           />
         </Stack>
         <Stack>

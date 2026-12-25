@@ -47,7 +47,8 @@ export type MemberKind =
   | "concreteBeam"
   | "concreteColumn"
   | "concreteSlab"
-  | "slabOnGrade";
+  | "slabOnGrade"
+  | "stair";
 
 export interface MemberReaction {
   support: number;

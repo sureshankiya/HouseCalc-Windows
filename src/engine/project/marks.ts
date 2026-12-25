@@ -55,7 +55,8 @@ export type MarkKey =
   | "concreteBeam"
   | "concreteColumn"
   | "concreteSlab"
-  | "slabOnGrade";
+  | "slabOnGrade"
+  | "stair";
 
 export const DEFAULT_MARKS: Record<MarkKey, string> = {
   joist: "FJ-{n}",
@@ -107,6 +108,7 @@ export const DEFAULT_MARKS: Record<MarkKey, string> = {
   concreteColumn: "CC-{n}",
   concreteSlab: "S-{n}",
   slabOnGrade: "SG-{n}",
+  stair: "STAIR-{n}",
 };
 
 export const markKeyOf = (m: Pick<MemberSpec, "kind"> & { role?: string; type?: string; level?: string }): MarkKey =>
