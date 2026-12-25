@@ -12,7 +12,17 @@ import { BEAMS, FLOORS, POSTS } from "./kinds";
 import { lateralGaps } from "./lateralModel";
 import { findLoadPath, hostOf, instances, type Inst, type LoadPathResult } from "./loadPath";
 import { areaBox, areaCorners } from "./model3d";
-import { centreline, isFlush, locations, shapeOfMember, toSeg, type Located, type LocRef, type P2 } from "./modelEdit";
+import {
+  centreline,
+  isFlush,
+  locations,
+  shapeOfMember,
+  supportsUnder,
+  toSeg,
+  type Located,
+  type LocRef,
+  type P2,
+} from "./modelEdit";
 import { looseRoofs } from "./roof";
 
 export interface Finding {
@@ -170,6 +180,16 @@ function throughBeams(all: Inst[]): Finding[] {
     });
 }
 
+/** walls and purlins that touch the rafters from below but are not among the supports they are designed on */
+const unusedSupports = (all: Inst[]): Finding[] =>
+  all.flatMap((r) =>
+    supportsUnder(r, all).odd.map(({ on, why }) => ({
+      kind: "Load path" as const,
+      refs: on.map((i) => ({ id: i.m.id, k: i.k })),
+      text: `${[...new Set(on.map((i) => i.m.mark))].join(", ")} under ${r.m.mark} gets no load from the rafters: ${why}`,
+    })),
+  );
+
 /** the drawing, the design of each placed member and the load path */
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
 
@@ -208,6 +228,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     return { id, k: l?.k ?? 0 };
   };
   const path = findLoadPath(p, design);
+  const every = instances(p, design);
   // a header drawn before headers took the loads over their openings: the wall still has them
   const bare = new Map(
     path.proposals
@@ -258,7 +279,8 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
       refs: [{ id: m.id, k: 0 }],
       text: `${m.mark} is designed for its own weight only: the loads over its opening are still on the wall. Use Connect the load path in Grids & stories`,
     })),
-    ...throughBeams(instances(p, design)),
+    ...throughBeams(every),
+    ...unusedSupports(every),
     ...lateralGaps(p)
       // on beams and posts: the frame has checked them, below
       .filter(

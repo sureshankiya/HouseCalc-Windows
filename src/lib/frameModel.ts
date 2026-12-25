@@ -1062,7 +1062,7 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
     ...(soil && pads.some((i) => spec(i).extra.length)
       ? ["Loads entered on a pad are in its own design, not in the frame."]
       : []),
-    "No live-load patterning in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3).",
+    "No pattern loading in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3, S per §7.5).",
   );
   const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length && (t !== DOWN_CASE || pushes)).map((t) => ({
     id: t,

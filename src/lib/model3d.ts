@@ -234,6 +234,7 @@ interface ElementDiagrams {
   Vmax: number[];
   Vmin: number[];
   defl: number[];
+  deflMin?: number[];
   comboLabel: string;
 }
 

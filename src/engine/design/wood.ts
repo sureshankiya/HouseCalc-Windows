@@ -9,7 +9,7 @@
  *  - Deflection — NDS 3.5 with long-term creep K_cr (3.5.2); limits per IBC Table 1604.3,
  *               cantilevers checked with ℓ = 2 × cantilever length
  * Every ASD combination of ASCE 7 §2.4 is evaluated with its own C_D (NDS Table 2.3.2);
- * floor and roof live loads are pattern-loaded on continuous members (ASCE 7 §4.3.3).
+ * floor and roof live loads (ASCE 7 §4.3.3) and snow (§7.5) are pattern-loaded on continuous members.
  */
 
 import {
@@ -102,6 +102,8 @@ export interface WoodBeamInput {
   cdOverride?: number;
   /** manual C_r override (flagged on the sheet) */
   crOverride?: number;
+  /** false: no partial snow load, a single span across the ridge of a gable roof (ASCE 7 §7.5.1) */
+  partialSnow?: boolean;
   /** sawn lumber braced per the NDS 4.4.1.2 approximate rules → C_L = 1.0 (bracing noted on the sheet) */
   rule441?: boolean;
   /**
@@ -244,6 +246,8 @@ export interface WoodBeamResult {
     Vmin: number[];
     /** total deflection for the governing deflection set, in (down +) */
     defl: number[];
+    /** the largest upward deflection, where pattern loads make it another curve */
+    deflMin?: number[];
     comboLabel: string;
     deflLabel: string;
     patterned: boolean;
@@ -488,7 +492,7 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
   const Eprime = mat.E * CM.E * Ct * CiE;
   const EminPrime = mat.EminStab * CM.E * Ct * CiE;
 
-  const analysis = analyseBeam(g, Eprime * mat.I * cos, loads);
+  const analysis = analyseBeam(g, Eprime * mat.I * cos, loads, input.partialSnow === false ? ["L", "Lr"] : undefined);
   const present: Partial<Record<LoadType, boolean>> = {};
   for (const t of LOAD_TYPES)
     present[t] = loads.some(
@@ -1001,10 +1005,11 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
     Vmax.push(VLmax[i], VRmax[i]);
     Vmin.push(VLmin[i], VRmin[i]);
   }
+  const patterned = Object.keys(analysis.patterns).length > 0;
+  const deflUp = Denv.max.map((dd, i) => input.Kcr * dd + deflGov.up[i]);
   const defl = Denv.max.map((dd, i) => {
     const a = input.Kcr * dd + deflGov.down[i];
-    const b = input.Kcr * dd + deflGov.up[i];
-    return Math.abs(a) >= Math.abs(b) ? a : b;
+    return patterned || Math.abs(a) >= Math.abs(deflUp[i]) ? a : deflUp[i];
   });
 
   // simple-span, full-UDL members get closed-form expressions on the sheet
@@ -1080,9 +1085,10 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
       Vmax,
       Vmin,
       defl,
+      ...(patterned ? { deflMin: deflUp } : {}),
       comboLabel: gc.label,
       deflLabel: `${fmt(input.Kcr, 2)}D${deflGov.set.label === "—" ? "" : ` + ${deflGov.set.label}`}`,
-      patterned: Object.keys(analysis.patterns).length > 0,
+      patterned,
     },
     simpleUDL,
     wTotalUDL: wTotalUDL !== undefined ? r3(wTotalUDL) : undefined,

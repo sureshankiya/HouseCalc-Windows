@@ -215,6 +215,10 @@ export const rafterSpecSchema = z.object({
   ridge: z.enum(["beam", "board"]),
   plateSeat: pos,
   ridgeSeat: nonneg,
+  /** purlins, beams or walls under the rafters between the plate and the ridge: horizontal distance from the plate, ft */
+  supports: z.array(pos).max(2).optional(),
+  /** seat length on them, in (default 1.5) */
+  supportSeat: pos.optional(),
   seatCut: nonneg,
   dead: deadRefSchema,
   roofLive: z.boolean(),
@@ -312,7 +316,7 @@ export const wallAboveSchema = z.object({
 export const beamSpecSchema = z.object({
   kind: z.literal("beam"),
   ...common,
-  role: z.enum(["beam", "header", "ridge", "flush", "dropped", "hip", "valley"]),
+  role: z.enum(["beam", "header", "ridge", "flush", "dropped", "hip", "valley", "purlin"]),
   material: woodMaterialSchema,
   /** a sloped beam: rise in 12 from end 1 up to end 2; the spans are horizontal */
   pitch: nonneg.optional(),

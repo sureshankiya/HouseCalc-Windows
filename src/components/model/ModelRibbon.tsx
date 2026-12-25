@@ -128,7 +128,10 @@ export function ModelRibbon({
             icon={MEMBER_ICON[i]}
             label={name}
             title={tip}
-            on={drawing && kinds.includes(ed.draw as DrawKind)}
+            on={
+              (drawing && kinds.includes(ed.draw as DrawKind)) ||
+              (on("under") && kinds.includes(ed.under.kind === "beam" ? "beam" : "wall"))
+            }
             onClick={() => tools.draw(kinds.includes(ed.draw as DrawKind) ? (ed.draw as DrawKind) : kinds[0])}
           />
         ))}

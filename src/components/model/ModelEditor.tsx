@@ -14,7 +14,7 @@ import type { Project } from "@/engine/project/schema";
 import { findLoadPath } from "@/lib/loadPath";
 import { alignToGrid, canDivide, joinMembers, ownMark, sampleMember, type OpeningInput } from "@/lib/modelDraw";
 import { addPacks } from "@/lib/modelBuilder";
-import { drawnText, isConnected, reconnect } from "@/lib/modelFollow";
+import { designText, drawnText, isConnected, reconnect } from "@/lib/modelFollow";
 import {
   DRAW_LABEL,
   DRAW_SHAPE,
@@ -35,7 +35,7 @@ import {
   type P2,
 } from "@/lib/modelEdit";
 import type { ClickLoad } from "@/lib/modelLoads";
-import type { DormerOptions } from "@/lib/modelRoof";
+import type { DormerOptions, UnderOptions } from "@/lib/modelRoof";
 import type { Clip } from "@/lib/modelClip";
 import {
   generateFrame,
@@ -69,6 +69,7 @@ export type Tool =
   | "load"
   | "cut"
   | "dormer"
+  | "under"
   | "measure"
   | "section"
   | "sheetMove"
@@ -112,6 +113,8 @@ export interface EditState {
   /** the next load; part: a line load between two points, else over the whole length */
   load: ClickLoad & { part: boolean };
   dormer: DormerOptions;
+  /** the next purlin or knee wall under a roof */
+  under: UnderOptions;
   /** the known distance between the two points that set the scale of the plan underlay, ft */
   known: number;
   sel?: LocRef;
@@ -244,6 +247,7 @@ export const TOOL_NAME: Record<Tool, string> = {
   load: "Load",
   cut: "Floor / roof opening",
   dormer: "Dormer",
+  under: "Under rafters",
   sheetMove: "Move the plan",
   sheetScale: "Scale the plan",
 };
@@ -265,6 +269,11 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
   dormer:
     "Draw the front of a dormer on a roof slope: its rafters, front wall, headers, trimmers, ridge and valley beams are framed and designed",
 };
+/** drawn under the rafters by one click on a roof, in the lists of these Draw commands */
+const UNDER: [kind: UnderOptions["kind"], label: string, group: string][] = [
+  ["beam", "Purlin under rafters", "Beam"],
+  ["wall", "Knee wall under rafters", "Wall"],
+];
 /** tools that act on the selected members */
 export const ON_SELECTION = new Set<Tool>(["move", "copy", "rotate", "mirror", "offset"]);
 
@@ -311,6 +320,7 @@ export function ModelEditor({
   setEd,
   onProject,
   onEdit,
+  onDraw,
   onSelect,
   onPoint,
   onDelete,
@@ -329,6 +339,8 @@ export function ModelEditor({
   onProject: (fn: (p: Project) => Project) => void;
   /** an edit of the model: design lengths and load path follow; false when it was refused */
   onEdit: (fn: (p: Project) => Project, said?: string) => boolean;
+  /** back to drawing this kind, on the grid or by points as last chosen */
+  onDraw: (kind: DrawKind) => void;
   onSelect: (id: string) => void;
   /** a typed point: false when the text is not one */
   onPoint: (text: string) => boolean;
@@ -447,19 +459,27 @@ export function ModelEditor({
     onSelect(made[0].id);
   };
 
-  const group = DRAW_GROUPS.find(([, kinds]) => kinds.includes(loc ? "beam" : (ed.draw as DrawKind)));
-  const pts = !["select", "quick", "divide", "opening", "load", "trim", "offset"].includes(ed.tool);
+  const under = ed.tool === "under";
+  const group = DRAW_GROUPS.find(([, kinds]) =>
+    kinds.includes(under ? (ed.under.kind === "beam" ? "beam" : "wall") : loc ? "beam" : (ed.draw as DrawKind)),
+  );
+  const pts = !["select", "quick", "divide", "opening", "load", "trim", "offset", "under"].includes(ed.tool);
   const tools = (
     // one line whatever the tool: a row that wraps would move the 3D view under the pointer
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-amber-50/60 px-2 text-xs">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap py-1">
         <b className="shrink-0">{TOOL_NAME[ed.tool]}</b>
-        {drawing ? (
+        {drawing || under ? (
           <>
             <select
-              className={`${sel_} w-36 shrink-0`}
-              value={ed.draw}
-              onChange={(e) => setEd({ draw: e.target.value, section: "" })}
+              className={`${sel_} ${under ? "w-44" : "w-36"} shrink-0`}
+              value={under ? `under:${ed.under.kind}` : ed.draw}
+              onChange={(e) => {
+                const kind = UNDER.find(([k]) => e.target.value === `under:${k}`)?.[0];
+                if (kind) setEd({ tool: "under", under: { ...ed.under, kind } });
+                else if (under) onDraw(e.target.value as DrawKind);
+                else setEd({ draw: e.target.value, section: "" });
+              }}
               aria-label="Draw"
             >
               {(group ? [group] : DRAW_GROUPS).map(([g, kinds]) => (
@@ -467,6 +487,11 @@ export function ModelEditor({
                   {kinds.map((k) => (
                     <option key={k} value={k}>
                       {DRAW_LABEL[k]}
+                    </option>
+                  ))}
+                  {UNDER.filter(([, , of]) => of === g).map(([k, label]) => (
+                    <option key={k} value={`under:${k}`}>
+                      {label}
                     </option>
                   ))}
                 </optgroup>
@@ -483,7 +508,7 @@ export function ModelEditor({
                 </optgroup>
               ) : null}
             </select>
-            {loc ? null : (
+            {loc || under ? null : (
               <SectionSelect
                 project={project}
                 of={sampleMember(project, ed.draw as DrawKind, ed.levelId)}
@@ -492,7 +517,9 @@ export function ModelEditor({
                 onChange={(section) => setEd({ section })}
               />
             )}
-            <span className="inline-flex shrink-0 overflow-hidden rounded-md border border-border">
+            <span
+              className={`${under ? "hidden" : "inline-flex"} shrink-0 overflow-hidden rounded-md border border-border`}
+            >
               {(
                 [
                   ["quick", "On grid", { point: "grid intersections", line: "grid line segments", area: "grid bays" }],
@@ -523,7 +550,44 @@ export function ModelEditor({
             <span className="text-muted-foreground">Nothing selected</span>
           )
         ) : null}
-        {ed.tool === "load" ? null : (
+        {under ? (
+          <>
+            <span title="Horizontal distance from the plate; 0: where the slope is clicked">
+              <Len
+                label="From plate"
+                value={ed.under.from}
+                onChange={(from) => setEd({ under: { ...ed.under, from: Math.max(0, from) } })}
+              />
+            </span>
+            {ed.under.kind === "beam" ? (
+              <span title="Posts under the purlin, at most this far apart; 0: none, it spans between the gable walls">
+                <Len
+                  label="Posts every"
+                  value={ed.under.posts}
+                  onChange={(posts) => setEd({ under: { ...ed.under, posts: Math.max(0, posts) } })}
+                />
+              </span>
+            ) : null}
+            {ed.under.kind === "wall" || ed.under.posts ? (
+              <label className={chk}>
+                Stands on
+                <select
+                  className={`${sel_} w-40`}
+                  value={rows.some((r) => r.id === ed.under.base) ? ed.under.base : ""}
+                  onChange={(e) => setEd({ under: { ...ed.under, base: e.target.value || undefined } })}
+                >
+                  <option value="">Level of the roof</option>
+                  {rows.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} EL {fmtFtIn(r.z)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </>
+        ) : null}
+        {ed.tool === "load" || under ? null : (
           <>
             <select
               className={`${sel_} w-44 shrink-0`}
@@ -1174,7 +1238,7 @@ export function ModelEditor({
                       }[c.field] ?? c.field}
                     </td>
                     <td className="px-2 py-0.5">{drawnText(c)}</td>
-                    <td className="px-2 py-0.5">{fmtFtIn(c.design)}</td>
+                    <td className="px-2 py-0.5">{designText(c)}</td>
                     <td className="px-2 py-0.5">
                       {c.settable ? (
                         <button

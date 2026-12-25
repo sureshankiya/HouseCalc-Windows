@@ -14,6 +14,7 @@ import {
   levelRows,
   locations,
   moveLocation,
+  removeMember,
   setLevelElevation,
   type LocRef,
   type P2,
@@ -215,6 +216,7 @@ describe("align, openings, stud packs", () => {
     expect(packs(packed)).toEqual([[7], [7]]);
     expect([...designProject(packed).outcomes.values()].filter((o) => o.error)).toEqual([]);
     expect(packs(edit(packed, (p) => moveLocation(p, refs(p, "beam")[0], [3, 0, 0])))).toEqual([[10], [10]]);
+    expect(packs(edit(packed, (p) => removeMember(p, refs(p, "beam")[0].id)))).toEqual([[], []]);
   });
   it("puts a stud pack under the beam on the chosen wall only", () => {
     const p = beamOnWalls;

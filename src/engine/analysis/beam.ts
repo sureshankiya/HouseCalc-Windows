@@ -69,7 +69,7 @@ export interface BeamAnalysis {
   EI: number;
   /** analysed load type → full result */
   byType: Record<LoadType, CaseResult>;
-  /** patterned load types → one result per segment (cantilevers and spans) */
+  /** patterned load types → one result per segment (cantilevers and spans), for snow one more of half the load on all */
   patterns: Partial<Record<LoadType, CaseResult[]>>;
   /** segment boundaries [start, end] ft for the pattern results */
   segments: Array<[number, number]>;
@@ -87,6 +87,15 @@ export function supportPositions(g: BeamGeometry): number[] {
 export function memberLength(g: BeamGeometry): number {
   return (g.leftCantilever ?? 0) + g.spans.reduce((s, v) => s + v, 0) + (g.rightCantilever ?? 0);
 }
+
+/** half of each load */
+const halved = (loads: BeamLoad[]): BeamLoad[] =>
+  loads.map((l) => ({
+    ...l,
+    ...(l.P === undefined ? {} : { P: l.P / 2 }),
+    ...(l.w1 === undefined ? {} : { w1: l.w1 / 2 }),
+    ...(l.w2 === undefined ? {} : { w2: l.w2 / 2 }),
+  }));
 
 /** Split loads into per-segment pieces (cantilevers and spans) for pattern loading. */
 function splitBySegments(loads: BeamLoad[], segments: Array<[number, number]>): BeamLoad[][] {
@@ -269,7 +278,7 @@ export function analyseBeam(
   geometry: BeamGeometry,
   EI: number,
   loads: BeamLoad[],
-  patternTypes: LoadType[] = ["L", "Lr"],
+  patternTypes: LoadType[] = ["L", "Lr", "S"],
 ): BeamAnalysis {
   const g: Required<BeamGeometry> = {
     spans: geometry.spans,
@@ -410,7 +419,10 @@ export function analyseBeam(
     for (const t of patternTypes) {
       const tl = loads.filter((l) => l.type === t);
       if (!tl.length) continue;
-      patterns[t] = splitBySegments(tl, segments).map((set) => solveSet(set));
+      // live load: full or none on each segment (ASCE 7 §4.3.3); snow: full or half (§7.5)
+      const half = halved(tl);
+      const sets = t === "S" ? [half, ...splitBySegments(half, segments)] : splitBySegments(tl, segments);
+      patterns[t] = sets.map((set) => solveSet(set));
     }
   }
 

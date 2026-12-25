@@ -121,7 +121,8 @@ export function spansText(r: AnyResult): string {
   }
   const s = r.kind === "rafter" ? [r.input.run] : r.input.spans;
   const base = s.map((x) => fmtFtIn(x)).join(" + ");
-  if (r.kind === "rafter") return `${base} run${r.input.overhang ? ` + ${fmtFtIn(r.input.overhang)} OH` : ""}`;
+  if (r.kind === "rafter")
+    return `${base} run${r.input.supports?.length ? `, supported at ${r.input.supports.map((x) => fmtFtIn(x)).join(", ")}` : ""}${r.input.overhang ? ` + ${fmtFtIn(r.input.overhang)} OH` : ""}`;
   const lc = "leftCantilever" in r.input ? (r.input.leftCantilever ?? 0) : 0;
   const rc = "rightCantilever" in r.input ? (r.input.rightCantilever ?? 0) : 0;
   return `${lc ? `${fmtFtIn(lc)} OH + ` : ""}${base}${rc ? ` + ${fmtFtIn(rc)} OH` : ""}`;

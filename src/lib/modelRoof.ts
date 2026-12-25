@@ -13,12 +13,22 @@ import { nextMark } from "@/engine/project/marks";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec } from "@/engine/project/templates";
 import { passingSizes } from "./autosize";
-import { BEAMS } from "./kinds";
-import { autoLink, ONE_SHARE, unlinked } from "./loadPath";
+import { BEAMS, isBeam } from "./kinds";
+import { autoLink, instances, ONE_SHARE, underAt, unlinked } from "./loadPath";
 import { ownMark } from "./modelDraw";
-import { locations, setLocation, type Located, type LocRef, type P2 } from "./modelEdit";
+import {
+  lengthChecks,
+  levelRows,
+  locations,
+  setLengthFromModel,
+  setLocation,
+  supportsUnder,
+  type Located,
+  type LocRef,
+  type P2,
+} from "./modelEdit";
 import { sameLoc } from "./modelGroup";
-import { looseRoofs, roofLines, roofShapes, slopeAt, type RoofLine } from "./roof";
+import { areaBox, looseRoofs, roofLines, roofShapes, slopeAt, type RoofLine } from "./roof";
 
 type Of<K extends MemberSpec["kind"]> = Extract<MemberSpec, { kind: K }>;
 type Beam = Of<"beam">;
@@ -99,6 +109,13 @@ const isDrawn = (all: Located[], r: RoofLine) =>
       return Math.abs(off) < NEAR && s > 0 && s < L && Math.abs(l.z - r.a[2]) < 3 + Math.abs(r.b[2] - r.a[2]);
     });
   });
+
+/** a part of the other line */
+const within = (l: RoofLine, o: RoofLine) => {
+  const L = Math.hypot(...[0, 1, 2].map((k) => o.b[k] - o.a[k]));
+  const far = (q: RoofLine["a"], v: RoofLine["a"]) => Math.hypot(...[0, 1, 2].map((k) => q[k] - v[k]));
+  return [l.a, l.b].every((q) => far(q, o.a) + far(q, o.b) < L + 0.002);
+};
 
 const pitchOf = (r: RoofLine) => r3(((r.b[2] - r.a[2]) / (dist(r.a, r.b) || 1)) * 12);
 const NAME: Record<RoofLine["role"], string> = {
@@ -184,7 +201,7 @@ function drawLines(p: Project, lines: Line[], psf = 0): { project: Project; ids:
 
 /**
  * The lightest sizes that pass for new roof beams, each with the ones it carries in place. A beam of the roof is at
- * least as deep as the plumb cut of the rafters on it.
+ * least as deep as the plumb cut of the rafters on it, one under the rafters as deep as they are (IRC R802.4.5).
  */
 function sizeBeams(p: Project, ids: string[]): { project: Project; failing: string[] } {
   let linked = autoLink(unlinked(p)).project;
@@ -193,7 +210,7 @@ function sizeBeams(p: Project, ids: string[]): { project: Project; failing: stri
     const m = linked.members.find((x) => x.id === id) as Beam;
     const raf = linked.members.flatMap((x) =>
       x.kind === "rafter" && m.links.some((l) => l.sourceId === x.id)
-        ? [(sawnDressed(x.size).d * Math.hypot(12, m.role === "flush" ? 0 : x.rise)) / 12]
+        ? [(sawnDressed(x.size).d * Math.hypot(12, m.role === "flush" || m.role === "purlin" ? 0 : x.rise)) / 12]
         : [],
     );
     const deep = Math.max(0, ...raf) - 0.01;
@@ -265,6 +282,173 @@ export function closeRoofs(p: Project): { project: Project; ids: string[] } {
     (m) => ({ ...m, links: m.links.filter((l) => !rafters.has(l.sourceId)) }) as MemberSpec,
   );
   return { project: autoLink({ ...project, members }).project, ids };
+}
+
+export interface UnderOptions {
+  /** a purlin beam, or a bearing wall up to the rafters */
+  kind: "beam" | "wall";
+  /** horizontal distance from the plate, ft; 0: where the slope is clicked */
+  from: number;
+  /** posts under a purlin, at most this far apart, ft; 0: none */
+  posts: number;
+  /** level the wall or the posts stand on; none: that of the roof */
+  base?: string;
+}
+/** where a purlin or knee wall goes under the rafters of a gable or one-slope roof: along the eave, under each slope */
+export function underRafters(p: Project, ref: LocRef, q: P2, o: UnderOptions) {
+  const all = instances(p);
+  const me = all.find((i) => i.m.id === ref.id && i.k === ref.k);
+  if (me?.m.kind !== "rafter" || !((me.m.plan?.rise ?? 0) > 0)) throw new Error("Click the rafters of a sloped roof");
+  const raf = me.m;
+  if (raf.slopes)
+    throw new Error(
+      `${raf.mark}: the rafters of hip roofs and of roofs that join are designed from the plate to the ridge, hip or valley. Purlins and knee walls go under gable and one-slope roofs`,
+    );
+  const { s, c, of, at } = areaBox(raf.plan, me.a, me.b);
+  const mid = (s[0] + s[1]) / 2;
+  const shed = raf.plan!.roof === "shed";
+  const run = shed ? s[1] - s[0] : mid - s[0];
+  const v = Math.min(s[1], Math.max(s[0], of(q)[0]));
+  const low = shed ? of(me.a)[0] === s[0] : v < mid;
+  const from = r3(o.from || (low ? v - s[0] : s[1] - v));
+  const name = `${fmtFtIn(from)} from the plate`;
+  if (from < NEAR || from > run - NEAR)
+    throw new Error(
+      `${raf.mark}: ${name} is not between the plate and the ${shed ? "upper support" : "ridge"}, ${fmtFtIn(run)} away`,
+    );
+  const old = supportsUnder(me, all);
+  if (old.at.some((t) => Math.abs(t - from) < NEAR)) throw new Error(`${raf.mark} has a support ${name}`);
+  if (old.at.length > 1) throw new Error(`${raf.mark}: two supports at most between the plate and the ridge`);
+  // a slope that has one at that place already keeps it
+  const has = (t: number) => old.odd.some((x) => x.on.some((i) => Math.abs(of(i.a)[0] - t) < NEAR));
+  const lines = (shed ? [low] : [low, !low]).map((u) => (u ? s[0] + from : s[1] - from)).filter((t) => !has(t));
+  const top = r3(underAt(me, at(s[0] + (low ? from : s[1] - s[0] - from), c[0])));
+  const rows = levelRows(p);
+  const base = rows.find((r) => r.id === o.base) ?? rows.find((r) => r.id === raf.levelId)!;
+  const h = r3(top - base.z);
+  if ((o.kind === "wall" || o.posts) && h < 1)
+    throw new Error(
+      `The rafters are ${h < 0.05 ? "not" : `only ${fmtFtIn(h)}`} above ${base.name} (EL ${fmtFtIn(base.z)}) there: choose the level the ${o.kind === "wall" ? "wall stands" : "posts stand"} on`,
+    );
+  const W = c[1] - c[0];
+  /** spans of a purlin between the posts and the gable walls */
+  const n = o.kind === "beam" && o.posts ? Math.max(1, Math.ceil(W / o.posts - 0.01)) : 1;
+  return {
+    ...{ raf, from, name, top, base, h, W, n },
+    lines: lines.map(
+      (t) =>
+        (x: number): P2 =>
+          at(t, c[0] + x).map(r3) as P2,
+    ),
+  };
+}
+/**
+ * A purlin beam on posts or a knee wall under the rafters, over the whole width of the roof. The rafters are designed
+ * on it then, and purlin and posts are sized for what they put on them.
+ */
+export function supportRafters(
+  p: Project,
+  ref: LocRef,
+  q: P2,
+  o: UnderOptions,
+): { project: Project; marks: string[]; name: string; refs: LocRef[]; failing: string[] } {
+  const { raf, name, top, base, h, W, n, lines } = underRafters(p, ref, q, o);
+  /** one mark at every place; t: from its first end along the eave to its second (none: a post) */
+  const plan = (z: number, t: [number, number?][]) => {
+    const [first, ...also] = lines.flatMap((on) =>
+      t.map(([t1, t2]) => {
+        const [a, b] = [on(t1), on(t2 ?? t1)];
+        return { x1: a[0], y1: a[1], ...(t2 === undefined ? {} : { x2: b[0], y2: b[1] }) };
+      }),
+    );
+    return { ...first, z, ...(also.length ? { also } : {}) };
+  };
+  let project = p;
+  const made: string[] = [];
+  const add = (m: MemberSpec) => {
+    project = { ...project, members: [...project.members, m] };
+    made.push(m.id);
+  };
+  if (o.kind === "wall")
+    add({
+      ...(newMemberSpec(p, "partition", raf.structureId, base.id) as Of<"wall">),
+      nonBearing: undefined,
+      description: `Knee wall under ${raf.mark}`,
+      size: h > 10 ? "2x6" : "2x4",
+      plateHeight: h,
+      length: r3(W),
+      plan: plan(base.z, [[0, W]]),
+    });
+  else {
+    const level = p.structures.flatMap((t) => t.levels).find((l) => l.id === raf.levelId)?.number ?? 1;
+    const span = W / n;
+    // the design has three continuous spans at most: a longer purlin is in lengths of two or three, joined over a post
+    const parts = Math.ceil(n / 3);
+    const cuts = Array.from({ length: parts + 1 }, (_, i) => Math.round((i * n) / parts));
+    const lengths = cuts.slice(1).map((e, i) => [cuts[i], e]);
+    for (const k of new Set(lengths.map(([i, e]) => e - i)))
+      add({
+        ...(newMemberSpec(project, "beam", raf.structureId, raf.levelId) as Beam),
+        mark: nextMark(project, "purlin", level),
+        description: `Purlin under ${raf.mark}`,
+        role: "purlin",
+        material: { kind: "sawn", species: raf.species, grade: raf.grade, size: raf.size, plies: 2 },
+        spans: Array.from({ length: k }, () => r3(span)),
+        // two lengths share the post they meet on
+        bearing: Array.from({ length: k + 1 }, (_, i) => (parts > 1 && (i === 0 || i === k) ? 1.75 : 3.5)),
+        deflection: raf.deflection,
+        plan: plan(
+          top,
+          lengths.filter(([i, e]) => e - i === k).map(([i, e]) => [i * span, e * span]),
+        ),
+      });
+    if (n > 1)
+      add({
+        ...(newMemberSpec(project, "post", raf.structureId, base.id) as Of<"post">),
+        description: `Posts of the purlin under ${raf.mark}`,
+        material: { kind: "sawn", species: raf.species, grade: raf.grade, size: "4x4", plies: 1 },
+        height: r3(h - sawnDressed(raf.size).d / 12),
+        bearing: {
+          on: base.id === levelRows(p).find((r) => r.structureId === raf.structureId)?.id ? "concrete" : "wood",
+        },
+        plan: plan(
+          base.z,
+          Array.from({ length: n - 1 }, (_, i) => [(i + 1) * span]),
+        ),
+      });
+  }
+  /** design lengths of the new members and the rafters, from what is drawn */
+  const drawn = () => {
+    for (const l of lengthChecks(project, 0.05))
+      if ((l.id === raf.id && l.field === "spans") || (made.includes(l.id) && l.field === "height"))
+        project = setLengthFromModel(project, l);
+  };
+  drawn();
+  const failing: string[] = [];
+  if (o.kind === "beam") {
+    const beams = made.filter((id) => project.members.some((m) => m.id === id && m.kind === "beam"));
+    const sized = sizeBeams(project, beams);
+    project = sized.project;
+    failing.push(...sized.failing);
+    drawn();
+    const linked = autoLink(unlinked(project)).project;
+    for (const m of linked.members)
+      if (m.kind === "post" && made.includes(m.id)) {
+        const best = passingSizes(linked, m, 1)[0]?.member as Of<"post"> | undefined;
+        if (best) project = set(project, m.id, (y) => ({ ...(y as Of<"post">), material: best.material }));
+        else failing.push(m.mark);
+      }
+  }
+  const members = project.members.filter((m) => made.includes(m.id));
+  return {
+    project,
+    marks: members.map((m) => m.mark),
+    name,
+    failing,
+    refs: locations(project)
+      .filter((l) => made.includes(l.id))
+      .map(({ id, k }) => ({ id, k })),
+  };
 }
 
 export interface DormerOptions {
@@ -367,10 +551,29 @@ export function addDormer(
   };
 }
 
+/** the beams that carried rafters from under them, brought to where the underside of those is now */
+function purlinsUnder(before: Project, p: Project): Project {
+  const [was, now] = [instances(before), instances(p)];
+  let q = p;
+  for (const o of was) {
+    if (o.m.kind !== "rafter") continue;
+    const roof = now.find((i) => i.m.id === o.m.id && i.k === o.k);
+    if (!roof) continue;
+    for (const b of supportsUnder(o, was).on) {
+      const l = locations(q).find((x) => x.id === b.m.id && x.k === b.k);
+      if (!isBeam(b.m) || !l || dist(l.a, b.a) > 0.002 || dist(l.b, b.b) > 0.002) continue;
+      const mid: P2 = [(b.a[0] + b.b[0]) / 2, (b.a[1] + b.b[1]) / 2];
+      const up = underAt(roof, mid) - underAt(o, mid);
+      if (Math.abs(up) > 0.002 && l.z === b.m.plan!.z) q = setLocation(q, l, l.a, l.b, r3(l.z + up));
+    }
+  }
+  return q;
+}
+
 /**
- * After an edit of a roof: a changed pitch taken to the drawn rise, rafters of another depth kept on their plate,
- * and the beams that lay on its ridges, hips, valleys and dormer openings (with the front wall of the dormer)
- * brought to where those are now. A beam moved in the same edit stays as it is.
+ * After an edit of a roof: a changed pitch taken to the drawn rise, rafters of another depth kept on their plate, the
+ * purlins kept under them, and the beams that lay on its ridges, hips, valleys and dormer openings (with the front wall
+ * of the dormer) brought to where those are now. A beam moved in the same edit stays as it is.
  */
 export function followRoofs(before: Project, edited: Project): Project {
   const was = new Map(before.members.map((m) => [m.id, m]));
@@ -390,12 +593,15 @@ export function followRoofs(before: Project, edited: Project): Project {
     if (Math.abs(at(o) - o.plan.rise) > 0.02 || m.rise === o.rise) continue;
     p = set(p, m.id, (x) => ({ ...x, plan: { ...x.plan!, rise: r3(at(m)) } }) as MemberSpec);
   }
-  p = trimSheds(p);
+  p = purlinsUnder(before, trimSheds(p));
   const old = new Map(roofLines(before).map((l) => [l.key, l]));
+  const roofs = (q: Project) => locations(q).filter((x) => x.m.kind === "rafter").length;
+  // a roof cut in parts (a skylight): its ridge is where it was, over all of them
+  const cut = roofs(p) > roofs(before);
   const moved = roofLines(p).flatMap((l) => {
     const o = old.get(l.key);
     const same = o && [0, 1, 2].every((k) => Math.abs(o.a[k] - l.a[k]) < 0.002 && Math.abs(o.b[k] - l.b[k]) < 0.002);
-    return o && !same ? [{ o, l }] : [];
+    return o && !same && !(cut && within(l, o)) ? [{ o, l }] : [];
   });
   if (!moved.length) return p;
   const drawn = locations(before);

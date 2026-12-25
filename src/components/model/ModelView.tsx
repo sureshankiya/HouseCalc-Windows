@@ -77,7 +77,7 @@ import {
 import { follow } from "@/lib/modelFollow";
 import { loadAxis, placeLoad, takesLoad, xOn } from "@/lib/modelLoads";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
-import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
+import { addDormer, addRoofBeams, joinRoofs, supportRafters, underRafters } from "@/lib/modelRoof";
 import { addSection, levelOf } from "@/lib/modelSetup";
 import { connectionSchedule, type Joint, jointSticks, jointText } from "@/lib/connections";
 import { BEAMS, FLOORS, POSTS, ROOF, STANDING, TRUSSES, WALLS } from "@/lib/kinds";
@@ -484,6 +484,7 @@ export function ModelView({
                 "Click one end of the front wall of the dormer, over the rafters of the work level.",
                 "Click its other end (Esc: cancel).",
               ),
+          under: `Click the roof ${ed.under.from ? "" : "slope where"} the ${ed.under.kind === "beam" ? "purlin" : "knee wall"} goes${ed.under.from ? " under" : ""}: it is drawn along the eave, under both slopes of a gable.`,
           measure: step("Click the first point.", "Click the second point (Esc: cancel)."),
           section: elev
             ? "Section lines are drawn on the plan or in 3D, not in an elevation."
@@ -673,6 +674,19 @@ export function ModelView({
         return r.project;
       });
       if (ok) setEditMsg((x) => [...said, x].filter(Boolean).join(" "));
+      return;
+    }
+    if (ed.tool === "under") {
+      if (!hit) return setEditMsg("Click the rafters of a sloped roof.");
+      let made: ReturnType<typeof supportRafters> | undefined;
+      const ok = edit((p) => (made = supportRafters(p, hit, at, ed.under)).project);
+      if (ok && made)
+        roofMade(
+          made.refs,
+          `${made.marks.join(", ")} drawn ${made.name}: the rafters are designed on it.`,
+          made.failing,
+          "put the posts closer together",
+        );
       return;
     }
     const pts = [...pending.current, at];
@@ -865,10 +879,13 @@ export function ModelView({
     setMenu({ x, y, id: hit?.id });
   };
   /** the new roof members selected, and what they are; those that no standard size carries are named */
-  const roofMade = (refs: LocRef[], said: string, failing: string[]) => {
-    const no = failing.length
-      ? `No standard size passes for ${failing.join(", ")}: give the ridge a support in between, or another material. `
-      : "";
+  const roofMade = (
+    refs: LocRef[],
+    said: string,
+    failing: string[],
+    tip = "give the ridge a support in between, or another material",
+  ) => {
+    const no = failing.length ? `No standard size passes for ${failing.join(", ")}: ${tip}. ` : "";
     setEditMsg((x) => `${said} ${no}${x}`.trim());
     setEdState((x) => ({ ...x, sel: refs[0], more: refs.slice(1) }));
     onSelect(refs[0].id);
@@ -2194,18 +2211,21 @@ export function ModelView({
         const r = renderer.domElement.getBoundingClientRect();
         return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       };
-      /** member and location under the pointer ("id#k" on batched pieces) */
-      /** the member under the pointer; at a connection, the member it supports and the joint */
-      const hitOf = (e: PointerEvent, takes?: (id: string) => boolean): (LocRef & { joint?: Joint }) | undefined => {
+      /** member and location under the pointer ("id#k" on batched pieces), and where on plan */
+      const rayHit = (e: PointerEvent, takes?: (id: string) => boolean): { key: string; at: P2 } | undefined => {
         ray.setFromCamera(ndc(e), camera);
         const raw = (h: T.Intersection) =>
           (h.object.userData.memberId as string | undefined)
             ? `${h.object.userData.memberId}#${h.object.userData.k ?? 0}`
             : (h.object.userData.ids as string[] | undefined)?.[Math.floor((h.faceIndex ?? 0) / 12)];
-        const hit = ray
+        return ray
           .intersectObjects(pickable, false)
-          .map(raw)
-          .find((x) => x && (!takes || takes(x.split("#")[0])));
+          .map((h) => ({ key: raw(h) ?? "", at: [h.point.x, -h.point.z] as P2 }))
+          .find((x) => x.key && (!takes || takes(x.key.split("#")[0])));
+      };
+      /** the member under the pointer; at a connection, the member it supports and the joint */
+      const hitOf = (e: PointerEvent, takes?: (id: string) => boolean): (LocRef & { joint?: Joint }) | undefined => {
+        const hit = rayHit(e, takes)?.key;
         if (!hit) return undefined;
         const [id, k] = hit.split("#");
         const joint = id.startsWith("joint:") ? joints[Number(id.slice(6))] : undefined;
@@ -2405,6 +2425,15 @@ export function ModelView({
         const at = snapAt(e, l.z, q, !area || !!l.m.plan?.angle)?.at;
         return at ? { hit: { id: l.id, k: l.k }, l, at } : undefined;
       };
+      /** purlin, knee wall: the roof under the pointer and the place on its slope */
+      const roofUnder = (e: PointerEvent) => {
+        const { project: p } = editRef.current;
+        const on = rayHit(e, (id) => p.members.some((m) => m.id === id && m.kind === "rafter"));
+        const [id, k] = on?.key.split("#") ?? [];
+        const l = locations(p).find((x) => x.id === id && x.k === Number(k));
+        const at = on && l && snapAt(e, l.z, on.at, true)?.at;
+        return at ? { hit: { id: l.id, k: l.k }, l, at } : undefined;
+      };
       /** extend / trim: the grid line, member or side of a framing area under the pointer */
       const lineUnder = (e: PointerEvent): { a: P2; b: P2; z: number; name: string } | undefined => {
         const { project: p } = editRef.current;
@@ -2545,6 +2574,38 @@ export function ModelView({
               }
             if (tip.current) tip.current.style.display = "none";
             mark(area ? c.at : on(c.at), c.l.z, text);
+            render();
+          });
+          return;
+        }
+        if (s.ed.tool === "under") {
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() => {
+            const c = e.buttons ? undefined : roofUnder(e);
+            hover(c && e, c?.hit);
+            if (!c) return unmark();
+            if (tip.current) tip.current.style.display = "none";
+            try {
+              const u = underRafters(s.project, c.hit, c.at, s.ed.under);
+              const up = (q: P2): Vec[] => [
+                [...q, u.base.z],
+                [...q, u.top],
+              ];
+              const posts = Array.from({ length: s.ed.under.kind === "wall" ? 2 : u.n + 1 }, (_, i) => i).filter(
+                (i) => s.ed.under.kind === "wall" || (i > 0 && i < u.n),
+              );
+              const d = u.W / (s.ed.under.kind === "wall" ? 1 : u.n);
+              setBands([
+                ...u.lines.map((on): Vec[] => [0, u.W].map((x) => [...on(x), u.top])),
+                ...u.lines.flatMap((on) => posts.map((i) => up(on(i * d)))),
+              ]);
+              const what =
+                s.ed.under.kind === "wall" ? `${fmtFtIn(u.h)} high` : `${u.n > 1 ? `${u.n} × ` : "span "}${fmtFtIn(d)}`;
+              mark(c.at, u.top, `${u.name}, ${what}`);
+            } catch (err) {
+              setBand([]);
+              mark(c.at, c.l.z, err instanceof Error ? err.message : String(err));
+            }
             render();
           });
           return;
@@ -2704,8 +2765,14 @@ export function ModelView({
             pending.current = [g.a, g.b];
             setNPend(1);
             onMove(e);
-          } else if (["divide", "opening", "trim", "load"].includes(s.ed.tool)) {
-            const under = { divide: cutUnder, opening: wallUnder, trim: memberUnder, load: loadUnder };
+          } else if (["divide", "opening", "trim", "load", "under"].includes(s.ed.tool)) {
+            const under = {
+              divide: cutUnder,
+              opening: wallUnder,
+              trim: memberUnder,
+              load: loadUnder,
+              under: roofUnder,
+            };
             const c = under[s.ed.tool as keyof typeof under](e);
             s.pick(c?.at ?? [0, 0], c?.hit);
           } else if (s.ed.tool === "offset") s.pick(planAt(e), undefined);
@@ -2803,6 +2870,7 @@ export function ModelView({
         setEd={setEd}
         onProject={onProject}
         onEdit={edit}
+        onDraw={tools.draw}
         onSelect={onSelect}
         onPoint={typePoint}
         onDelete={() => removeRef.current?.()}
@@ -2879,6 +2947,7 @@ export function ModelView({
         },
         { items: [{ label: "Zoom to fit", go: () => setViewRef.current?.() }, show] },
       ];
+    const raf = project.members.find((m) => m.id === menu.id);
     const same = (["mark", "section", "kind", "level"] as const).map((r) => ({
       label: r === "section" ? "size" : r,
       go: () => selectAll(r),
@@ -2892,6 +2961,21 @@ export function ModelView({
             { items: [{ label: "Copy to another level or project", keys: "Ctrl+C", go: copy }, pasteIt] },
             { row: "", items: (["move", "copy", "offset", "mirror", "rotate"] as const).map(tool) },
             { row: "", items: (["trim", "divide", "joint", "load"] as const).map(tool) },
+            {
+              row: "Under these rafters",
+              items:
+                raf?.kind === "rafter" && (raf.plan?.rise ?? 0) > 0
+                  ? (
+                      [
+                        ["beam", "purlin"],
+                        ["wall", "knee wall"],
+                      ] as const
+                    ).map(([kind, label]) => ({
+                      label,
+                      go: () => setEd({ tool: "under", under: { ...ed.under, kind } }),
+                    }))
+                  : [],
+            },
           ]
         : onProject
           ? [{ items: [{ label: "Edit model", go: () => onEditing(true) }] }]

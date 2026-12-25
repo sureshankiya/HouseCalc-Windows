@@ -252,10 +252,13 @@ export function Plot({
   const peaks = [extreme(xs, hi, 1), extreme(xs, lo ?? hi, -1)].filter(
     (p, i) => (i ? -p.y : p.y) > Math.max(tiny, 0.004 * range),
   );
+  const labelX = (x: number) => Math.min(Math.max(sx(x), X0 + 36), X1 - 36);
+  // the support names go down where the value of a peak is over them
+  const drop = peaks.some((p) => p.y * up <= 0 && g.supports.some((x) => Math.abs(sx(x) - labelX(p.x)) < 50)) ? 4 : 0;
   return (
     <tr className="avoid-break">
       <td colSpan={2} className="px-1 pb-1">
-        <Frame title={title} height={PLOT_H + 34}>
+        <Frame title={title} height={PLOT_H + 34 + drop}>
           <rect x={X0} y={16} width={X1 - X0} height={PLOT_H} fill="#f8fafc" />
           {grid.map((v) => (
             <g key={v}>
@@ -322,7 +325,7 @@ export function Plot({
               <g key={i}>
                 <circle cx={sx(p.x)} cy={sy(p.y)} r={2.2} fill={color} stroke="#fff" strokeWidth={0.7} />
                 <text
-                  x={Math.min(Math.max(sx(p.x), X0 + 36), X1 - 36)}
+                  x={labelX(p.x)}
                   y={above ? sy(p.y) - 4.5 : sy(p.y) + 9.5}
                   textAnchor="middle"
                   style={{ ...TS, fontWeight: 700 }}
@@ -334,7 +337,7 @@ export function Plot({
             );
           })}
           {g.supports.map((x, i) => (
-            <text key={i} x={sx(x)} y={PLOT_H + 32} textAnchor="middle" style={{ ...TS, fontWeight: 700 }}>
+            <text key={i} x={sx(x)} y={PLOT_H + 32 + drop} textAnchor="middle" style={{ ...TS, fontWeight: 700 }}>
               {g.names[i]}
             </text>
           ))}
@@ -358,6 +361,7 @@ export function ResultDiagrams({
     Vmax: number[];
     Vmin: number[];
     defl: number[];
+    deflMin?: number[];
     comboLabel: string;
     deflLabel: string;
     patterned: boolean;
@@ -397,18 +401,20 @@ export function ResultDiagrams({
       />
       <Plot
         g={g}
-        title={`Deflection Δ (in) — ${d.deflLabel}`}
+        title={`Deflection Δ (in) — ${d.deflLabel}${d.deflMin ? env : ""}`}
         xs={d.x}
         hi={d.defl}
+        lo={d.deflMin}
         color={DC.defl}
         up={-1}
         digits={3}
         unit="in"
+        dashLo
       />
       <tr className="avoid-break">
         <td colSpan={2} className="px-1 pb-2 text-[8.5pt] italic">
           Sagging moment and downward deflection plotted below the axis.
-          {d.patterned ? " Dashed line: minimum envelope under pattern live load (ASCE 7 §4.3.3)." : ""}
+          {d.patterned ? " Dashed line: minimum envelope under partial loading (ASCE 7 §4.3.3, §7.5)." : ""}
         </td>
       </tr>
     </>

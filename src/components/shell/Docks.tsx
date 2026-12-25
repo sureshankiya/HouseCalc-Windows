@@ -95,7 +95,7 @@ export function ResultsTable({
             r ? spansText(r) : "",
             d ? peak(d.Mmax, d.Mmin) : -1,
             d ? peak(d.Vmax, d.Vmin) : -1,
-            d ? peak(d.defl) : -1,
+            d ? peak(d.defl, d.deflMin ?? []) : -1,
             r?.governing.name ?? "",
           ] as (string | number)[],
         };

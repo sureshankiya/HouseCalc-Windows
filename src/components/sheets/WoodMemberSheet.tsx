@@ -8,7 +8,7 @@
 
 import { RafterGeometry, WoodSection } from "../report/geometryDiagrams";
 import type React from "react";
-import { fmt, fmtInFraction } from "@/engine/core/fmt";
+import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
 import type { WoodBeamResult } from "@/engine/design/wood";
 import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult } from "@/engine/members";
 import {
@@ -60,7 +60,10 @@ function sheetTitle(r: WoodMemberResult, nds: string) {
 }
 
 function supportNames(r: WoodMemberResult, n: number): string[] {
-  if (r.kind === "rafter") return ["Plate", "Ridge"];
+  if (r.kind === "rafter") {
+    const under = r.reactions.slice(2);
+    return ["Plate", ...under.map((_, i) => (under.length > 1 ? `Support ${i + 1}` : "Support")), "Ridge"];
+  }
   return Array.from({ length: n }, (_, i) => String.fromCharCode(65 + i));
 }
 
@@ -98,6 +101,27 @@ function GeometryRows({ r }: { r: WoodMemberResult }) {
               </>
             }
           />
+          {r.geom.spans.length > 1 ? (
+            <>
+              <TR
+                desc="Supports under the rafter, horizontal distance from the plate"
+                expr={<B>{r.input.supports!.map((x) => fmtFtIn(x)).join(", ")}</B>}
+              />
+              <TR
+                desc="Spans along the slope, plate to ridge"
+                expr={
+                  <>
+                    {r.geom.spans.map((s, i) => (
+                      <span key={i}>
+                        {i ? " ; " : ""}L<sub>s{i + 1}</sub>
+                        {eq(`${f3(s)} ft`)}
+                      </span>
+                    ))}
+                  </>
+                }
+              />
+            </>
+          ) : null}
           {r.input.overhang > 0 ? (
             <TR
               desc="Eave overhang (horizontal / sloped)"
@@ -144,8 +168,10 @@ function GeometryRows({ r }: { r: WoodMemberResult }) {
             desc="Analysis model"
             expr={
               <>
-                Simply supported along the slope{r.input.overhang > 0 ? " with eave cantilever" : ""}; loads resolved
-                perpendicular to the rafter
+                {r.geom.spans.length > 1
+                  ? `Continuous over ${r.geom.spans.length} spans along the slope`
+                  : "Simply supported along the slope"}
+                {r.input.overhang > 0 ? " with eave cantilever" : ""}; loads resolved perpendicular to the rafter
               </>
             }
           />
@@ -449,7 +475,7 @@ function BendingRows({ d, neg }: { d: WoodBeamResult; neg?: boolean }) {
           desc={neg ? "Maximum negative moment (support)" : "Maximum positive moment"}
           expr={
             <>
-              M{eq(`${f1(M)} lb-ft`)} (from analysis{d.diagrams.patterned ? ", pattern live load" : ""})
+              M{eq(`${f1(M)} lb-ft`)} (from analysis{d.diagrams.patterned ? ", pattern loading" : ""})
             </>
           }
         />
@@ -823,6 +849,9 @@ function RafterThrustRows({ r }: { r: RafterResult }) {
   const t = r.thrust!;
   const g = t.governing;
   const m = r.design.mat;
+  const under = r.geom.spans.length > 1;
+  /** not a uniform load on one span: the ridge reaction from the analysis counts too */
+  const drift = r.input.gable && !!r.snow?.unbalanced.surcharge;
   return (
     <>
       <SectionHead title="Ridge-board rafter: thrust and combined axial and bending — NDS 3.6, 3.7, 3.9.2" />
@@ -830,7 +859,22 @@ function RafterThrustRows({ r }: { r: RafterResult }) {
         desc="Horizontal thrust per rafter"
         expr={
           <>
-            H = w<sub>v</sub> × L<sub>h</sub> / (2 tan θ){eq(`${f0(g.H)} lb`)} ({g.combo})
+            H = {under || drift ? "greater of " : ""}w<sub>v</sub> × L<sub>{under ? "t" : "h"}</sub> / (2 tan θ)
+            {under || drift ? (
+              <>
+                {" "}
+                and R<sub>⊥,ridge</sub> / sin θ
+              </>
+            ) : null}
+            {eq(`${f0(g.H)} lb`)} ({g.combo})
+            {under ? (
+              <>
+                {" "}
+                ; L<sub>t</sub>
+                {eq(`${f2(r.input.run - r.input.supports![r.input.supports!.length - 1])} ft`)}, run above the last
+                support
+              </>
+            ) : null}
           </>
         }
       />
@@ -838,7 +882,16 @@ function RafterThrustRows({ r }: { r: RafterResult }) {
         desc="Axial compression at the plate"
         expr={
           <>
-            N = H cos θ + w<sub>v</sub> L<sub>h</sub> sin θ{eq(`${f0(g.N)} lb`)}
+            N = H cos θ +{" "}
+            {under || drift ? (
+              <>ΣV sin θ</>
+            ) : (
+              <>
+                w<sub>v</sub> L<sub>h</sub> sin θ
+              </>
+            )}
+            {eq(`${f0(g.N)} lb`)}
+            {under || drift ? " ; ΣV: gravity load between the plate and the ridge" : ""}
           </>
         }
       />
@@ -847,7 +900,14 @@ function RafterThrustRows({ r }: { r: RafterResult }) {
         desc="Effective column length (strong axis; weak axis braced by sheathing)"
         expr={
           <>
-            l<sub>e</sub> = L<sub>s</sub>
+            l<sub>e</sub> ={" "}
+            {under ? (
+              "longest span along the slope"
+            ) : (
+              <>
+                L<sub>s</sub>
+              </>
+            )}
             {eq(`${f1(t.le)} in`)} ; l<sub>e</sub> / d{eq(f2(t.leOverD))} ≤ 50
           </>
         }
@@ -1183,7 +1243,9 @@ export function WoodMemberSheet({
   const names = supportNames(r, d.analysis.supports.length);
   const ft = footers(m);
   const geomD: DiagramGeometry = { total: d.analysis.totalLength, supports: d.analysis.supports, names };
-  const reactionsText = r.reactions.map((x) => `R = ${f0(x.maxDown)} lb`);
+  // the reactions of a rafter are plate, ridge, then the supports between them
+  const along = r.kind === "rafter" ? [r.reactions[0], ...r.reactions.slice(2), r.reactions[1]] : r.reactions;
+  const reactionsText = along.map((x) => `R = ${f0(x.maxDown)} lb`);
   const materialStd =
     d.mat.kind === "sawn"
       ? `ANSI/AWC ${d.input.nds} and Supplement`
@@ -1216,6 +1278,7 @@ export function WoodMemberSheet({
           thetaDeg={r.geom.thetaDeg}
           slopedSpan={r.geom.slopedSpan}
           ridge={r.input.ridge === "board" ? "ridge board" : "structural ridge"}
+          supports={r.input.supports}
         />
       ) : null}
       <MaterialRows d={d} />
@@ -1231,7 +1294,7 @@ export function WoodMemberSheet({
       <SectionHead title="Load path" />
       <TR desc="Loads received from" expr={<>{received.length ? received.join("; ") : "— (area loads only)"}</>} />
       <ReactionTable
-        reactions={r.reactions}
+        reactions={along}
         perFoot={r.kind === "joist" || r.kind === "rafter" || r.kind === "ceilingJoist"}
       />
       <SectionHead title="Analysis" />
@@ -1240,7 +1303,12 @@ export function WoodMemberSheet({
         expr={
           <>
             Stiffness method, Euler–Bernoulli beam;{" "}
-            {d.diagrams.patterned ? "floor / roof live load pattern-loaded per ASCE 7 §4.3.3" : "single span"}
+            {[
+              ...(d.analysis.patterns.L || d.analysis.patterns.Lr
+                ? ["floor / roof live load pattern-loaded per ASCE 7 §4.3.3"]
+                : []),
+              ...(d.analysis.patterns.S ? ["snow at full and half load by span per ASCE 7 §7.5"] : []),
+            ].join("; ") || (d.analysis.segments.length > 1 ? "continuous over the supports" : "single span")}
           </>
         }
       />
@@ -1290,7 +1358,7 @@ export function WoodMemberSheet({
       <LimitationNotes
         notes={[
           "ASD per NDS; ASCE 7 §2.4 combinations with C_D from NDS Table 2.3.2 for each combination.",
-          "Floor and roof live loads pattern-loaded on continuous and cantilevered members (ASCE 7 §4.3.3).",
+          "Floor and roof live loads (ASCE 7 §4.3.3) and snow (§7.5) pattern-loaded on continuous and cantilevered members.",
           "Shear checked at a distance d from the support face (NDS 3.4.3.1) except where a point load lies within d.",
           "Wind and seismic effects on this member are included only where entered as loads on this sheet.",
         ]}

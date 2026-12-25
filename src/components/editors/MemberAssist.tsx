@@ -4,11 +4,12 @@
  */
 
 import { useState } from "react";
-import { fmt, fmtFtIn } from "@/engine/core/fmt";
+import { fmt } from "@/engine/core/fmt";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { canSize, passingSizes, sizeFailing, type Resize, type SizeOption } from "@/lib/autosize";
 import { inputChecks } from "@/lib/inputChecks";
 import { lengthChecks, setLengthFromModel } from "@/lib/modelEdit";
+import { designText, drawnText } from "@/lib/modelFollow";
 import { AddButton, Hint, Section } from "./fields";
 
 type SetProject = (fn: (p: Project) => Project) => void;
@@ -32,7 +33,8 @@ export function MemberAssist({ p, m, set }: { p: Project; m: MemberSpec; set: Se
       {lengths.map((c) => (
         <p key={c.field} className="flex justify-between gap-2 border-l-2 border-amber-600 pl-2">
           <span>
-            Drawn {fmtFtIn(c.drawn)} in the 3D model, designed for {fmtFtIn(c.design)}
+            {c.field === "spans" ? "Spans drawn:" : "Drawn"} {drawnText(c)} in the 3D model, designed for{" "}
+            {designText(c)}
           </span>
           {c.settable ? (
             <button type="button" className={link} onClick={() => set((q) => setLengthFromModel(q, c))}>

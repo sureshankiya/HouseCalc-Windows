@@ -743,6 +743,7 @@ export function RafterGeometry({
   overhang,
   thetaDeg,
   ridge,
+  supports = [],
 }: {
   run: number;
   rise: number;
@@ -750,6 +751,8 @@ export function RafterGeometry({
   thetaDeg: number;
   slopedSpan: number;
   ridge: string;
+  /** purlins or walls under the rafter, horizontal distance from the plate, ft */
+  supports?: number[];
 }) {
   const total = run + overhang;
   const riseFt = (run * rise) / 12;
@@ -764,8 +767,13 @@ export function RafterGeometry({
   const nx = (t * Math.sin((thetaDeg * Math.PI) / 180)) / 1;
   const ny = t * Math.cos((thetaDeg * Math.PI) / 180);
   const bottom = Math.max(yEave, yPlate + 12);
+  const stops = [0, ...supports, run].map((x) => xPlate + x * sc);
+  const row = supports.length ? 18 : 0;
   return (
-    <Figure title="Geometry" height={bottom + 40}>
+    <Figure title="Geometry" height={bottom + 40 + row}>
+      {supports.map((x) => (
+        <PinSupport key={x} x={xPlate + x * sc} y={yPlate - (x * rise * sc) / 12} />
+      ))}
       <polygon
         points={`${xEave},${yEave} ${xRidge},${yRidge} ${xRidge - nx},${yRidge - ny} ${xEave - nx},${yEave - ny}`}
         fill="#fff"
@@ -814,7 +822,21 @@ export function RafterGeometry({
           {fmt(rise, rise % 1 ? 2 : 0)}
         </text>
       </g>
-      <Dim a={xPlate} b={xRidge} at={bottom + 16} from={yPlate} label={fmtFtIn(run)} />
+      {row
+        ? stops
+            .slice(1)
+            .map((x, i) => (
+              <Dim
+                key={i}
+                a={stops[i]}
+                b={x}
+                at={bottom + 16}
+                from={yPlate}
+                label={fmtFtIn((supports[i] ?? run) - (i ? supports[i - 1] : 0))}
+              />
+            ))
+        : null}
+      <Dim a={xPlate} b={xRidge} at={bottom + 16 + row} from={yPlate} label={fmtFtIn(run)} />
       {overhang > 0 ? <Dim a={xEave} b={xPlate} at={bottom + 16} from={yEave} label={fmtFtIn(overhang)} /> : null}
       <Dim a={yRidge} b={yPlate} at={xRidge + 46} from={xRidge + 4} label={fmtFtIn(riseFt)} vertical />
     </Figure>

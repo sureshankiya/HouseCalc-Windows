@@ -975,6 +975,30 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
             <Field label="Bottom-edge bracing at overhang (ft)">
               <NumberInput value={m.luBottom} min={0} onChange={(v) => upd({ luBottom: v ?? 0 })} />
             </Field>
+            <Grid cols={3}>
+              {[0, 1].map((i) => (
+                <Field key={i} label={`Purlin or wall ${i + 1}, from the plate (ft)`}>
+                  <NumberInput
+                    value={m.supports?.[i]}
+                    allowEmpty
+                    late
+                    min={0.5}
+                    max={m.run - 0.5}
+                    onChange={(v) => {
+                      const at = [m.supports?.[0], m.supports?.[1]];
+                      at[i] = v;
+                      const on = at.filter((x) => x !== undefined);
+                      upd({ supports: on.length ? on : undefined });
+                    }}
+                  />
+                </Field>
+              ))}
+              {m.supports?.length ? (
+                <Field label="Seat on it (in, empty: 1.5)">
+                  <NumberInput value={m.supportSeat} allowEmpty min={0.5} onChange={(v) => upd({ supportSeat: v })} />
+                </Field>
+              ) : null}
+            </Grid>
             <Check checked={m.gable} onChange={(v) => upd({ gable: v })} label="Hip or gable roof (unbalanced snow)" />
             <Check
               checked={m.rule441}
@@ -1385,6 +1409,7 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
               { value: "ridge", label: "Ridge beam" },
               { value: "hip", label: "Hip beam" },
               { value: "valley", label: "Valley beam" },
+              { value: "purlin", label: "Purlin beam (under rafters)" },
               { value: "flush", label: "Flush beam" },
               { value: "dropped", label: "Dropped beam" },
             ]}

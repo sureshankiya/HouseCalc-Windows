@@ -211,6 +211,16 @@ export function liftAt(i: Inst, q: P2): number {
   const g = along(q, i.a, i.b);
   return beamRise(i.m, clamp(g.s, 0, g.L));
 }
+/** underside of a member at a plan point, ft: rafters rise from their eaves to the ridge */
+export function underAt(i: Inst, q: P2): number {
+  const pl = i.m.plan!;
+  if (i.m.kind !== "rafter" || !pl.rise || pl.roof === "shed") return i.bottom + liftAt(i, q);
+  const { s, c, of } = areaBox(pl, i.a, i.b);
+  const [v, w] = of(q);
+  const half = (s[1] - s[0]) / 2;
+  const up = Math.min(v - s[0], s[1] - v, ...(pl.roof === "hip" ? [w - c[0], c[1] - w] : []));
+  return i.bottom + (pl.rise * clamp(up, 0, half)) / half;
+}
 /** top of a member at a plan point */
 export const topAt = (i: Inst, q: P2): number => i.top - liftAt(i, i.b) + liftAt(i, q);
 
@@ -320,17 +330,22 @@ function bearingsOf(i: Inst, design: ProjectDesign): Bearing[] {
             },
       );
     };
+    // purlins and walls under the rafters, on every slope: reactions after those of the plate and the ridge
+    const between = m.kind === "rafter" ? [...(m.supports ?? [])].sort((x, y) => x - y) : [];
     if (m.kind === "rafter" && rise > 0 && pl.roof === "shed") {
       // one slope: the plate at its low side, the upper support at its high side
       const low = box.of(i.a)[0];
+      const run = low === s0 ? s1 - s0 : s0 - s1;
       edge(low, 0);
-      if (rx[1]) edge(low === s0 ? s1 : s0, 1, rise);
+      if (rx[1]) edge(low + run, 1, rise);
+      between.forEach((x, n) => edge(low + Math.sign(run) * x, n + 2, (rise * x) / Math.abs(run)));
     } else if (m.kind === "rafter" && rise > 0) {
       // gable rafters: plate reaction at both eaves, the ridge reaction of the two slopes (ridge beam) at the
       // middle; at a ridge board the opposite rafter takes it
       edge(s0, 0);
       edge(s1, 0);
       if (rx[1] && m.ridge === "beam") edge(mid, 1, rise, 2);
+      between.forEach((x, n) => [s0 + x, s1 - x].forEach((s) => edge(s, n + 2, (rise * x) / (mid - s0))));
     } else if (isTruss(m)) {
       rx.forEach((r, k) => edge(k === 0 ? s0 : k === rx.length - 1 ? s1 : clamp(s0 + r.x, s0, s1), k));
     } else {
@@ -479,7 +494,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   // on the jamb studs at its end; a ridge beam above the wall top bears on a post in the gable-end framing
   const wallBearing = (b: Bearing, src: Inst) => {
     if (!isBeam(src.m)) return undefined;
-    const ridge = src.m.kind !== "concreteBeam" && src.m.role === "ridge";
+    const ridge = src.m.kind === "beam" && (src.m.role === "ridge" || src.m.role === "purlin");
     // near a corner the crossing wall is within reach too: the wall the beam lies in comes first
     const ends = bearingsOf(src, design);
     return all

@@ -39,7 +39,7 @@ import { reactionsFrom } from "./joist";
 import type { MemberReaction, MemberResultBase } from "./types";
 import { LOAD_TYPES, loadVector } from "../core/loads";
 
-export type BeamRole = "beam" | "header" | "ridge" | "flush" | "dropped" | "hip" | "valley";
+export type BeamRole = "beam" | "header" | "ridge" | "flush" | "dropped" | "hip" | "valley" | "purlin";
 
 export const ROLE_TITLE: Record<BeamRole, string> = {
   beam: "Beam",
@@ -49,6 +49,7 @@ export const ROLE_TITLE: Record<BeamRole, string> = {
   dropped: "Dropped beam",
   hip: "Hip beam",
   valley: "Valley beam",
+  purlin: "Purlin beam",
 };
 
 export interface BeamInput {

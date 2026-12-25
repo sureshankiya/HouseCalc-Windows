@@ -539,6 +539,14 @@ function designOne(
     case "joist":
       return designJoist(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "rafter":
+      // the parts of these roofs have rafters of many lengths, their reactions shared out as jack rafters
+      if (
+        m.supports?.length &&
+        (m.plan?.roof === "hip" || m.plan?.into || p.members.some((x) => x.plan?.into === m.id))
+      )
+        throw new Error(
+          `${m.mark}: supports between the plate and the ridge are for gable and one-slope roofs that no other roof joins`,
+        );
       return designRafter(ctx, m);
     case "ceilingJoist":
       return designCeilingJoist(ctx, {

@@ -22,7 +22,15 @@ function DiagramStrip({ r }: { r: AnyResult }) {
   const strips = [
     { name: "V", unit: "lb", xs: d.shearX, ys: [d.Vmax, d.Vmin], c: DC.shear, up: 1, dp: 0 },
     { name: "M", unit: "lb-ft", xs: d.x, ys: [d.Mmax, d.Mmin], c: DC.moment, up: -1, dp: 0 },
-    { name: "Δ", unit: "in", xs: d.x, ys: [d.defl], c: DC.defl, up: -1, dp: 3 },
+    {
+      name: "Δ",
+      unit: "in",
+      xs: d.x,
+      ys: d.deflMin ? [d.defl, d.deflMin] : [d.defl],
+      c: DC.defl,
+      up: -1,
+      dp: 3,
+    },
   ];
   const w = 144;
   return (

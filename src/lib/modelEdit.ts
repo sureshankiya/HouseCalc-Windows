@@ -13,7 +13,7 @@ import { roofWindOf } from "@/engine/loads/wind";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { duplicateMember, newMemberSpec, type NewMemberKind } from "@/engine/project/templates";
 import { AREAS, BEAMS, FLOORS, isBeam, isPost, ON_GRADE, STANDING, WALLS } from "./kinds";
-import { instances, liftAt, MAX_GAP, PLAN_TOL, topAt, type Inst } from "./loadPath";
+import { instances, isPartition, liftAt, MAX_GAP, PLAN_TOL, topAt, underAt, type Inst } from "./loadPath";
 import { areaBox, dressed } from "./model3d";
 import { parseQuantity } from "./quantity";
 
@@ -480,7 +480,8 @@ export function inArea({ m, a, b }: { m: MemberSpec; a: P2; b: P2 }, q: P2, tol 
 /**
  * Clear height from a base elevation at a plan point up to the underside of the lowest member drawn
  * above it (a beam or wall over the point, a framing area over it, a post standing on it), ft; undefined
- * when nothing is drawn above. `skip`: the member being measured.
+ * when nothing is drawn above. `skip`: the member being measured. `eave`: roofs whose rafters are taken at
+ * their eave all over.
  */
 export function clearHeight(
   p: Project,
@@ -488,6 +489,7 @@ export function clearHeight(
   z: number,
   skip?: string,
   all: Inst[] = instances(p),
+  eave: (roof: Inst) => boolean = () => false,
 ): number | undefined {
   let lo = Infinity;
   for (const i of all) {
@@ -495,21 +497,31 @@ export function clearHeight(
     const pl = i.m.plan!;
     const over = AREAS.has(i.m.kind) ? inArea(i, at, PLAN_TOL) : toSeg(at, i.a, i.b) <= PLAN_TOL;
     // a member standing above starts at its base; anything else at the underside of its pieces
-    if (over) lo = Math.min(lo, STANDING.has(i.m.kind) ? pl.z : i.bottom + liftAt(i, at));
+    if (over) lo = Math.min(lo, STANDING.has(i.m.kind) ? pl.z : eave(i) ? i.bottom + liftAt(i, at) : underAt(i, at));
   }
   return Number.isFinite(lo) ? r3(lo - z) : undefined;
 }
 
 /**
  * Clear height over a wall: the one along most of it. A beam that lands on the wall or crosses it goes into
- * a pocket on its stud pack; the top plate stays at the framing along the wall.
+ * a pocket on its stud pack; the top plate stays at the framing along the wall. Under a gable or hip roof a
+ * wall ends at the plate, unless it is `now` higher: then it goes up to the rafters.
  */
-function clearOver(p: Project, a: P2, b: P2, z: number, skip?: string, all: Inst[] = instances(p)): number | undefined {
+function clearOver(
+  p: Project,
+  a: P2,
+  b: P2,
+  z: number,
+  skip?: string,
+  all: Inst[] = instances(p),
+  now = 0,
+): number | undefined {
   if (dist(a, b) < 0.1) return clearHeight(p, a, z, skip, all);
+  const eave = (i: Inst) => z + now < i.bottom + SEAT || Math.abs(underAt(i, a) - underAt(i, b)) > 0.1;
   const n = new Map<number, number>();
   for (let i = 0; i < 16; i++) {
     const t = (i + 0.5) / 16;
-    const h = clearHeight(p, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], z, skip, all);
+    const h = clearHeight(p, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], z, skip, all, eave);
     if (h !== undefined) n.set(h, (n.get(h) ?? 0) + 1);
   }
   return [...n].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0]?.[0];
@@ -859,10 +871,15 @@ export function removeMember(p: Project, id: string): Project {
 export interface LengthCheck {
   id: string;
   mark: string;
-  /** the design field: "span", "length", "run", "b", "height"; "spans": supports the beam is not designed for */
+  /**
+   * the design field: "span", "length", "run", "b", "height"; "spans": supports the beam or the rafters are not
+   * designed for
+   */
   field: string;
   drawn: number;
   design: number;
+  /** the spans of the design, where `layout` has others */
+  now?: number[];
   /** a beam's spans between the supports drawn under it, set together with the drawn length */
   layout?: BeamLayout;
   /** a single span / length the model can set; multi-span members are listed only */
@@ -887,8 +904,9 @@ export function centreline({ m, a, b }: Inst): { a: P2; b: P2 } {
 
 /**
  * Spans of a drawn beam between the posts, columns, walls and lower beams under its line (a bearing
- * within 6 in. of an end is the end); undefined with fewer than two supports. A framing area is read along
- * its centreline: the walls and dropped beams under the joists, and a flush beam at an end.
+ * within 6 in. of an end is the end); undefined with fewer than two supports. A flush beam that runs past an end
+ * carries it. A framing area is read along its centreline: the walls and dropped beams under the joists, and a
+ * flush beam at an end.
  */
 export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const inst = all.find((i) => i.m.id === m.id && i.k === 0);
@@ -899,6 +917,7 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   const u: P2 = [(me.b[0] - me.a[0]) / L, (me.b[1] - me.a[1]) / L];
   const along = (q: P2) => (q[0] - me.a[0]) * u[0] + (q[1] - me.a[1]) * u[1];
   const off = (q: P2) => (q[0] - me.a[0]) * u[1] - (q[1] - me.a[1]) * u[0];
+  const gable = m.kind === "beam" && (m.role === "ridge" || m.role === "purlin");
   const ts: number[] = [];
   for (const i of all) {
     if (i.m.id === m.id || (i.m.kind === "wall" && i.m.nonBearing)) continue;
@@ -915,7 +934,12 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
     const t = Math.max(0, Math.min(1, o1 / (o1 - o2)));
     const x = along(i.a) + t * (along(i.b) - along(i.a));
     const beam = isBeam(i.m) || i.m.kind === "ledger";
-    const flush = area && beam && isFlush(i, me);
+    const end = x < 0.5 || x > L - 0.5;
+    // ridge and purlin beams end on a post in the gable wall
+    if (gable && WALLS.has(i.m.kind) && i.bottom < me.bottom - 1 && i.top < me.bottom && end) {
+      ts.push(x);
+      continue;
+    }
     // where they cross: either one may slope
     const here: P2 = [me.a[0] + u[0] * x, me.a[1] + u[1] * x];
     const [mine, top] = [me.bottom + liftAt(me, here), topAt(i, here)];
@@ -923,8 +947,10 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
     const seat = m.kind === "concreteSlab" ? me.top : mine;
     const below =
       STANDING.has(i.m.kind) || i.m.kind === "retainingWall" ? i.bottom < me.bottom - 1 : beam && top <= seat + 0.1;
-    if (top < mine - MAX_GAP || (!below && !flush)) continue;
-    if (below || x < 0.5 || x > L - 0.5) ts.push(x);
+    const past = area || (o1 * o2 < 0 && Math.min(Math.abs(o1), Math.abs(o2)) > 0.5);
+    const flush = beam && past && top > mine + 0.1 && underAt(i, here) < topAt(me, here) - 0.1;
+    if (top < mine - MAX_GAP || (!below && !(flush && end))) continue;
+    ts.push(x);
   }
   const at: number[] = [];
   for (const t of ts.filter((x) => x > -PLAN_TOL && x < L + PLAN_TOL).sort((a, b) => a - b)) {
@@ -935,10 +961,75 @@ export function beamLayout(m: MemberSpec, all: Inst[]): BeamLayout | undefined {
   return { spans: at.slice(1).map((x, i) => r3(x - at[i])), left: r3(at[0]), right: r3(L - at[at.length - 1]) };
 }
 
+/** a wall or beam carries the rafters over it when its top is this close to their underside, ft */
+const SEAT = 0.25;
+/**
+ * The walls and beams drawn under the rafters of a roof between the plate and the ridge, along the eave. `at`:
+ * horizontal distances from the plate the rafters are designed for: supports over the whole width, under both slopes
+ * of a gable. `odd`: the others, and why the rafters are not designed on them.
+ */
+export function supportsUnder(me: Inst, all: Inst[]): { at: number[]; on: Inst[]; odd: { on: Inst[]; why: string }[] } {
+  const pl = me.m.plan!;
+  if (me.m.kind !== "rafter" || !((pl.rise ?? 0) > 0)) return { at: [], on: [], odd: [] };
+  const { s, c, of, at } = areaBox(pl, me.a, me.b);
+  const mid = (s[0] + s[1]) / 2;
+  const shed = pl.roof === "shed";
+  const run = shed ? s[1] - s[0] : mid - s[0];
+  const low = of(me.a)[0];
+  const lines: { side: boolean; x: number; on: Inst[]; part: P2[] }[] = [];
+  for (const i of all) {
+    if (!isBeam(i.m) && (!WALLS.has(i.m.kind) || isPartition(i.m))) continue;
+    const [p, q] = [of(i.a), of(i.b)];
+    if (Math.abs(p[0] - q[0]) > 0.1 * Math.abs(p[1] - q[1])) continue;
+    const v = (p[0] + q[0]) / 2;
+    const part: P2 = [Math.max(c[0], Math.min(p[1], q[1])), Math.min(c[1], Math.max(p[1], q[1]))];
+    const side = !shed && v > mid;
+    const x = shed ? Math.abs(v - low) : side ? s[1] - v : v - s[0];
+    if (v < s[0] || v > s[1] || x < 0.5 || x > run - 0.5 || part[1] - part[0] < 0.5) continue;
+    const here = at(v, (part[0] + part[1]) / 2);
+    if (Math.abs(topAt(i, here) - underAt(me, here)) > SEAT) continue;
+    const line = lines.find((l) => l.side === side && Math.abs(l.x - x) < 0.5);
+    if (line) {
+      line.on.push(i);
+      line.part.push(part);
+    } else lines.push({ side, x, on: [i], part: [part] });
+  }
+  lines.sort((l, r) => l.x - r.x);
+  const gap = (l: (typeof lines)[number]) => {
+    let [end, most] = [c[0], 0];
+    for (const [x, y] of [...l.part.sort((a, b) => a[0] - b[0]), [c[1], c[1]]]) {
+      most = Math.max(most, x - end);
+      end = Math.max(end, y);
+    }
+    return most;
+  };
+  const why = (l: (typeof lines)[number]) =>
+    me.m.slopes
+      ? "the rafters of hip roofs and of roofs that join are designed from the plate to the ridge, hip or valley"
+      : gap(l) > 1
+        ? "it carries the rafters over a part of the roof only: draw that part of the roof by itself"
+        : !shed && !lines.some((o) => o.side !== l.side && Math.abs(o.x - l.x) < 0.5 && gap(o) <= 1)
+          ? "it is under one slope only: draw one under the other slope too, or each slope as a roof of one slope"
+          : "";
+  const good = lines.filter((l) => !why(l));
+  const one = good.filter((l) => !l.side);
+  const many = one.length > 2 ? "the rafters are designed for two supports between the plate and the ridge" : "";
+  const other = (x: number) =>
+    shed ? x : good.reduce((a, l) => (l.side && Math.abs(l.x - x) < Math.abs(a - x) ? l.x : a), 1e3);
+  return {
+    at: many ? [] : one.map((l) => r3((l.x + other(l.x)) / 2)),
+    on: lines.flatMap((l) => l.on),
+    odd: lines.flatMap((l) => {
+      const w = why(l) || many;
+      return w ? [{ on: l.on, why: w }] : [];
+    }),
+  };
+}
+
 /**
  * Members whose drawn length differs from the design length by more than tol (ft): beams (span total
  * unless the design span is placed on the line by s0), framing areas (span total along the span
- * direction), rafters (run: half the width), trusses, walls, shear walls, masonry walls.
+ * direction), rafters (run: half the width; the supports under them), trusses, walls, shear walls, masonry walls.
  */
 export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
   const out: LengthCheck[] = [];
@@ -946,8 +1037,8 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
   for (const m of p.members) {
     const pl = m.plan;
     if (pl && STANDING.has(m.kind) && m.kind !== "masonryWall") {
-      const clear = clearOver(p, [pl.x1, pl.y1], [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], pl.z, m.id, all);
       const h = m.kind === "wall" ? m.plateHeight : m.kind === "shearWall" ? m.h : "height" in m ? m.height : undefined;
+      const clear = clearOver(p, [pl.x1, pl.y1], [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], pl.z, m.id, all, h);
       if (clear !== undefined && h !== undefined && Math.abs(clear - h) > tol)
         out.push({ id: m.id, mark: m.mark, field: "height", drawn: clear, design: r3(h), settable: true });
     }
@@ -988,6 +1079,7 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
             field: one ? "span" : "spans",
             drawn: r3(area ? ext : L),
             design: r3(total(m)),
+            now: now.filter(Boolean),
             layout,
             // shortcut: 3 continuous spans at most, as the beam design; divide a longer line at a support
             settable: layout.spans.length <= 3,
@@ -1001,7 +1093,27 @@ export function lengthChecks(p: Project, tol = 0.5): LengthCheck[] {
         break;
       }
       case "rafter":
-        if ((pl.rise ?? 0) > 0) add("run", pl.roof === "shed" ? ext : ext / 2, m.run, true);
+        if ((pl.rise ?? 0) > 0) {
+          const run = pl.roof === "shed" ? ext : ext / 2;
+          add("run", run, m.run, true);
+          const parts = (to: number, xs: number[]) => [...xs, to].map((x, i) => r3(x - (xs[i - 1] ?? 0)));
+          const now = [...(m.supports ?? [])].sort((x, y) => x - y);
+          const { at } = supportsUnder(
+            all.find((i) => i.m.id === m.id)!,
+            all,
+          );
+          if (at.length !== now.length || at.some((x, i) => Math.abs(x - now[i]) > tol))
+            out.push({
+              id: m.id,
+              mark: m.mark,
+              field: "spans",
+              drawn: r3(run),
+              design: r3(m.run),
+              now: parts(m.run, now),
+              layout: { spans: parts(run, at), left: 0, right: 0 },
+              settable: true,
+            });
+        }
         break;
       case "woodTruss":
       case "truss":
@@ -1031,6 +1143,10 @@ export function setLengthFromModel(p: Project, c: LengthCheck): Project {
   if (c.layout) {
     const { spans, left, right } = c.layout;
     return mapMember(p, c.id, (m) => {
+      if (m.kind === "rafter") {
+        const supports = spans.slice(0, -1).map((_, i) => r3(spans.slice(0, i + 1).reduce((s, v) => s + v, 0)));
+        return { ...m, supports: supports.length ? supports : undefined };
+      }
       if (!("spans" in m)) return m;
       const ends = { leftCantilever: left || undefined, rightCantilever: right || undefined };
       if (!("bearing" in m)) return { ...m, spans, ...(m.kind === "purlin" ? {} : ends) } as MemberSpec;

@@ -62,14 +62,15 @@ export function isConnected(p: Project): boolean {
   return v;
 }
 
-/** a stud pack made here whose beam or post has moved away, or that a door or window has taken the place of */
-const stale = (m: MemberSpec, before: MemberSpec | undefined) => {
-  if (m.kind !== "wall" || before?.kind !== "wall") return undefined;
-  const loaded = (w: typeof m, x: number) => w.links.some((l) => l.kind === "point" && Math.abs((l.x ?? 0) - x) <= 1);
+/** a stud pack made here whose beam or post has moved away or is deleted, or that a door or window has taken the place of */
+const stale = (m: MemberSpec, before: (MemberSpec | undefined)[]) => {
+  if (m.kind !== "wall") return undefined;
+  const loaded = (w: MemberSpec | undefined, x: number) =>
+    !!w?.links.some((l) => l.kind === "point" && Math.abs((l.x ?? 0) - x) <= 1);
   const packs = m.packs.filter(
     (k) =>
       !/^\(\d+\) studs under /.test(k.label ?? "") ||
-      (!overOpening(m, k.x) && (loaded(m, k.x) || !loaded(before, k.x))),
+      (!overOpening(m, k.x) && (loaded(m, k.x) || !before.some((w) => loaded(w, k.x)))),
   );
   return packs.length < m.packs.length ? { ...m, packs } : undefined;
 };
@@ -100,12 +101,18 @@ function seated(p: Project, hits: RawHit[]): Project {
 /**
  * The load path of the placed members taken again from the geometry; links to members off the model stay.
  * A point load on a stud wall gets its (2) studs: without them the wall has no design, and what it carries
- * does not reach the members below.
+ * does not reach the members below. before: the project ahead of the edit, with the links to members deleted in it.
  */
-export function reconnect(p: Project): Project {
+export function reconnect(p: Project, before = p): Project {
   let { project, hits } = autoLink(unlinked(p));
-  const was = new Map(p.members.map((m) => [m.id, m]));
-  const less = project.members.map((m) => stale(m, was.get(m.id)) ?? m);
+  const was = [p, before].map((q) => new Map(q.members.map((m) => [m.id, m])));
+  const less = project.members.map(
+    (m) =>
+      stale(
+        m,
+        was.map((w) => w.get(m.id)),
+      ) ?? m,
+  );
   if (less.some((m, i) => m !== project.members[i]))
     ({ project, hits } = autoLink(unlinked({ ...project, members: less })));
   // a wall that gets its design passes point loads on to the wall below: once per story
@@ -123,14 +130,15 @@ export function reconnect(p: Project): Project {
   return project;
 }
 
+const spansText = (v: number[]) =>
+  v
+    .filter(Boolean)
+    .map((x) => fmtFtIn(x))
+    .join(" + ");
 /** the drawn length of a check, a beam on several supports as its spans */
 export const drawnText = (c: LengthCheck) =>
-  c.layout
-    ? [c.layout.left, ...c.layout.spans, c.layout.right]
-        .filter(Boolean)
-        .map((v) => fmtFtIn(v))
-        .join(" + ")
-    : fmtFtIn(c.field === "run" ? c.drawn * 2 : c.drawn);
+  c.layout ? spansText([c.layout.left, ...c.layout.spans, c.layout.right]) : fmtFtIn(c.drawn);
+export const designText = (c: LengthCheck) => (c.now ? spansText(c.now) : fmtFtIn(c.design));
 
 /**
  * Design lengths that agreed with the model before the edit, set from it again. A mark drawn at several
@@ -206,7 +214,7 @@ export function follow(before: Project, edited: Project): { project: Project; no
   const r = settle(before, after.lateral?.fromModel ? ownShearWalls(after) : after);
   if (first) r.notes.unshift("wind and seismic analysis on, from the drawn walls, floors and roof");
   if (!isConnected(before)) return withLateral(r);
-  const project = reconnect(r.project);
+  const project = reconnect(r.project, before);
   const had = new Map(r.project.members.map((m) => [m.id, m.kind === "wall" ? m.packs.length : 0]));
   for (const m of project.members)
     if (m.kind === "wall" && m.packs.length > had.get(m.id)!)

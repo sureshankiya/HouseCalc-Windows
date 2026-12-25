@@ -979,7 +979,7 @@ export const MEMBER_FIELDS: MemberField[] = [
   {
     labels: ["role", "type", "beam type"],
     kinds: ["beam"],
-    doc: "role (beam, header, ridge, flush, dropped)",
+    doc: "role (beam, header, ridge, purlin, flush, dropped)",
     to: (raw) => {
       const r = /flush/i.test(raw)
         ? "flush"
@@ -989,10 +989,14 @@ export const MEMBER_FIELDS: MemberField[] = [
             ? "header"
             : /ridge/i.test(raw)
               ? "ridge"
-              : /beam/i.test(raw)
-                ? "beam"
-                : undefined;
-      return r ? one("role", r) : { ok: false, error: `"${raw}" — expected beam, header, ridge, flush or dropped` };
+              : /purlin/i.test(raw)
+                ? "purlin"
+                : /beam/i.test(raw)
+                  ? "beam"
+                  : undefined;
+      return r
+        ? one("role", r)
+        : { ok: false, error: `"${raw}" — expected beam, header, ridge, purlin, flush or dropped` };
     },
   },
   {
@@ -1022,6 +1026,15 @@ export const MEMBER_FIELDS: MemberField[] = [
     to: (raw) => {
       const n = num(raw, "ft");
       return typeof n === "number" ? one("overhang", n) : n;
+    },
+  },
+  {
+    labels: ["supports", "purlin at", "purlins at", "knee wall at", "supports under the rafters"],
+    kinds: ["rafter"],
+    doc: "supports (ft, horizontal from the plate: 7, 12)",
+    to: (raw) => {
+      const v = list(raw, "ft");
+      return Array.isArray(v) ? one("supports", v) : v;
     },
   },
   {

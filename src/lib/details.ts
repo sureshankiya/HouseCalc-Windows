@@ -602,14 +602,80 @@ function rafterSeat(r: R<"rafter">): Detail {
     yb(22) + dv / 2,
   ]);
   nail(D, [xs + 2.2, yb(xs + 2.2) + 2], [xs - 0.6, -1.3]);
-  D.note(`Birdsmouth: ${inch(f.plateSeat)} min. bearing, ${inch(f.seatCut)} max. seat cut`, [(-wd + xs) / 2, 0]);
+  D.note(`Birdsmouth: ${inch(f.plateSeat)} min. bearing${f.seatCut > 0 ? `, ${inch(f.seatCut)} max. seat cut` : ""}`, [
+    (-wd + xs) / 2,
+    0,
+  ]);
   D.note("Roof sheathing per plan", [8, yb(8) + dv + sh]);
   D.note("2x blocking between rafters", [-wd + 0.75, bt - 1]);
   D.note("Fascia", [xt - 1.5, yb(xt) + dv - 4]);
   D.note("Dbl. 2x top plate", [-wd / 2, -1.5]);
   D.note("2x stud wall, sheathing and finish per plan", [-wd / 2, -18]);
-  D.dim([-wd, yb(-wd)], [-wd, 0], 6, inch(f.seatCut));
+  if (f.seatCut > 0) D.dim([-wd, yb(-wd)], [-wd, 0], 6, inch(f.seatCut));
   return D.done("Rafter at top plate", r.mark);
+}
+
+/** the rafters over what holds them up between the plate and the ridge: a purlin beam on its posts, or a knee wall */
+function rafterSupport(r: R<"rafter">, i: number, p: Project, d: ProjectDesign): Detail {
+  const f = r.input;
+  const linked = (id: string, support?: number) =>
+    p.members.filter((m) => m.links.some((l) => l.sourceId === id && (support === undefined || l.support === support)));
+  const on = linked(r.id, i + 2)[0];
+  const res = on && d.outcomes.get(on.id)?.result;
+  const D = new Draw();
+  const s = f.rise / 12;
+  const dv = dressed(f.size)[1] * Math.hypot(1, s);
+  const sh = 0.6 * Math.hypot(1, s);
+  const L = 24;
+  for (const o of [0, dv, dv + sh]) D.line([-L, -s * L + o], [L, s * L + o]);
+  for (const x of [-L, L]) {
+    brk(D, [x, s * x], [x, s * x + dv]);
+    brk(D, [x, s * x + dv], [x, s * x + dv + sh]);
+  }
+  // blocking between the rafters over the support (beyond)
+  for (const x of [-0.75, 0.75]) D.line([x, s * x], [x, s * x + dv - 0.5], true);
+  const wall = on?.kind === "wall";
+  const b = wall ? dressed(on.size)[1] : res?.kind === "beam" ? res.design.mat.b : 3.5;
+  const top = (-s * b) / 2;
+  // level top, brought to the slope with a filler
+  D.line([-b / 2, top], [b / 2, -top]);
+  D.line([b / 2, -top], [b / 2, top]);
+  // tie on the side of the rafter and the face of the support
+  const y1 = s * (b / 2 + 0.75);
+  D.rect(b / 2, top - 2.5, 1.5, y1 + 2.5 - top + 2.5);
+  heads(D, [
+    [b / 2 + 0.75, y1 + 1.8],
+    [b / 2 + 0.75, y1 + 0.8],
+    [b / 2 + 0.75, top - 0.8],
+    [b / 2 + 0.75, top - 1.8],
+  ]);
+  if (wall) {
+    wallBelow(D, -b / 2, top, b, { h: 22, sheath: false, gyp: false });
+    D.note(`Knee wall: ${on.size} studs @ ${fmt(on.spacing, 0)}" o.c., ${on.species} ${on.grade}`, [b / 2, top - 16]);
+    D.note("Dbl. 2x top plate, continuous", [b / 4, top - 2.2]);
+  } else {
+    const h = res?.kind === "beam" ? res.design.mat.d : dv;
+    D.wood(-b / 2, top - h, b, h);
+    D.note(`Purlin: ${res?.callout ?? "per plan"}`, [b / 4, top - h * 0.7]);
+    const post = on && linked(on.id).find((m) => m.kind === "post");
+    if (post?.kind === "post") {
+      const rp = d.outcomes.get(post.id)?.result;
+      const w = rp?.kind === "post" ? rp.mat.b : 3.5;
+      cut(D, -w / 2, top - h - 20, w, 20, "b");
+      D.note(`Post ${rp?.callout ?? "per plan"}`, [w / 2, top - h - 14]);
+      D.note("Post cap per connection schedule", [w / 2, top - h - 0.5]);
+    }
+  }
+  D.note(`${f.size} ${f.species} ${f.grade} rafters @ ${fmt(f.spacing, 0)}" o.c., continuous over the support`, [
+    13,
+    s * 13 + dv * 0.4,
+  ]);
+  D.note(`Beveled filler to the ${fmt(f.rise, 2)}:12 slope, full width of the support`, [b / 4, 0]);
+  D.note("2x blocking between rafters", [0.75, s * 0.75 + dv * 0.7]);
+  D.note("Fasten each rafter to the support per connection schedule", [b / 2 + 1.5, y1 + 0.5]);
+  D.note("Roof sheathing per plan", [17, s * 17 + dv + sh]);
+  D.footnote(`Do not notch the rafters at this support; ${inch(f.supportSeat ?? 1.5)} min. bearing`);
+  return D.done(wall ? "Rafters at knee wall" : "Rafters at purlin", r.mark);
 }
 
 function ridge(r: R<"rafter">): Detail {
@@ -1678,6 +1744,7 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
       }
       case "rafter":
         add(rafterSeat(r), "roof");
+        r.input.supports?.forEach((_, i) => add(rafterSupport(r, i, p, d), "roof"));
         add(ridge(r), "roof");
         break;
       case "ceilingJoist":
@@ -1698,7 +1765,7 @@ function calcDetails(p: Project, d: ProjectDesign): Detail[] {
         add(joistBearing(r), "floor");
         break;
       case "beam": {
-        const cat = ["ridge", "hip", "valley"].includes(r.input.role) ? "roof" : "floor";
+        const cat = ["ridge", "hip", "valley", "purlin"].includes(r.input.role) ? "roof" : "floor";
         add(beamBearing(r), cat);
         add(plies(r), cat);
         add(notches(r), cat);

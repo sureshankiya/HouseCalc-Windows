@@ -76,9 +76,11 @@ export function describe(m: MemberSpec): string {
     case "beam":
       return m.role === "header"
         ? "HEADER"
-        : m.role === "ridge" || m.role === "hip" || m.role === "valley"
-          ? `${m.role.toUpperCase()} BEAM`
-          : "BEAM";
+        : m.role === "purlin"
+          ? "PURLIN"
+          : m.role === "ridge" || m.role === "hip" || m.role === "valley"
+            ? `${m.role.toUpperCase()} BEAM`
+            : "BEAM";
     case "joist":
       return "FLOOR JOISTS";
     case "ijoist":
@@ -186,7 +188,12 @@ function remarks(m: MemberSpec, r: AnyResult | undefined, z?: number): string {
       case "ceilingJoist":
         return [spans(m), bearing(m.bearing)];
       case "rafter":
-        return [`${m.rise}:12 SLOPE`, `${ftIn(m.run)} RUN`, ...(m.overhang ? [`${ftIn(m.overhang)} OVERHANG`] : [])];
+        return [
+          `${m.rise}:12 SLOPE`,
+          `${ftIn(m.run)} RUN`,
+          ...(m.supports?.length ? [`SUPPORTED AT ${m.supports.map(ftIn).join(" AND ")}`] : []),
+          ...(m.overhang ? [`${ftIn(m.overhang)} OVERHANG`] : []),
+        ];
       case "post":
       case "steelColumn":
       case "cfsWall":

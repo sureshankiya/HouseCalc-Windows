@@ -52,6 +52,7 @@ export function useModelTools(project: Project) {
     opening: { type: "window", width: 4, head: 6.875, sill: 3 },
     load: { kind: "point", type: "L", v: 0, part: false },
     dormer: { roof: "gable", height: 4, rise: 4 },
+    under: { kind: "beam", from: 0, posts: 8 },
     known: 20,
     more: [],
   }));

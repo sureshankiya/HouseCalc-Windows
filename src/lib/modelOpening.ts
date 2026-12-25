@@ -118,11 +118,16 @@ export function cutOpening(
     const eave = Math.abs(top(x) - l.z) < 0.01;
     const base = { ...duplicateMember(q, m), links: [], description: `${what} at the opening in ${m.mark}` };
     const loc = { ...plan, dir: box.dir, x1: q1[0], y1: q1[1], x2: q2[0], y2: q2[1], z: top(x) };
+    // the purlins and walls under this part, from its low end
+    const from = Math.abs(x - (gable ? (x < mid ? s0 : s1) : low));
+    const on = m.kind === "rafter" ? m.supports?.map((v) => r3(v - from)) : undefined;
+    const under = on?.filter((v) => v >= 0.5 && v <= sb - sa - 0.5);
     if (m.kind === "rafter")
       return put({
         ...base,
         plan: roof ? { ...loc, roof: "shed", rise: r3(pitch * (sb - sa)) } : loc,
         run: r3(roof ? sb - sa : (sb - sa) / 2),
+        supports: under?.length ? under : undefined,
         // on a header: a hanger, with the least bearing on wood
         ...(eave ? {} : { overhang: 0, seatCut: 0, plateSeat: Math.min(m.plateSeat, 1.5) }),
       } as MemberSpec);
