@@ -12,7 +12,7 @@ import { GRADES_BY_SPECIES, TIMBER_GRADES, type Grade, type Species } from "@/en
 import { DIMENSION_SIZES, GLULAM_WIDTHS, PSL_WIDTHS, SAWN_SIZES, SCL_DEPTHS } from "@/engine/data/sections";
 import { DEFLECTION_PRESETS } from "@/engine/loads/deflection";
 import { LIVE_LOADS } from "@/engine/loads/live";
-import { ROOF_WIND_AT, type RoofWindAt } from "@/engine/loads/wind";
+import { MONO_WIND_AT, monoWindAt, ROOF_WIND_AT, roofWindOf, type RoofWindAt } from "@/engine/loads/wind";
 import {
   supportCount,
   supportLabels,
@@ -385,24 +385,32 @@ function DeflField({
 
 /** Wind on a rafter or truss: by zone from the project wind speed, or typed (the children) */
 function RoofWindField({
-  value,
+  value: at,
+  mono,
   onChange,
   children,
 }: {
   value: RoofWindAt | undefined;
+  /** a roof of one slope */
+  mono?: boolean;
   onChange: (v: RoofWindAt | undefined) => void;
   children: ReactNode;
 }) {
+  const value = at && mono ? monoWindAt(at) : at;
   return (
     <>
       <Field
         label="Roof wind, uplift and downward (ASCE 7 Ch. 30)"
-        hint={value ? "From the project wind speed, exposure and roof height; the sheet lists each zone" : undefined}
+        hint={
+          value
+            ? `From the project wind speed, exposure and roof height; the sheet lists each zone${mono ? ". For an open porch or carport type the pressure (ASCE 7 open-building provisions)" : ""}`
+            : undefined
+        }
       >
         <Select
           value={value ?? "typed"}
           options={[
-            ...Object.entries(ROOF_WIND_AT).map(([value, label]) => ({ value, label })),
+            ...Object.entries(mono ? MONO_WIND_AT : ROOF_WIND_AT).map(([value, label]) => ({ value, label })),
             { value: "typed", label: "Type the pressure" },
           ]}
           onChange={(v) => onChange(v === "typed" ? undefined : (v as RoofWindAt))}
@@ -978,7 +986,7 @@ export function MemberEditor({ p, m, onChange }: { p: Project; m: MemberSpec; on
             <DeadField p={p} value={m.dead} kinds={["roof"]} roof onChange={(v) => upd({ dead: v })} />
             <Check checked={m.roofLive} onChange={(v) => upd({ roofLive: v })} label="Roof live load" />
             <Check checked={m.snow} onChange={(v) => upd({ snow: v })} label="Snow (site p_g)" />
-            <RoofWindField value={m.windRoof} onChange={(v) => upd({ windRoof: v })}>
+            <RoofWindField value={m.windRoof} mono={!m.gable} onChange={(v) => upd({ windRoof: v })}>
               <Field
                 label="C&C wind pressure normal to roof (psf, − = uplift)"
                 hint="Strength level; blank = not checked"
@@ -7679,7 +7687,8 @@ function PlanLocation({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
     const { s } = areaBox(pl, [pl.x1, pl.y1], [pl.x2, pl.y2]);
     const run = Math.round((s[1] - s[0]) * (roof === "shed" ? 1000 : 500)) / 1000;
     const plan = { ...pl, roof, rise: Math.round((m.rise / 12) * run * 1000) / 1000 };
-    upd({ plan, run, ...(roof === "shed" ? { ridge: "beam", gable: false } : {}) } as Partial<MemberSpec>);
+    const windRoof = m.windRoof && roofWindOf(m.rise, roof);
+    upd({ plan, run, windRoof, ...(roof === "shed" ? { ridge: "beam", gable: false } : {}) } as Partial<MemberSpec>);
   };
   return (
     <details className="rounded-md border border-border p-2" open={!!pl}>

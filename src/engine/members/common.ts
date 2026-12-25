@@ -12,7 +12,15 @@ import { fromDefault, fromOverride, type AssumptionEntry } from "../core/provena
 import { assemblyDesignValue, type DeadAssembly } from "../loads/dead";
 import { deflectionLimits, type DeflectionPreset } from "../loads/deflection";
 import { liveDef, liveLoad, roofLiveReduction, type LiveBasis, type LiveUse } from "../loads/live";
-import { meanUplift, ROOF_WIND_AT, roofWind, type RoofWind, type RoofWindAt } from "../loads/wind";
+import {
+  meanUplift,
+  MONO_WIND_AT,
+  monoWindAt,
+  ROOF_WIND_AT,
+  roofWind,
+  type RoofWind,
+  type RoofWindAt,
+} from "../loads/wind";
 import { snowDrift, snowLoads, type Asce7Edition, type DriftCase, type SnowResult } from "../loads/snow";
 
 /** Site snow parameters; slope and eave-to-ridge distance come from each member. */
@@ -169,12 +177,13 @@ export function resolveRoofWind(
   if (!site) throw new Error("Wind C&C pressure requested but site wind is not set up");
   const A = o.L * Math.max(o.spacing, o.L / 3);
   const wind = roofWind(site, asce7Of(ctx), at, { ...o, A });
+  const where = o.mono ? MONO_WIND_AT[monoWindAt(at)] : ROOF_WIND_AT[at];
   const zones = [...new Set(wind.up.map((k) => `${k.zone}${k.overhang ? " overhang" : ""} ${fmt(k.GCp, 2)}`))];
   return {
     wind,
     entry: fromDefault(
       "Roof wind (C&C)",
-      `${wind.figure}, ${ROOF_WIND_AT[at].toLowerCase()}; θ = ${fmt(o.thetaDeg, 1)}°, A = ${fmt(o.L, 2)} × max(${fmt(o.spacing, 2)}, ${fmt(o.L / 3, 2)}) = ${fmt(A, 1)} ft², edge zones ${fmt(wind.width, 1)} ft wide; q_h K_d = ${fmt(site.qEff, 2)} psf, GCpi ±${fmt(wind.GCpi, 2)}; GCp by zone: ${zones.join(", ")}${wind.soffit ? ` (overhang: the roof zone plus wall GCp ${fmt(wind.soffit, 2)} on the underside)` : ""}; downward +${fmt(wind.down.GCp, 2)} (${fmt(wind.down.p, 1)} psf); min. 16 psf (§30.2.2); edge zones loaded together`,
+      `${wind.figure}, ${where.toLowerCase()}; θ = ${fmt(o.thetaDeg, 1)}°, A = ${fmt(o.L, 2)} × max(${fmt(o.spacing, 2)}, ${fmt(o.L / 3, 2)}) = ${fmt(A, 1)} ft², edge zones ${fmt(wind.width, 1)} ft${wind.topWidth === wind.width ? "" : ` (high edge ${fmt(wind.topWidth, 1)} ft)`} wide; q_h K_d = ${fmt(site.qEff, 2)} psf, GCpi ±${fmt(wind.GCpi, 2)}; GCp by zone: ${zones.join(", ")}${wind.soffit ? ` (overhang: the roof zone plus wall GCp ${fmt(wind.soffit, 2)} on the underside)` : ""}; downward +${fmt(wind.down.GCp, 2)} (${fmt(wind.down.p, 1)} psf); min. 16 psf (§30.2.2); edge zones loaded together`,
       `${asce7Of(ctx)} §30.3`,
     ),
   };

@@ -220,7 +220,7 @@ export const rafterSpecSchema = z.object({
   roofLive: z.boolean(),
   snow: z.boolean(),
   windPressure: num.optional(),
-  /** roof C&C wind computed by zone (ASCE 7 Fig. 30.3-2) instead of the typed pressure */
+  /** roof C&C wind computed by zone (ASCE 7 Fig. 30.3-2, 30.3-5) instead of the typed pressure */
   windRoof: roofWindSchema.optional(),
   deflection: deflectionSchema,
   Kcr: pos.optional(),

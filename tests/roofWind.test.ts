@@ -112,6 +112,40 @@ describe("roof C&C coefficients (ASCE 7 Fig. 30.3-2)", () => {
     expect(oh("gableEnd", 10)).toBeCloseTo(83.0, 1);
   });
 
+  it("agree with the ASCE 7-16 wind guide on one slope: θ = 14°, q_h = 19.4 psf, a = 4 ft (Table G7-10)", () => {
+    const at = (w: RoofWindAt, A: number) =>
+      roofWind({ qEff: 19.4, h: 20, a: 4 }, "ASCE 7-16", w, { thetaDeg: 14, A, run: 40, overhang: 7, mono: true });
+    const p = (w: RoofWindAt, A: number) =>
+      at(w, A).up.map((k) => [`${k.zone}${k.overhang ? " oh" : ""}`, +k.p.toFixed(1), k.x2]);
+    // joist 2 (field) and joist 1 (side edge); the low edge strip, a wide, lies in the 7 ft overhang
+    // the guide simplifies zone 2n of the overhang to 32.6; the zone 2n curve of the figure is kept here
+    expect(p("gable", 566)).toEqual([
+      ["2e oh", 32.6, 4],
+      ["1 oh", 32.6, 7],
+      ["1", 24.8, 39],
+      ["2", 26.8, 47],
+    ]);
+    expect(p("gableEnd", 566)).toEqual([
+      ["3e oh", 32.6, 4],
+      ["2n oh", 42.3, 7],
+      ["2", 26.8, 39],
+      ["3", 42.3, 47],
+    ]);
+    const panel = Object.fromEntries([...p("gable", 10), ...p("gableEnd", 10)].map(([z, v]) => [z, v]));
+    expect(panel).toMatchObject({ "1": 28.7, "2": 34.5, "3": 59.8, "1 oh": 52, "2e oh": 52, "3e oh": 83 });
+    expect(19.4 * (at("gable", 10).down.GCp + 0.18)).toBeGreaterThan(11.3);
+    expect(at("gable", 10).figure).toBe("ASCE 7-16 Fig. 30.3-5B, 30.3-2B");
+    expect(at("gable", 566).down.GCp).toBeCloseTo(0.3, 6);
+  });
+
+  it("agree with a published 3° to 10° single-slope example (A = 10 ft², q_h = 51.1 psf)", () => {
+    const g = (zone: RoofZone, A = 10) => roofGCp(A, zone, 4.76, { asce7: "ASCE 7-16", shape: "mono" });
+    expect((["1", "2", "2'", "3", "3'"] as const).map((z) => g(z).neg)).toEqual([-1.1, -1.3, -1.6, -1.8, -2.6]);
+    expect((["1", "2", "2'", "3", "3'"] as const).map((z) => g(z, 100).neg)).toEqual([-1.1, -1.2, -1.5, -1.2, -1.6]);
+    expect(51.1 * (g("1").pos + 0.18)).toBeCloseTo(24.53, 2);
+    expect(51.1 * (0.18 - g("1").neg)).toBeCloseTo(65.41, 2);
+  });
+
   it("ASCE 7-22 overhang over 7°: the roof coefficient plus the adjacent wall's", () => {
     const w = roofWind({ qEff: 20, h: 20, a: 4 }, "ASCE 7-22", "gable", { thetaDeg: 25, A: 10, run: 14, overhang: 2 });
     expect(w.up[0].GCp).toBeCloseTo(-1.5 - 1.0, 6);
@@ -132,7 +166,23 @@ describe("zones met from the eave to the ridge", () => {
     expect(zones("ASCE 7-22", "hip", 18)).toEqual(["3", "3", "1", "2"]);
     // up to 7°: 0.6h = 12 ft edge zones; one slope has an edge at the high end too
     expect(zones("ASCE 7-22", "gable", 5)).toEqual(["2", "2", "1"]);
-    expect(zones("ASCE 7-22", "gable", 5, true)).toEqual(["2", "2", "1", "2"]);
+    expect(zones("ASCE 7-22", "gable", 2, true)).toEqual(["2", "2", "1", "2"]);
+  });
+  it("one slope: the zones of Fig. 30.3-5A and 5B, a = 3 ft at the low edge and 2a at the high edge", () => {
+    for (const ed of ["ASCE 7-16", "ASCE 7-22"] as const) {
+      expect(zones(ed, "gable", 5, true)).toEqual(["2", "2", "1", "2'"]);
+      expect(zones(ed, "gableEnd", 5, true)).toEqual(["3", "3", "2'", "3'"]);
+      expect(zones(ed, "gable", 14, true)).toEqual([ed === "ASCE 7-16" ? "2e" : "2", "2", "1", "2"]);
+      expect(zones(ed, "gableEnd", 14, true)).toEqual([ed === "ASCE 7-16" ? "3e" : "2", "2", "3"]);
+      // a hip setting left from another roof shape means the same position
+      expect(zones(ed, "hipEnd", 14, true)).toEqual(zones(ed, "gableEnd", 14, true));
+    }
+    const at = (w: RoofWindAt, thetaDeg: number) =>
+      roofWind({ qEff: 20, h: 20, a: 3 }, "ASCE 7-22", w, { thetaDeg, A: 60, run: 40, overhang: 0, mono: true }).up;
+    expect(at("gable", 14).map((k) => k.x2)).toEqual([3, 34, 40]);
+    expect(at("gable", 5).map((k) => k.x2)).toEqual([3, 34, 40]);
+    expect(at("gableEnd", 5).map((k) => k.x2)).toEqual([6, 34, 40]);
+    expect(at("gableEnd", 14).map((k) => k.x2)).toEqual([34, 40]);
   });
   it("cover the member without gaps and keep the 16 psf minimum", () => {
     const w = roofWind({ qEff: 4, h: 20, a: 3 }, "ASCE 7-22", "hipEnd", {
@@ -151,7 +201,8 @@ describe("zones met from the eave to the ridge", () => {
     const f = (o: object) =>
       roofWind({ qEff: 20, h: 20, a: 3 }, "ASCE 7-22", "gable", { thetaDeg: 20, A: 60, run: 12, overhang: 1, ...o });
     expect(() => f({ thetaDeg: 50 })).toThrow(/45°/);
-    expect(() => f({ mono: true })).toThrow(/single-slope/);
+    expect(() => f({ mono: true, thetaDeg: 31 })).toThrow(/30° for a single-slope/);
+    expect(() => f({ mono: true, thetaDeg: 30 })).not.toThrow();
     expect(() => f({ thetaDeg: 45 })).not.toThrow();
   });
 });

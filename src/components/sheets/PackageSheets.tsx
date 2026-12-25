@@ -446,7 +446,17 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   const hip = p.members.some(
     (x) => ("windRoof" in x && x.windRoof?.startsWith("hip")) || (x.kind === "rafter" && x.plan?.roof === "hip"),
   );
-  const roofShapes: RoofShape[] = hip ? ["gable", "hip"] : ["gable"];
+  // a single slope has its own figure for its own pitch
+  const monoSlopes = p.members.flatMap((x) =>
+    x.kind === "rafter" && !x.gable && x.windRoof ? [+((Math.atan(x.rise / 12) * 180) / Math.PI).toFixed(1)] : [],
+  );
+  const roofShapes: Array<[RoofShape, string, number]> = [
+    ["gable", "gable", wcc?.thetaDeg ?? 0],
+    ...(hip ? [["hip", "hip", wcc?.thetaDeg ?? 0] as [RoofShape, string, number]] : []),
+    ...[...new Set(monoSlopes)]
+      .sort((x, y) => x - y)
+      .map((t): [RoofShape, string, number] => ["mono", "single-slope", t]),
+  ];
   const ft = footers(m);
   const used = new Map<string, [string, string]>();
   for (const o of design.outcomes.values())
@@ -571,14 +581,14 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
               </>
             }
           />
-          {roofShapes.map((shape, i) => (
+          {roofShapes.map(([shape, name, theta], i) => (
             <DataTable
-              key={shape}
-              caption={`Components and cladding, ${shape} roof at θ = ${f1(wcc.thetaDeg)}°, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
+              key={`${shape}${theta}`}
+              caption={`Components and cladding, ${name} roof at θ = ${f1(theta)}°, A = 10 ft², p = qh Kd [(GCp) − (GCpi)] ≥ 16 psf (${m.cycle.asce7} Ch. 30 Part 1)`}
               head={["Zone", "GCp (+ / −)", "p+ (psf)", "p− (psf)"]}
               align={["left", "right", "right", "right"]}
               small
-              rows={ccTable(wcc.qEff, 10, wcc.thetaDeg, wcc.GCpi, { asce7: m.cycle.asce7, shape })
+              rows={ccTable(wcc.qEff, 10, theta, wcc.GCpi, { asce7: m.cycle.asce7, shape })
                 .filter((r) => !i || r.surface === "roof")
                 .map((r) => [
                   `${r.surface === "wall" ? "Wall" : "Roof"} zone ${r.zone}`,

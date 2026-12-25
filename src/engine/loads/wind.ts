@@ -344,9 +344,10 @@ export const CC_MIN = 16;
 const logLerp = (A: number, A1: number, v1: number, A2: number, v2: number) =>
   A <= A1 ? v1 : A >= A2 ? v2 : v1 + ((v2 - v1) * Math.log10(A / A1)) / Math.log10(A2 / A1);
 
-/** ASCE 7-16 splits zones 2 and 3 of a pitched roof by edge: e eave, n gable end, r ridge or hip */
-export type RoofZone = "1'" | "1" | "2" | "2e" | "2n" | "2r" | "3" | "3e" | "3r";
-export type RoofShape = "gable" | "hip";
+/** ASCE 7-16 splits zones 2 and 3 of a pitched roof by edge: e eave, n gable end, r ridge or hip; 2' and 3': one slope */
+export type RoofZone = "1'" | "1" | "2" | "2'" | "2e" | "2n" | "2r" | "3" | "3'" | "3e" | "3r";
+/** mono: one slope */
+export type RoofShape = "gable" | "hip" | "mono";
 
 /** [A1, GCp at A ≤ A1, A2, GCp at A ≥ A2], log-linear between */
 type Curve = [number, number, number, number];
@@ -384,7 +385,7 @@ const same = <Z extends RoofZone>(zones: Z[], c: Curve) =>
  * ASCE 7-16 Fig. 30.3-2B to 2I, h ≤ 60 ft. Curves read from the figures and matched to 2021 IRC Table R301.2.1(1).
  * Hip roofs 7° to 20° use the h/B ≥ 0.8 curves (the larger ones), as the IRC table does.
  */
-const ROOF_16: Record<RoofShape, Record<Exclude<Slope, "low">, RoofFigure>> = {
+const ROOF_16: Record<"gable" | "hip", Record<Exclude<Slope, "low">, RoofFigure>> = {
   gable: {
     "20": {
       fig: "30.3-2B",
@@ -515,14 +516,42 @@ const ROOF_22: typeof ROOF_16 = {
   },
 };
 
+/** One slope, h ≤ 60 ft: Fig. 30.3-5A (3° to 10°) and 30.3-5B (10° to 30°), the same curves in ASCE 7-16 and 7-22. */
+const MONO_10: RoofFigure = {
+  fig: "30.3-5A",
+  pos: [10, 0.3, 100, 0.2],
+  neg: {
+    "1": [10, -1.1, 100, -1.1],
+    "2": [10, -1.3, 100, -1.2],
+    "2'": [10, -1.6, 100, -1.5],
+    "3": [10, -1.8, 100, -1.2],
+    "3'": [10, -2.6, 100, -1.6],
+  },
+};
+const MONO_30: RoofFigure = {
+  fig: "30.3-5B",
+  pos: [10, 0.4, 100, 0.3],
+  neg: { "1": [10, -1.3, 100, -1.1], "2": [10, -1.6, 100, -1.2], "3": [10, -2.9, 100, -2.0] },
+};
+
+/** steepest roof of the figures, degrees */
+const MAX_SLOPE: Record<RoofShape, number> = { gable: 45, hip: 45, mono: 30 };
+
 /** Between 27° and 45° a hip roof takes the larger of the 20°–27° and 45° curves (the standard interpolates). */
 function roofFigures(asce7: Asce7Edition, shape: RoofShape, thetaDeg: number): RoofFigure[] {
+  if (shape === "mono" && thetaDeg > 3) {
+    if (thetaDeg > MAX_SLOPE.mono + 0.01)
+      throw new Error(
+        `Roof wind: ASCE 7 Fig. 30.3-5 stops at 30° for a single-slope roof; this roof is ${thetaDeg.toFixed(1)}°. Type the pressure instead`,
+      );
+    return [thetaDeg <= 10 ? MONO_10 : MONO_30];
+  }
   if (thetaDeg <= 7) return [LOW];
   if (thetaDeg > 45.01)
     throw new Error(
       `Roof wind: ASCE 7 Fig. 30.3-2 stops at 45° (12:12); this roof is ${thetaDeg.toFixed(1)}°. Type the pressure instead`,
     );
-  const f = (asce7 === "ASCE 7-22" ? ROOF_22 : ROOF_16)[shape];
+  const f = (asce7 === "ASCE 7-22" ? ROOF_22 : ROOF_16)[shape === "hip" ? "hip" : "gable"];
   if (thetaDeg <= 20) return [f["20"]];
   if (thetaDeg <= 27) return [f["27"]];
   return shape === "hip" && thetaDeg < 44.99 ? [f["27"], f["45"]] : [f["45"]];
@@ -546,7 +575,7 @@ export interface RoofBasis {
 }
 const GABLE_22: RoofBasis = { asce7: "ASCE 7-22", shape: "gable" };
 
-/** ASCE 7 Fig. 30.3-2 roof GCp for effective wind area A (ft²), h ≤ 60 ft. */
+/** ASCE 7 Fig. 30.3-2 and 30.3-5 roof GCp for effective wind area A (ft²), h ≤ 60 ft. */
 export function roofGCp(A: number, zone: RoofZone, thetaDeg: number, roof = GABLE_22): { pos: number; neg: number } {
   const figs = roofFigures(roof.asce7, roof.shape, thetaDeg);
   return { pos: Math.max(...figs.map((f) => logLerp(A, ...f.pos))), neg: negGCp(figs, zone, A) };
@@ -572,9 +601,11 @@ export function wallCCPressure(qEff: number, A: number, zone: 4 | 5, thetaDeg: n
   return ccPressure(qEff, A, zone, thetaDeg, GCpi);
 }
 
-/** Roof zones of the figures for this roof (none above 45°). */
+/** Roof zones of the figures for this roof (none above their steepest slope). */
 function roofZones(roof: RoofBasis, thetaDeg: number): RoofZone[] {
-  return thetaDeg > 45.01 ? [] : (Object.keys(roofFigures(roof.asce7, roof.shape, thetaDeg)[0].neg) as RoofZone[]);
+  return thetaDeg > MAX_SLOPE[roof.shape] + 0.01
+    ? []
+    : (Object.keys(roofFigures(roof.asce7, roof.shape, thetaDeg)[0].neg) as RoofZone[]);
 }
 
 /** C&C pressures for every wall and roof zone at one effective wind area (S-0 table). */
@@ -597,14 +628,33 @@ export const ROOF_WIND_AT: Record<RoofWindAt, string> = {
   hipEnd: "Hip roof: every rafter, next to the hips included",
   hip: "Hip roof: only away from the hips",
 };
+/** the same on a roof of one slope */
+export const MONO_WIND_AT = {
+  gableEnd: "Single slope: every rafter, side edges included",
+  gable: "Single slope: only away from the side edges",
+};
+const atEnd = (at: RoofWindAt) => at === "gableEnd" || at === "hipEnd";
+export const monoWindAt = (at: RoofWindAt) => (atEnd(at) ? "gableEnd" : "gable");
 
-/** the choice for a new rafter that covers its whole roof; none for a single slope over 7°, whose pressure is typed */
+/** the choice for a new rafter that covers its whole roof; none for a single slope over 30°, whose pressure is typed */
 export const roofWindOf = (rise: number, roof?: "gable" | "hip" | "shed"): RoofWindAt | undefined =>
-  roof === "hip" ? "hipEnd" : roof === "shed" && Math.atan(rise / 12) > (7 * Math.PI) / 180 ? undefined : "gableEnd";
+  roof === "hip"
+    ? "hipEnd"
+    : roof === "shed" && Math.atan(rise / 12) > (MAX_SLOPE.mono * Math.PI) / 180
+      ? undefined
+      : "gableEnd";
 
-/** eave, field and ridge zones met from the eave up (ASCE 7 Fig. 30.3-2 plans) */
-function zonesAlong(asce7: Asce7Edition, thetaDeg: number, at: RoofWindAt): [RoofZone, RoofZone, RoofZone] {
-  const end = at === "gableEnd" || at === "hipEnd";
+/** eave, field and ridge (one slope: low edge, field and high edge) zones met going up (Fig. 30.3-2 and 30.3-5 plans) */
+function zonesAlong(
+  asce7: Asce7Edition,
+  thetaDeg: number,
+  at: RoofWindAt,
+  mono = false,
+): [RoofZone, RoofZone, RoofZone] {
+  const end = atEnd(at);
+  if (mono && thetaDeg > 10) return end ? ["2", "2", "3"] : ["2", "1", "2"];
+  if (mono && thetaDeg > 3) return end ? ["3", "2'", "3'"] : ["2", "1", "2'"];
+  if (mono) return end ? ["3", "2", "3"] : ["2", "1", "2"];
   if (thetaDeg <= 7) return end ? ["3", "2", "2"] : ["2", "1", "1"];
   const hip = at === "hip" || at === "hipEnd";
   if (asce7 === "ASCE 7-22") {
@@ -633,9 +683,11 @@ export interface RoofWind {
   A: number;
   /** width of the eave and ridge zones, ft (a, or 0.6h up to 7°) */
   width: number;
+  /** width of the zone at the high edge of a single slope, ft */
+  topWidth: number;
   figure: string;
   GCpi: number;
-  /** wall GCp on the underside, within the overhang values (ASCE 7-22 over 7°; the ASCE 7-16 curves include it) */
+  /** wall GCp on the underside, within the overhang values (ASCE 7-22 without an overhang curve; the curves include it) */
   soffit: number;
   up: RoofWindPart[];
   down: { GCp: number; p: number };
@@ -644,50 +696,63 @@ export interface RoofWind {
 /**
  * C&C wind on a rafter or on half a truss, from the edge of the overhang up to the ridge: p = q_h K_d [(GCp) − (GCpi)]
  * ≥ 16 psf by zone. Overhangs: the overhang curves (ASCE 7-16, and up to 7°), else roof plus adjacent wall (ASCE 7-22).
- * mono: one slope, whose high end is an edge too.
- * shortcut: a single slope over 7° (Fig. 30.3-5A / 5B) is not built in, type the pressure until its figures are added.
+ * mono: one slope, whose high end is an edge too. Its figures have no overhang curve: ASCE 7-16 §30.9 sends its
+ * overhang to Fig. 30.3-2 with the zones of that figure.
  */
 export function roofWind(
   site: { qEff: number; h: number; a?: number; GCpi?: number },
   asce7: Asce7Edition,
-  at: RoofWindAt,
+  position: RoofWindAt,
   o: { thetaDeg: number; A: number; run: number; overhang: number; mono?: boolean },
 ): RoofWind {
   const { thetaDeg, A } = o;
-  if (o.mono && thetaDeg > 7)
-    throw new Error(
-      `Roof wind: a single-slope roof over 7° (ASCE 7 Fig. 30.3-5) is not built in; this roof is ${thetaDeg.toFixed(1)}°. Type the pressure instead`,
-    );
+  const at = o.mono ? monoWindAt(position) : position;
   if (site.h > 60)
-    throw new Error("Roof wind: ASCE 7 Fig. 30.3-2 covers mean roof heights up to 60 ft. Type the pressure instead");
-  const shape = at === "hip" || at === "hipEnd" ? "hip" : "gable";
-  const figs = roofFigures(asce7, shape, thetaDeg);
+    throw new Error("Roof wind: ASCE 7 §30.3 covers mean roof heights up to 60 ft. Type the pressure instead");
+  const a = site.a ?? Math.max(0.4 * site.h, 3);
+  /** figures, zones and widths of the edge zones, of the roof or of an overhang with figures of its own */
+  const plan = (mono: boolean) => {
+    const shape = mono ? "mono" : at === "hip" || at === "hipEnd" ? "hip" : "gable";
+    const sloped = mono && thetaDeg > 3;
+    const w = thetaDeg <= 7 && !sloped ? 0.6 * site.h : a;
+    return {
+      figs: roofFigures(asce7, shape, thetaDeg),
+      zones: zonesAlong(asce7, thetaDeg, at, mono),
+      width: sloped && thetaDeg <= 10 && atEnd(at) ? 2 * a : w,
+      topWidth: sloped ? 2 * a : w,
+    };
+  };
+  const roof = plan(!!o.mono);
+  const eaves = o.mono && asce7 === "ASCE 7-16" ? plan(thetaDeg <= 3) : roof;
   const GCpi = site.GCpi ?? GCPI_ENCLOSED;
-  const width = thetaDeg <= 7 ? 0.6 * site.h : (site.a ?? Math.max(0.4 * site.h, 3));
-  const [eave, field, top] = zonesAlong(asce7, thetaDeg, at);
-  const ridge = o.mono ? eave : top;
+  const { figs, width, topWidth } = roof;
   const total = o.overhang + o.run;
-  const soffit = figs[0].overhang ? 0 : wallGCp(A, 4, thetaDeg).pos;
-  const cuts = [0, o.overhang, width, total - width, total].filter((x) => x >= 0 && x <= total).sort((x, y) => x - y);
+  const soffit = eaves.figs[0].overhang ? 0 : wallGCp(A, 4, thetaDeg).pos;
+  const cuts = [0, o.overhang, width, total - topWidth, total, ...(eaves.width < o.overhang ? [eaves.width] : [])]
+    .filter((x) => x >= 0 && x <= total)
+    .sort((x, y) => x - y);
   const up: RoofWindPart[] = [];
   for (let i = 1; i < cuts.length; i++) {
     const [x1, x2] = [cuts[i - 1], cuts[i]];
     if (x2 - x1 < 1e-6) continue;
     const m = (x1 + x2) / 2;
     const overhang = m < o.overhang;
-    const here = [...(m < width ? [eave] : []), ...(m > total - width ? [ridge] : [])];
+    const on = overhang ? eaves : roof;
+    const [eave, field, ridge] = on.zones;
+    const here = [...(m < on.width ? [eave] : []), ...(m > total - on.topWidth ? [ridge] : [])];
     const [zone, GCp] = (here.length ? here : [field])
-      .map((z): [RoofZone, number] => [z, negGCp(figs, z, A, overhang) - (overhang ? soffit : 0)])
+      .map((z): [RoofZone, number] => [z, negGCp(on.figs, z, A, overhang) - (overhang ? soffit : 0)])
       .reduce((a, b) => (b[1] < a[1] ? b : a));
     const last = up[up.length - 1];
     if (last && last.zone === zone && last.overhang === overhang) last.x2 = x2;
     else up.push({ x1, x2, zone, overhang, GCp, p: Math.max(site.qEff * (GCpi - GCp), CC_MIN) });
   }
-  const pos = Math.max(...figs.map((f) => logLerp(A, ...f.pos)));
-  const oh = o.overhang > 0 ? figs.map((f) => f.ohFig ?? f.fig) : [];
+  const pos = Math.max(...[...figs, ...(o.overhang > 0 ? eaves.figs : [])].map((f) => logLerp(A, ...f.pos)));
+  const oh = o.overhang > 0 ? eaves.figs.map((f) => f.ohFig ?? f.fig) : [];
   return {
     A,
     width,
+    topWidth,
     figure: `${asce7} Fig. ${[...new Set([...figs.map((f) => f.fig), ...oh])].join(", ")}`,
     GCpi,
     soffit: o.overhang > 0 ? soffit : 0,

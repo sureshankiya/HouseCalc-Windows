@@ -222,6 +222,12 @@ describe("roof openings and slopes", () => {
     const r = m.draw("rafter", 1, [0, 0], [20, 12], { dir: "Y", roof: "shed" });
     const raf = m.p.members.find((x) => x.id === r) as M<"rafter">;
     expect([raf.run, raf.plan!.rise, raf.gable, raf.ridge]).toEqual([12, 4, false, "beam"]);
+    // its wind is the single-slope figure, with the high edge strip on the high wall
+    expect(raf.windRoof).toBe("gableEnd");
+    const d = designProject(m.p).outcomes.get(r)!.result!;
+    const up = d.loadLines.filter((l) => /uplift/.test(l.label)).map((l) => /zone (\S+?)[ :]/.exec(l.label)![1]);
+    expect(up[up.length - 1]).toBe("3");
+    expect(d.reactions[1].byType.W).toBeLessThan(0);
     const links = (id: string) =>
       m.p.members.find((x) => x.id === id)!.links.map((l) => [l.sourceId, l.support, l.factor]);
     expect(links(lo)).toEqual([[r, 0, 1]]);

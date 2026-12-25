@@ -192,13 +192,15 @@ export const TABLES: Record<string, TableMeta> = {
   },
   "asce7-30.3-2": {
     id: "asce7-30.3-2",
-    title: "External pressure coefficients GCp — gable and hip roofs and overhangs, components and cladding",
-    source: "ASCE 7 Figures 30.3-2A to 30.3-2I (7-16) / 30.3-2A to 30.3-2G (7-22)",
+    title:
+      "External pressure coefficients GCp — gable, hip and single-slope roofs and overhangs, components and cladding",
+    source: "ASCE 7 Figures 30.3-2A to 30.3-2I (7-16) / 30.3-2A to 30.3-2G (7-22), 30.3-5A and 30.3-5B",
     edition: "ASCE 7-16 / 7-22",
     status: "corroborated",
-    note: "Roof curves above 7° reproduce the pressures printed in 2021 and 2024 IRC Table R301.2.1(1) within 3 %. ASCE 7-16 overhang curves read from the figures and checked at θ = 14° and 23°; the overhang curve up to 7° is read from the figure only.",
+    note: "Roof curves above 7° reproduce the pressures printed in 2021 and 2024 IRC Table R301.2.1(1) within 3 %. ASCE 7-16 overhang curves read from the figures and checked at θ = 14° and 23°; the overhang curve up to 7° is read from the figure only. Single-slope curves and zones are those of ASCE 7-02 Figures 6-14A and 6-14B, unchanged in later wind guides and examples.",
     checked: {
-      against: "2021 and 2024 IRC Table R301.2.1(1); ASCE 7-16 wind guide example, θ = 14°",
+      against:
+        "2021 and 2024 IRC Table R301.2.1(1); ASCE 7-16 wind guide example, θ = 14° (gable overhang and single slope)",
       on: "2026-12-25",
     },
   },
