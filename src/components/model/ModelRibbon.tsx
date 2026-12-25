@@ -51,6 +51,14 @@ const SECTION_ICON = icon(
 );
 const CUT_ICON = icon("cut", "M3 3h18v18H3z", "M8 8h8v8H8z", "M8 8l8 8", "M16 8l-8 8");
 const DORMER_ICON = icon("dormer", "M2 20L12 6l10 14z", "M8 20v-6l4-3 4 3v6");
+const LOAD_ICON = icon(
+  "load",
+  "M3 20h18",
+  "M5 4h14",
+  "M5 4v12l-2-3M5 16l2-3",
+  "M12 4v12l-2-3M12 16l2-3",
+  "M19 4v12l-2-3M19 16l2-3",
+);
 const HIP_ICON = icon("hip", "M2 5h20v14H2z", "M2 5l6 7-6 7", "M22 5l-6 7 6 7", "M8 12h8");
 const JOIN_ICON = icon("join", "M2 4h20v8h-6l-4 8-4-8H2z", "M2 8h20", "M12 8v12");
 const MODIFY: [Tool, LucideIcon][] = [
@@ -124,22 +132,24 @@ export function ModelRibbon({
             onClick={() => tools.draw(kinds.includes(ed.draw as DrawKind) ? (ed.draw as DrawKind) : kinds[0])}
           />
         ))}
-        <Command
-          icon={DoorOpen}
-          label="Door / window"
-          title={TOOL_TIP.opening}
-          on={on("opening")}
-          disabled={!hasMembers}
-          onClick={() => tools.use("opening")}
-        />
-        <Command
-          icon={CUT_ICON}
-          label="Floor opening"
-          title={TOOL_TIP.cut}
-          on={on("cut")}
-          disabled={!hasMembers}
-          onClick={() => tools.use("cut")}
-        />
+        <Stack>
+          <SmallCommand
+            icon={DoorOpen}
+            label="Door / window"
+            title={TOOL_TIP.opening}
+            on={on("opening")}
+            disabled={!hasMembers}
+            onClick={() => tools.use("opening")}
+          />
+          <SmallCommand
+            icon={CUT_ICON}
+            label="Floor opening"
+            title={TOOL_TIP.cut}
+            on={on("cut")}
+            disabled={!hasMembers}
+            onClick={() => tools.use("cut")}
+          />
+        </Stack>
         <Stack>
           <SmallCommand
             icon={JOIN_ICON}
@@ -216,7 +226,17 @@ export function ModelRibbon({
           />
         </Stack>
       </RibbonGroup>
-      <RibbonGroup name="4 · Check">
+      <RibbonGroup name="4 · Load">
+        <Command
+          icon={LOAD_ICON}
+          label="Loads"
+          title={TOOL_TIP.load}
+          on={on("load")}
+          disabled={!hasMembers}
+          onClick={() => tools.use("load")}
+        />
+      </RibbonGroup>
+      <RibbonGroup name="5 · Check">
         <Stack>
           {panel(
             "check",
@@ -229,7 +249,7 @@ export function ModelRibbon({
           {sizing}
         </Stack>
       </RibbonGroup>
-      <RibbonGroup name="Show">
+      <RibbonGroup name="Show" extra>
         <Stack>
           <SmallCommand
             icon={ListTree}

@@ -50,6 +50,7 @@ export function useModelTools(project: Project) {
     angle: 90,
     turns: 0,
     opening: { type: "window", width: 4, head: 6.875, sill: 3 },
+    load: { kind: "point", type: "L", v: 0, part: false },
     dormer: { roof: "gable", height: 4, rise: 4 },
     known: 20,
     more: [],

@@ -8,6 +8,7 @@
 import { useMemo, useState } from "react";
 import { CircleHelp } from "lucide-react";
 import { fmtFtIn } from "@/engine/core/fmt";
+import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
 import { findLoadPath } from "@/lib/loadPath";
@@ -33,6 +34,7 @@ import {
   type LocRef,
   type P2,
 } from "@/lib/modelEdit";
+import type { ClickLoad } from "@/lib/modelLoads";
 import type { DormerOptions } from "@/lib/modelRoof";
 import type { Clip } from "@/lib/modelClip";
 import {
@@ -45,6 +47,7 @@ import {
   type FrameGrid,
   type SelectRule,
 } from "@/lib/modelGroup";
+import { LOAD_NAME } from "@/components/report/diagramColors";
 import { AssignPanel, SectionSelect } from "./AssignPanel";
 import { GridTable, SectionTable, StoryTable } from "./SetupTables";
 import { Popover } from "./ViewTools";
@@ -63,6 +66,7 @@ export type Tool =
   | "offset"
   | "paste"
   | "opening"
+  | "load"
   | "cut"
   | "dormer"
   | "measure"
@@ -105,6 +109,8 @@ export interface EditState {
   turns: number;
   /** the next door or window, ft */
   opening: OpeningInput;
+  /** the next load; part: a line load between two points, else over the whole length */
+  load: ClickLoad & { part: boolean };
   dormer: DormerOptions;
   /** the known distance between the two points that set the scale of the plan underlay, ft */
   known: number;
@@ -235,6 +241,7 @@ export const TOOL_NAME: Record<Tool, string> = {
   offset: "Offset",
   paste: "Paste",
   opening: "Door / window",
+  load: "Load",
   cut: "Floor / roof opening",
   dormer: "Dormer",
   sheetMove: "Move the plan",
@@ -253,6 +260,7 @@ export const TOOL_TIP: Partial<Record<Tool, string>> = {
     "Put the members copied with Ctrl+C on the work level: at the same place, or at a point; from another project too",
   section: "Draw the line of a building section on plan: the section is drawn from the model on a sheet of its own",
   opening: "Put a door or window in a bearing wall: jack and king studs come from the general notes",
+  load: "Point and line loads by clicking on beams, walls, posts, pad footings and joists; the loads entered are shown on the model",
   cut: "Cut a stair, skylight, chimney or attic opening in joists or rafters: tail members, headers and doubled trimmers are framed and designed",
   dormer:
     "Draw the front of a dormer on a roof slope: its rafters, front wall, headers, trimmers, ridge and valley beams are framed and designed",
@@ -440,7 +448,7 @@ export function ModelEditor({
   };
 
   const group = DRAW_GROUPS.find(([, kinds]) => kinds.includes(loc ? "beam" : (ed.draw as DrawKind)));
-  const pts = !["select", "quick", "divide", "opening", "trim", "offset"].includes(ed.tool);
+  const pts = !["select", "quick", "divide", "opening", "load", "trim", "offset"].includes(ed.tool);
   const tools = (
     // one line whatever the tool: a row that wraps would move the 3D view under the pointer
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-amber-50/60 px-2 text-xs">
@@ -515,22 +523,27 @@ export function ModelEditor({
             <span className="text-muted-foreground">Nothing selected</span>
           )
         ) : null}
-        <select
-          className={`${sel_} w-44 shrink-0`}
-          title="Work level"
-          value={ed.levelId}
-          onChange={(e) => setEd({ levelId: e.target.value })}
-          aria-label="Work level"
-        >
-          {rows.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.name} EL {fmtFtIn(r.z)}
-            </option>
-          ))}
-        </select>
-        <label className={chk} title="Show the work level alone from above, with the walls and posts that carry it">
-          <input type="checkbox" checked={ed.planOnly} onChange={(e) => setEd({ planOnly: e.target.checked })} /> Plan
-        </label>
+        {ed.tool === "load" ? null : (
+          <>
+            <select
+              className={`${sel_} w-44 shrink-0`}
+              title="Work level"
+              value={ed.levelId}
+              onChange={(e) => setEd({ levelId: e.target.value })}
+              aria-label="Work level"
+            >
+              {rows.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} EL {fmtFtIn(r.z)}
+                </option>
+              ))}
+            </select>
+            <label className={chk} title="Show the work level alone from above, with the walls and posts that carry it">
+              <input type="checkbox" checked={ed.planOnly} onChange={(e) => setEd({ planOnly: e.target.checked })} />{" "}
+              Plan
+            </label>
+          </>
+        )}
         {drawing && shape === "area" ? (
           <label className={chk}>
             Span
@@ -685,6 +698,56 @@ export function ModelEditor({
                   onChange={(v) => setEd({ opening: { ...ed.opening, [k]: v } })}
                 />
               ))}
+          </>
+        ) : null}
+        {ed.tool === "load" ? (
+          <>
+            <select
+              className={sel_}
+              value={`${ed.load.kind}${ed.load.part ? " part" : ""}`}
+              aria-label="Load"
+              onChange={(e) =>
+                setEd({
+                  load: {
+                    ...ed.load,
+                    kind: e.target.value === "point" ? "point" : "line",
+                    part: e.target.value === "line part",
+                  },
+                })
+              }
+            >
+              <option value="point">Point load (lb)</option>
+              <option value="line">Line load (plf), whole length</option>
+              <option value="line part">Line load (plf), from – to</option>
+            </select>
+            <input
+              className={`${inp} w-20`}
+              type="number"
+              step="any"
+              aria-label={ed.load.kind === "point" ? "Load (lb)" : "Load (plf)"}
+              placeholder={ed.load.kind === "point" ? "lb" : "plf"}
+              value={ed.load.v || ""}
+              onChange={(e) => setEd({ load: { ...ed.load, v: Number(e.target.value) || 0 } })}
+            />
+            <select
+              className={sel_}
+              value={ed.load.type}
+              aria-label="Load type"
+              onChange={(e) => setEd({ load: { ...ed.load, type: e.target.value as LoadType } })}
+            >
+              {LOAD_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t} {LOAD_NAME[t]}
+                </option>
+              ))}
+            </select>
+            <input
+              className={`${inp} w-32`}
+              aria-label="Name of the load"
+              placeholder="Name: hot tub"
+              value={ed.load.label ?? ""}
+              onChange={(e) => setEd({ load: { ...ed.load, label: e.target.value } })}
+            />
           </>
         ) : null}
         {ed.tool === "dormer" ? (

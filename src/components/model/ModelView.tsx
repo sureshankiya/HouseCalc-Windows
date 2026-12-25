@@ -16,6 +16,8 @@ import type * as T from "three";
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
+import type { BeamLoad } from "@/engine/analysis/beam";
+import type { ExtraLoad } from "@/engine/members/common";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
@@ -73,6 +75,7 @@ import {
   type Target,
 } from "@/lib/modelDraw";
 import { follow } from "@/lib/modelFollow";
+import { loadAxis, placeLoad, takesLoad, xOn } from "@/lib/modelLoads";
 import { cutOpening, openingHost } from "@/lib/modelOpening";
 import { addDormer, addRoofBeams, joinRoofs } from "@/lib/modelRoof";
 import { addSection, levelOf } from "@/lib/modelSetup";
@@ -82,6 +85,7 @@ import {
   alongElement,
   areaBox,
   areaCorners,
+  beamRise,
   buildModel3D,
   type CheckState,
   type Mat,
@@ -385,6 +389,8 @@ export function ModelView({
     return u?.show ? u : undefined;
   }, [editing, lvRows, workRow, workZ, project]);
   const { sheet } = useSheet(under);
+  /** the loads entered on every member are shown */
+  const loading = editing && ed.tool === "load";
   /** the next build of the scene shows the whole plan from above */
   const showSheet = useRef(false);
   /** plan of the work level: its members, and the walls and posts of the level below that carry them */
@@ -457,6 +463,15 @@ export function ModelView({
             "Click where the lower left corner of the copied members goes, or press Enter for the same place on plan.",
           rotate: `Click the point to turn about${ed.turns ? "" : `: the selection turns ${ed.angle}°`}.`,
           opening: "Click a bearing wall where the center of the opening is to be.",
+          load:
+            ed.load.kind === "point"
+              ? "Click the member where the load acts."
+              : ed.load.part
+                ? step(
+                    "Click where the load starts on the beam, wall or joists.",
+                    "Click where it ends. Square to the joists, as a partition, it is a point load on each (Esc: cancel).",
+                  )
+                : "Click the beam, wall or joists to load over the whole length.",
           cut: elev
             ? "Openings in floors and roofs are drawn on the plan or in 3D, not in an elevation."
             : step(
@@ -635,6 +650,29 @@ export function ModelView({
       );
       setEdState((x) => ({ ...x, sel: hit, more: [] }));
       onSelect(l.id);
+      return;
+    }
+    if (ed.tool === "load") {
+      if (!hit)
+        return setEditMsg(
+          ed.load.kind === "point"
+            ? "Click a beam, wall, post, pad footing or joists."
+            : "Click a beam, wall or joists.",
+        );
+      const [from] = pending.current;
+      const more = ed.load.kind === "line" && ed.load.part && !from;
+      pending.current = more ? [at] : [];
+      setNPend(more ? 1 : 0);
+      setEdState((x) => ({ ...x, sel: hit, more: [] }));
+      onSelect(hit.id);
+      if (more) return;
+      let said: string[] = [];
+      const ok = edit((p) => {
+        const r = placeLoad(p, hit, ed.load, from ?? at, from && at);
+        said = [`${r.said}.`, r.note, "Change or delete it in Properties."];
+        return r.project;
+      });
+      if (ok) setEditMsg((x) => [...said, x].filter(Boolean).join(" "));
       return;
     }
     const pts = [...pending.current, at];
@@ -965,6 +1003,8 @@ export function ModelView({
       const { Line2 } = await import("three/examples/jsm/lines/Line2.js");
       const { LineGeometry } = await import("three/examples/jsm/lines/LineGeometry.js");
       const { LineMaterial } = await import("three/examples/jsm/lines/LineMaterial.js");
+      const { LineSegments2 } = await import("three/examples/jsm/lines/LineSegments2.js");
+      const { LineSegmentsGeometry } = await import("three/examples/jsm/lines/LineSegmentsGeometry.js");
       if (disposed) return;
 
       // plan (X, Y, Z up) → three (x, y up, z toward the viewer of the front elevation)
@@ -1366,6 +1406,71 @@ export function ModelView({
         }
       }
 
+      /** arrows by color: shafts in one set of lines, heads in one mesh, however many loads there are */
+      const arrows = new Map<number, { shafts: number[]; heads: { at: T.Vector3; up: boolean; k: number }[] }>();
+      const H = R * 0.14;
+      /** a load as arrows on its member, to the scale of the largest line load; an upward one points up from it */
+      const drawLoad = (
+        l: Omit<BeamLoad, "type">,
+        total: number,
+        tipAt: (x: number) => T.Vector3,
+        wMax: number,
+        col: number,
+        text?: (v: string) => string,
+      ) => {
+        const to = arrows.get(col) ?? { shafts: [], heads: [] };
+        arrows.set(col, to);
+        const arrow = (tip: T.Vector3, h: number, v: number, k: number) => {
+          const tail = tip.clone().addScaledVector(UP, h);
+          to.shafts.push(...tip.toArray(), ...tail.toArray());
+          to.heads.push({ at: v < 0 ? tail : tip, up: v < 0, k });
+          return tail;
+        };
+        if (l.kind === "point") {
+          // longer than a line load, so that the value stands clear of one at the same place
+          const top = arrow(tipAt(l.x ?? 0), H * 1.35, l.P ?? 0, 1.2);
+          if (text) label(text(kips(l.P ?? 0)), top.clone().addScaledVector(UP, sym * 0.8), "", true);
+          return;
+        }
+        const x1 = l.x1 ?? 0;
+        const x2 = l.x2 ?? total;
+        const w1 = l.w1 ?? 0;
+        const w2 = l.kind === "linear" ? (l.w2 ?? w1) : w1;
+        const n = Math.max(2, Math.round(((x2 - x1) / total) * 12));
+        const tops = Array.from({ length: n + 1 }, (_, i) => {
+          const w = w1 + ((w2 - w1) * i) / n;
+          return arrow(tipAt(x1 + ((x2 - x1) * i) / n), Math.max(sym, (Math.abs(w) / wMax) * H), w, 0.7);
+        });
+        tops.slice(1).forEach((q, i) => to.shafts.push(...tops[i].toArray(), ...q.toArray()));
+        if (text)
+          label(
+            text(`${fmt((w1 + w2) / 2, 0)} plf`),
+            tops[Math.floor(tops.length / 2)].clone().addScaledVector(UP, sym * 0.8),
+            "",
+            true,
+          );
+      };
+      const flushLoads = () => {
+        for (const [color, { shafts, heads }] of arrows) {
+          const g = new LineSegmentsGeometry();
+          g.setPositions(shafts);
+          scene.add(new LineSegments2(g, new LineMaterial({ linewidth: 1.6, color })));
+          const mesh = new THREE.InstancedMesh(
+            new THREE.ConeGeometry(sym * 0.4, sym, 10),
+            new THREE.MeshBasicMaterial({ color }),
+            heads.length,
+          );
+          heads.forEach(({ at, up, k }, i) => {
+            dummy.position.copy(at).addScaledVector(UP, (up ? -0.5 : 0.5) * sym * k);
+            dummy.rotation.set(up ? 0 : Math.PI, 0, 0);
+            dummy.scale.set(k, k, k);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(i, dummy.matrix);
+          });
+          scene.add(mesh);
+        }
+      };
+
       if (mode === "physical") {
         const mats = new Map<string, T.Material>();
         const matFor = (color: number, opacity: number) => {
@@ -1439,6 +1544,42 @@ export function ModelView({
           if (m.label) label(labelOf(m), V(m.at).add(new THREE.Vector3(0, 0.4, 0)), active ? "border-blue-600" : "");
         }
         flush();
+        // the loads entered on the members, while they are put on
+        if (editing) {
+          const spots = new Map(locations(project).map((l) => [`${l.id}#${l.k}`, l]));
+          const on = members.flatMap((m) => {
+            const l = (loading || m.id === activeId) && spots.get(`${m.id}#${m.k}`);
+            const extra = l && "extra" in l.m ? (l.m.extra as ExtraLoad[]).filter((e) => e.kind !== "drift") : [];
+            return l && extra.length ? [{ l, m, extra }] : [];
+          });
+          const wMax = Math.max(
+            1,
+            ...on.flatMap(({ extra }) => extra.flatMap((e) => [Math.abs(e.w ?? 0), Math.abs(e.w2 ?? 0)])),
+          );
+          for (const { l, m, extra } of on) {
+            const axis = loadAxis(l);
+            const top = Math.max(
+              ...m.physical
+                .filter((s) => s.mat !== "sheathing" && s.mat !== "gypsum" && s.mat !== "rebar")
+                .map((s) => (s.a[0] === s.b[0] && s.a[1] === s.b[1] ? Math.max(s.a[2], s.b[2]) : s.b[2] + s.d / 2)),
+            );
+            const rise = axis ? beamRise(l.m, axis.T) : 0;
+            const tipAt = (x: number) =>
+              axis
+                ? v3(axis.a[0] + axis.u[0] * x, axis.a[1] + axis.u[1] * x, top - rise * (1 - x / axis.T))
+                : v3(l.a[0], l.a[1], top);
+            for (const e of extra)
+              drawLoad(
+                { ...e, kind: e.kind === "point" ? "point" : "linear", w1: e.w },
+                axis?.T ?? 0,
+                tipAt,
+                wMax,
+                new THREE.Color(LOAD_COLOR[e.type]).getHex(),
+                (v) => `${/^(Point|Line) load$/.test(e.label) ? "" : `${e.label}: `}${v} ${e.type}`,
+              );
+          }
+        }
+        flushLoads();
       } else {
         const colorMats = new Map<number, T.Material>();
         // analytical model: centrelines, surfaces, nodes, supports, releases
@@ -1572,7 +1713,6 @@ export function ModelView({
             ),
           );
           const wMax = Math.max(1, ...ws);
-          const H = R * 0.14;
           for (const m of members) {
             const e = m.analytical.element;
             if (!e) continue;
@@ -1582,54 +1722,20 @@ export function ModelView({
             types.forEach((t, k) => {
               const col = new THREE.Color(LOAD_COLOR[t]).getHex();
               const lift = new THREE.Vector3(0, sym * 0.6 * k, 0);
-              for (const l of e.loads[t] ?? []) {
-                if (l.kind === "point" && l.P !== undefined && l.x !== undefined) {
-                  const tip = V(alongElement(e, l.x)).add(lift);
-                  scene.add(
-                    new THREE.ArrowHelper(
-                      new THREE.Vector3(0, -1, 0),
-                      tip.clone().add(new THREE.Vector3(0, H, 0)),
-                      H,
-                      col,
-                      sym * 1.2,
-                      sym * 0.7,
-                    ),
-                  );
-                  if (tag) label(`P = ${kips(l.P)} ${t}`, tip.clone().add(new THREE.Vector3(0, H + sym, 0)), "", true);
-                  continue;
-                }
-                const x1 = l.x1 ?? 0;
-                const x2 = l.x2 ?? e.total;
-                const w1 = l.w1 ?? 0;
-                const w2 = l.kind === "linear" ? (l.w2 ?? w1) : w1;
-                const n = Math.max(2, Math.round(((x2 - x1) / e.total) * 12));
-                const tops: T.Vector3[] = [];
-                for (let i = 0; i <= n; i++) {
-                  const x = x1 + ((x2 - x1) * i) / n;
-                  const w = w1 + ((w2 - w1) * i) / n;
-                  const h = Math.max(sym, (Math.abs(w) / wMax) * H);
-                  const tip = V(alongElement(e, x)).add(lift);
-                  const tail = tip.clone().add(new THREE.Vector3(0, h, 0));
-                  tops.push(tail);
-                  scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, -1, 0), tail, h, col, sym * 0.7, sym * 0.45));
-                }
-                scene.add(
-                  new THREE.Line(
-                    new THREE.BufferGeometry().setFromPoints(tops),
-                    new THREE.LineBasicMaterial({ color: col }),
-                  ),
+              for (const l of e.loads[t] ?? [])
+                drawLoad(
+                  l,
+                  e.total,
+                  (x) => V(alongElement(e, x)).add(lift),
+                  wMax,
+                  col,
+                  tag
+                    ? (v) => `${l.kind === "point" ? "P = " : active && l.label ? `${l.label}: ` : ""}${v} ${t}`
+                    : undefined,
                 );
-                const wm = (w1 + w2) / 2;
-                if (tag)
-                  label(
-                    `${active && l.label ? `${l.label}: ` : ""}${fmt(wm, 0)} plf ${t}`,
-                    tops[Math.floor(tops.length / 2)].clone().add(new THREE.Vector3(0, sym * 0.8, 0)),
-                    "",
-                    true,
-                  );
-              }
             });
           }
+          flushLoads();
         }
 
         // results diagrams
@@ -2148,8 +2254,8 @@ export function ModelView({
       band.visible = false;
       band.renderOrder = 10;
       scene.add(band);
-      const snapAt = (e: PointerEvent, z = workZ) => {
-        const q = planAt(e, z);
+      /** free: a place on a member, not in line with the point before */
+      const snapAt = (e: PointerEvent, z = workZ, q = planAt(e, z), free = false) => {
         if (!q) return undefined;
         // 12 px in plan feet at the current zoom
         const tol = (viewHeight() / Math.max(renderer.domElement.clientHeight, 1)) * 12;
@@ -2164,7 +2270,7 @@ export function ModelView({
             (under && sheetSnap(under, lines, q, tol, s.ed.tool === "sheetScale")) ?? { at: q, kind: "plan point" }
           );
         return snapPoint(s.project, q, tol, {
-          from: pend[pend.length - 1],
+          from: free ? undefined : pend[pend.length - 1],
           // ortho keeps lines and moves square to the grid; an area's second corner is diagonal by nature
           ortho: s.ed.ortho && s.ed.tool !== "measure" && !placing && !areaTool(s),
           plan: under?.snap && !placing ? (at) => sheetSnap(under, lines, at, tol) : undefined,
@@ -2282,6 +2388,23 @@ export function ModelView({
         const at = l && (onLine(e, l.a, l.b)?.at ?? planAt(e, l.z));
         return l && at ? { hit, l, at } : undefined;
       };
+      /** load: the member it goes on and the place on it; the second point is on the member of the first */
+      const loadUnder = (e: PointerEvent) => {
+        const { project: p, ed: d } = editRef.current;
+        const takes = (id: string) => p.members.some((m) => m.id === id && takesLoad(m, d.load.kind));
+        const hit = pending.current.length
+          ? d.sel
+          : // the selected member first, then a beam under the joists it carries
+            (hitOf(e, (id) => id === d.sel?.id && takes(id)) ??
+            hitOf(e, (id) => takes(id) && shapeOfMember(p, id) !== "area") ??
+            hitOf(e, takes));
+        const l = hit && locations(p).find((x) => sameLoc(x, hit));
+        if (!l) return undefined;
+        const area = shapeOfMember(p, l.id) === "area";
+        const q = STANDING.has(l.m.kind) ? (onLine(e, l.a, l.b)?.at ?? planAt(e, l.z)) : planAt(e, l.z);
+        const at = snapAt(e, l.z, q, !area || !!l.m.plan?.angle)?.at;
+        return at ? { hit: { id: l.id, k: l.k }, l, at } : undefined;
+      };
       /** extend / trim: the grid line, member or side of a framing area under the pointer */
       const lineUnder = (e: PointerEvent): { a: P2; b: P2; z: number; name: string } | undefined => {
         const { project: p } = editRef.current;
@@ -2394,6 +2517,34 @@ export function ModelView({
             setBand([at(x1, sill), at(x1 + width, sill), at(x1 + width, head), at(x1, head), at(x1, sill)]);
             const [x, y] = at(x1, head);
             mark([x, y], z + head, `${fmtFtIn(width)} wide, ${fmtFtIn(x1)} from the start`);
+            render();
+          });
+          return;
+        }
+        if (s.ed.tool === "load") {
+          cancelAnimationFrame(hoverFrame);
+          hoverFrame = requestAnimationFrame(() => {
+            const c = e.buttons ? undefined : loadUnder(e);
+            hover(c && e, c?.hit);
+            if (!c) return unmark();
+            const [from] = pending.current;
+            const axis = loadAxis(c.l);
+            const { kind, part } = s.ed.load;
+            const on = (q: P2): P2 => {
+              const x = axis ? xOn(axis, q) : 0;
+              return axis ? [axis.a[0] + axis.u[0] * x, axis.a[1] + axis.u[1] * x] : c.l.a;
+            };
+            const area = shapeOfMember(s.project, c.l.id) === "area";
+            setBand(from ? (area ? [from, c.at] : [on(from), on(c.at)]) : [], c.l.z);
+            let text = `Start at ${fmtFtIn(axis ? xOn(axis, c.at) : 0)}`;
+            if (kind === "point" || !part || from)
+              try {
+                text = placeLoad(s.project, c.hit, s.ed.load, from ?? c.at, from && c.at).said;
+              } catch (err) {
+                text = err instanceof Error ? err.message : String(err);
+              }
+            if (tip.current) tip.current.style.display = "none";
+            mark(area ? c.at : on(c.at), c.l.z, text);
             render();
           });
           return;
@@ -2553,8 +2704,9 @@ export function ModelView({
             pending.current = [g.a, g.b];
             setNPend(1);
             onMove(e);
-          } else if (s.ed.tool === "divide" || s.ed.tool === "opening" || s.ed.tool === "trim") {
-            const c = { divide: cutUnder, opening: wallUnder, trim: memberUnder }[s.ed.tool](e);
+          } else if (["divide", "opening", "trim", "load"].includes(s.ed.tool)) {
+            const under = { divide: cutUnder, opening: wallUnder, trim: memberUnder, load: loadUnder };
+            const c = under[s.ed.tool as keyof typeof under](e);
             s.pick(c?.at ?? [0, 0], c?.hit);
           } else if (s.ed.tool === "offset") s.pick(planAt(e), undefined);
           else s.pick(snapAt(e)?.at, undefined, false, zAt(e));
@@ -2636,6 +2788,7 @@ export function ModelView({
     sheet,
     ed.sel,
     ed.more,
+    loading,
     frame,
   ]);
 
@@ -2738,7 +2891,7 @@ export function ModelView({
             { row: "Select same", items: same },
             { items: [{ label: "Copy to another level or project", keys: "Ctrl+C", go: copy }, pasteIt] },
             { row: "", items: (["move", "copy", "offset", "mirror", "rotate"] as const).map(tool) },
-            { row: "", items: (["trim", "divide", "joint"] as const).map(tool) },
+            { row: "", items: (["trim", "divide", "joint", "load"] as const).map(tool) },
           ]
         : onProject
           ? [{ items: [{ label: "Edit model", go: () => onEditing(true) }] }]

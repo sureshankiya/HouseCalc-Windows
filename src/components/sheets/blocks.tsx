@@ -3,7 +3,7 @@
 import { useContext } from "react";
 import type React from "react";
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
-import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
+import { LOAD_TYPES } from "@/engine/core/loads";
 import { provenanceLabel, type AssumptionEntry } from "@/engine/core/provenance";
 import type { Check } from "@/engine/design/wood";
 import type { LoadLine, MemberReaction, MemberResultBase } from "@/engine/members";
@@ -23,16 +23,8 @@ import {
   TR,
   eq,
 } from "../report/primitives";
+import { LOAD_NAME } from "../report/diagramColors";
 import { DESIGN_AID, f0, f2, f3, rich, unitOf } from "./common";
-
-const TYPE_NAME: Record<LoadType, string> = {
-  D: "Dead",
-  L: "Live",
-  Lr: "Roof live",
-  S: "Snow",
-  W: "Wind",
-  E: "Seismic",
-};
 
 /** "325.2 plf from 0.00 ft to 3.00 ft", "214 lb at 3.00 ft" → where it acts */
 const PLACED = /^-?[\d.,]+ (?:plf|lb) ((?:from|at) .+)$/;
@@ -105,7 +97,7 @@ export function LoadLines({ lines: all, title = "Applied loading" }: { lines: Lo
           }
           expr={
             <>
-              {TYPE_NAME[l.type]}: {rich(l.expr)}
+              {LOAD_NAME[l.type]}: {rich(l.expr)}
               {eq(
                 `${fmt(l.value, l.unit === "lb" || l.unit === "lb-ft" ? 0 : 2)} ${l.unit === "plf" ? "lb/ft" : l.unit}`,
               )}

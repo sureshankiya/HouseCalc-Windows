@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { designProject } from "@/engine/project/design";
 import { newProject } from "@/engine/project/example";
-import { projectSchema, type BeamSpec, type JoistSpec, type Project } from "@/engine/project/schema";
+import { projectSchema, type BeamSpec, type JoistSpec, type Project, type WallSpec } from "@/engine/project/schema";
 import { sectionOptions } from "@/lib/autosize";
 import { findLoadPath } from "@/lib/loadPath";
 import { clipOf, pasteClip } from "@/lib/modelClip";
-import { drawOn, extendTo, type DrawSettings } from "@/lib/modelDraw";
+import { addOpening, drawOn, extendTo, type DrawSettings } from "@/lib/modelDraw";
 import { gridsFromSpacings, levelRows, locations, setLevelElevation, type P2 } from "@/lib/modelEdit";
 import { follow } from "@/lib/modelFollow";
+import { placeLoad } from "@/lib/modelLoads";
 import { groupRefs, offsetGroup, setGroup } from "@/lib/modelGroup";
 
 const blank = (): Project => {
@@ -125,6 +126,54 @@ describe("copy and paste", () => {
     expect(r.project.members.every((m) => m.plan!.also?.length === 1)).toBe(true);
     expect(r.refs.every((x) => x.k === 1)).toBe(true);
     expect(() => pasteClip(p, clip, "L1", levelRows(p), "typical")).toThrow(/there already/);
+  });
+});
+
+describe("loads placed by a click", () => {
+  let p0 = put(blank(), "wall", [0, 0], [14, 0], on("L1", 0));
+  p0 = put(p0, "wall", [0, 12], [14, 12], on("L1", 0));
+  p0 = put(p0, "beam", [14, 12], [14, 0], on("RF", 10));
+  p0 = put(p0, "joist", [0, 0], [14, 12], on("RF", 10, { dir: "Y" }));
+  p0 = put(p0, "post", [14, 0], undefined, on("L1", 0));
+  const [wall, , beam, joist, post] = p0.members.map((m) => ({ id: m.id, k: 0 }));
+  const L = (kind: "point" | "line", v = 300) => ({ kind, v, type: "L" as const, label: "Tub" });
+  const extra = (p: Project, id: string) =>
+    (p.members.find((m) => m.id === id) as BeamSpec).extra.map(({ kind, P, x, w, x1, x2 }) =>
+      Object.fromEntries(Object.entries({ kind, P, x, w, x1, x2 }).filter(([, v]) => v !== undefined)),
+    );
+  it("measures from the first end of the member, whichever way it is drawn", () => {
+    const r = placeLoad(p0, beam, L("point", 1200), [14.4, 9]);
+    expect(extra(r.project, beam.id)).toEqual([{ kind: "point", P: 1200, x: 3 }]);
+    expect(r.said).toBe("1,200 lb L on B-1, 3′-0″ from its start");
+    expect(extra(placeLoad(p0, beam, L("line"), [14, 9]).project, beam.id)).toEqual([{ kind: "line", w: 300 }]);
+    expect(extra(placeLoad(p0, beam, L("line"), [14, 2], [14, 12]).project, beam.id)).toEqual([
+      { kind: "line", w: 300, x2: 10 },
+    ]);
+  });
+  it("puts a partition across the joists on each of them, and one along them on a joist", () => {
+    const s = (p0.members.find((m) => m.id === joist.id) as JoistSpec).spacing;
+    const r = placeLoad(p0, joist, L("line", 90), [2, 5], [13, 5]);
+    expect(extra(r.project, joist.id)).toEqual([{ kind: "point", P: (90 * s) / 12, x: 5 }]);
+    expect(r.said).toBe(`${(90 * s) / 12} lb L on each member of FJ-1 (90 plf × ${s}″), 5′-0″ from its start`);
+    expect(extra(placeLoad(p0, joist, L("line", 90), [2, 3], [2, 8]).project, joist.id)).toEqual([
+      { kind: "line", w: 90, x1: 3, x2: 8 },
+    ]);
+    expect(() => placeLoad(p0, joist, L("line"), [2, 2], [8, 8])).toThrow(/along the members/);
+  });
+  it("gives a point load on a stud wall its studs, but not over a window: the header takes it there", () => {
+    const packs = (p: Project) => (p.members.find((m) => m.id === wall.id) as WallSpec).packs.map((k) => k.x);
+    const r = placeLoad(p0, wall, L("point", 2000), [5, 0]).project;
+    expect(packs(r)).toContain(5);
+    expect(designProject(r).outcomes.get(wall.id)?.error).toBeUndefined();
+    const open = addOpening(p0, wall, 5, { type: "window", width: 4, head: 6.875, sill: 3 }).project;
+    const over = placeLoad(open, wall, L("point", 2000), [5, 0]).project;
+    expect(packs(over)).toEqual(packs(open));
+    expect(designProject(over).outcomes.get(wall.id)?.error).toBeUndefined();
+  });
+  it("puts it on top of a post, and refuses what has no place for it", () => {
+    expect(extra(placeLoad(p0, post, L("point"), [14, 0]).project, post.id)).toEqual([{ kind: "point", P: 300, x: 0 }]);
+    expect(() => placeLoad(p0, post, L("line"), [14, 0])).toThrow(/takes no line load/);
+    expect(() => placeLoad(p0, beam, L("point", 0), [14, 3])).toThrow(/Enter the load/);
   });
 });
 

@@ -10,7 +10,7 @@ import type { MemberSpec, Project } from "@/engine/project/schema";
 import { lateralFromModel, ownShearWalls, takeLateral } from "./lateralModel";
 import { autoLink, placedLinks, unlinked, type RawHit } from "./loadPath";
 import { lengthChecks, setLengthFromModel, type LengthCheck } from "./modelEdit";
-import { addPacks } from "./modelBuilder";
+import { addPacks, overOpening } from "./modelBuilder";
 import { ownMark } from "./modelDraw";
 import { followRoofs } from "./modelRoof";
 
@@ -62,12 +62,14 @@ export function isConnected(p: Project): boolean {
   return v;
 }
 
-/** a stud pack made here whose beam or post has moved away */
+/** a stud pack made here whose beam or post has moved away, or that a door or window has taken the place of */
 const stale = (m: MemberSpec, before: MemberSpec | undefined) => {
   if (m.kind !== "wall" || before?.kind !== "wall") return undefined;
   const loaded = (w: typeof m, x: number) => w.links.some((l) => l.kind === "point" && Math.abs((l.x ?? 0) - x) <= 1);
   const packs = m.packs.filter(
-    (k) => !/^\(\d+\) studs under /.test(k.label ?? "") || loaded(m, k.x) || !loaded(before, k.x),
+    (k) =>
+      !/^\(\d+\) studs under /.test(k.label ?? "") ||
+      (!overOpening(m, k.x) && (loaded(m, k.x) || !loaded(before, k.x))),
   );
   return packs.length < m.packs.length ? { ...m, packs } : undefined;
 };

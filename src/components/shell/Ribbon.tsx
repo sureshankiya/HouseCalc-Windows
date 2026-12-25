@@ -30,9 +30,22 @@ export function RibbonTabs<K extends string>({
   );
 }
 
-export function RibbonGroup({ name, children }: { name: string; children: ReactNode }) {
+export function RibbonGroup({
+  name,
+  children,
+  extra,
+}: {
+  name: string;
+  children: ReactNode;
+  /** its commands are elsewhere on the screen too: left out where the ribbon would not fit */
+  extra?: boolean;
+}) {
   return (
-    <div role="group" aria-label={name} className="flex shrink-0 flex-col border-r border-border px-2 last:border-r-0">
+    <div
+      role="group"
+      aria-label={name}
+      className={`shrink-0 flex-col border-r border-border px-1.5 last:border-r-0 ${extra ? "hidden min-[1540px]:flex" : "flex"}`}
+    >
       <div className="flex flex-1 items-stretch gap-0.5">{children}</div>
       <div className="pt-0.5 text-center text-[10px] leading-none text-muted-foreground">{name}</div>
     </div>

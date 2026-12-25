@@ -173,6 +173,10 @@ function close(
   ];
 }
 
+/** over a door or window: its header takes a point load to the jack studs */
+export const overOpening = (w: WallSpec, x: number) =>
+  w.openings.some((o) => o.jacks && x > o.x1 + 1e-6 && x < o.x2 - 1e-6);
+
 /**
  * Stud packs under point loads on stud walls (the wall design needs one within 1 ft of each). relinked: the
  * links between the members on the model are taken again from the geometry afterwards.
@@ -188,11 +192,11 @@ export function addPacks(p: Project, ids?: string[], relinked = false): { projec
     );
     if (jambLinked) return m;
     const add: { x: number; studs: number; label: string }[] = [];
-    for (const l of m.links)
+    for (const l of [...m.links, ...m.extra])
       if (l.kind === "point") {
         const x = l.x ?? 0;
-        if ([...m.packs, ...add].some((k) => Math.abs(k.x - x) <= 1)) continue;
-        const src = p.members.find((s) => s.id === l.sourceId)?.mark ?? "";
+        if (overOpening(m, x) || [...m.packs, ...add].some((k) => Math.abs(k.x - x) <= 1)) continue;
+        const src = "sourceId" in l ? (p.members.find((s) => s.id === l.sourceId)?.mark ?? "") : l.label;
         add.push({ x: r3(x), studs: 2, label: `(2) studs under ${src}` });
         packs.push(`${m.mark}: (2) stud pack at ${r3(x)} ft under ${src}`);
       }
