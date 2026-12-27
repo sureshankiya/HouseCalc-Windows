@@ -82,6 +82,41 @@ describe("beam solver — closed-form checks", () => {
   });
 });
 
+describe("beam solver — supports with rotational stiffness", () => {
+  const [L, w, EI] = [20, 1000, 3e10]; // ft, plf, lb-in²
+  const load = [{ type: "D" as const, kind: "udl" as const, x1: 0, x2: L, w1: w }];
+
+  it("simple span with a spring k at each end: M = w L² / 12 / (1 + 2 E I / k L)", () => {
+    const k = 5e8; // lb-in per radian
+    const a = analyseBeam({ spans: [L], springs: [k, k] }, EI, load).byType.D;
+    const M = (w * L * L) / 12 / (1 + (2 * EI) / (k * L * 12));
+    expect(Math.min(...a.M)).toBeCloseTo(-M, 2);
+    expect(Math.max(...a.M)).toBeCloseTo((w * L * L) / 8 - M, 1);
+    expect(a.Mr[0]).toBeCloseTo(M, 2);
+    expect(a.Mr[1]).toBeCloseTo(-M, 2);
+    expect(a.R[0]).toBeCloseTo((w * L) / 2, 4);
+  });
+
+  it("two spans, one loaded: the moment steps at the middle support by its couple", () => {
+    const k = 4e8;
+    const a = analyseBeam({ spans: [L, L], springs: [0, k, 0] }, EI, load);
+    const at = a.x.flatMap((x, i) => (x === L ? [i] : []));
+    const [left, right] = at.map((i) => a.byType.D.M[i]);
+    // slope-deflection, far ends pinned: 3 E I / L from each span and k share the fixed-end moment w L² / 8
+    const span = (3 * EI) / (L * 12);
+    const FEM = (w * L * L) / 8;
+    expect(right).toBeCloseTo((-FEM * span) / (2 * span + k), 2);
+    expect(left).toBeCloseTo((-FEM * (span + k)) / (2 * span + k), 2);
+    expect(left - right).toBeCloseTo(a.byType.D.Mr[1], 4);
+  });
+
+  it("very stiff springs are fixed ends, none are simple supports", () => {
+    const M = (g: object) => Math.min(...analyseBeam({ spans: [L], ...g }, EI, load).byType.D.M);
+    expect(M({ springs: [1e16, 1e16] })).toBeCloseTo(M({ fixedLeft: true, fixedRight: true }), 1);
+    expect(M({ springs: [0, 0] })).toBeCloseTo(0, 2);
+  });
+});
+
 describe("beam solver — mesh robustness", () => {
   it("keeps supports on nodes when spans carry round-off (e.g. 16 ft + 2 × 1/12 ft)", () => {
     for (const L of [16 + 1 / 12 + 1 / 12, 0.1 + 0.2, 14.000000000000002, 19 + 2 / 3]) {

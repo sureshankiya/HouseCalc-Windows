@@ -11,6 +11,7 @@ import type { FrameLevel } from "@/lib/etabs";
 import { CAST_NOTES, castTables } from "@/lib/frameConcrete";
 import { CASE_IDS, lateralNotes, lateralTables, type LateralTable } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
+import { designBars, type BarChoice } from "@/lib/autosize";
 import { soilNotes, soilTables, subgrade } from "@/lib/frameSoil";
 import { NumberInput } from "../editors/fields";
 import { ExchangePanel } from "./ExchangePanel";
@@ -60,6 +61,16 @@ export function FramePanel({
       Include in calculation package
     </label>
   ) : null;
+  const [bars, setBars] = useState<{ step?: string; choices?: BarChoice[] }>({});
+  const design = async () => {
+    setBars({ step: "Designing the reinforcement…" });
+    const { members, choices } = await designBars(project, (i, n) =>
+      setBars({ step: `Designing the reinforcement: member ${i + 1} of ${n}` }),
+    );
+    const by = new Map(members.map((m) => [m.id, m]));
+    onProject?.((p) => ({ ...p, members: p.members.map((m) => by.get(m.id) ?? m) }));
+    setBars({ choices });
+  };
   const { ks, source } = subgrade(project);
   const springs = onProject ? (
     <span className="inline-flex items-center gap-1">
@@ -272,6 +283,44 @@ export function FramePanel({
             </table>
           ) : tab === "concrete" ? (
             <div className="space-y-2">
+              {onProject ? (
+                <div className="space-y-1 text-xs">
+                  <button type="button" className={btn} disabled={!!bars.step} onClick={() => void design()}>
+                    Design reinforcement
+                  </button>{" "}
+                  <span role="status" className="text-muted-foreground">
+                    {bars.step ??
+                      "Picks the fewest bars and the widest stirrups and ties that pass, with the sections and bar sizes as they are. Undo takes it back."}
+                  </span>
+                  {bars.choices?.length ? (
+                    <table className="w-full border-collapse">
+                      <thead>
+                        <tr>
+                          {["Member", "Before", "Designed", "D/C"].map((h) => (
+                            <th key={h} className={th}>
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bars.choices.map((c) => (
+                          <tr key={c.id} className={row(c.id)} onClick={() => onSelect(c.id)}>
+                            <td className={cell}>{c.mark}</td>
+                            <td className={cell}>{c.before ?? "—"}</td>
+                            <td className={cell}>
+                              {c.after ?? (
+                                <b>No bars of this size carry it: a larger section or larger bars are needed</b>
+                              )}
+                            </td>
+                            <td className={cell}>{c.ratio === undefined ? "—" : fmt(c.ratio, 2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : null}
+                </div>
+              ) : null}
               {castTables(frame.concrete!).map(table)}
               <ul className="list-disc pl-5 text-xs">
                 {CAST_NOTES.map((n) => (

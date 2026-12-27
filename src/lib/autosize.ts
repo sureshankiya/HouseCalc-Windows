@@ -8,7 +8,9 @@ import { TJI_SERIES, tjiDepths } from "@/engine/data/ijoist";
 import { GLULAM_WIDTHS, PSL_WIDTHS, sawnDressed, SCL_DEPTHS } from "@/engine/data/sections";
 
 import { steelShape, W_SHAPES, HSS_NAMES } from "@/engine/data/steel";
+import { castWith } from "@/engine/project/castJoints";
 import { dependencies, designProject } from "@/engine/project/design";
+import { barsPerLayer } from "@/engine/members/concreteFrame";
 import { bar } from "@/engine/design/concrete";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { analyseFrame } from "./frameModel";
@@ -338,12 +340,16 @@ function upstream(p: Project, m: MemberSpec): Project {
   const keep = new Set([m.id]);
   const stack = [m.id];
   while (stack.length)
-    for (const d of dependencies(byId.get(stack.pop()!)!))
+    for (const d of dependencies(byId.get(stack.pop()!)!, p))
       if (byId.has(d) && !keep.has(d)) {
         keep.add(d);
         stack.push(d);
       }
-  const members = p.members.filter((x) => keep.has(x.id));
+  // the columns under a concrete beam cast with them restrain it: without what they carry
+  const under = new Set([...keep].flatMap((id) => castWith(p, byId.get(id)!)).filter((id) => !keep.has(id)));
+  const members = p.members.flatMap((x) =>
+    keep.has(x.id) ? [x] : under.has(x.id) ? [{ ...x, links: [] } as MemberSpec] : [],
+  );
   // the plan size, roof height and slope stay: the roof wind reads them
   return members.some((x) => LATERAL.has(x.kind))
     ? p
@@ -442,6 +448,92 @@ export async function sizeFailing(
     out.push({ id: m.id, mark: m.mark, now: r?.callout, before: r?.governing.ratio, option });
   }
   return out;
+}
+
+type RcBeam = Extract<MemberSpec, { kind: "concreteBeam" }>;
+type RcColumn = Extract<MemberSpec, { kind: "concreteColumn" }>;
+export interface BarChoice {
+  id: string;
+  mark: string;
+  before?: string;
+  after?: string;
+  /** D/C with the new bars; undefined: no bars of this size carry it in this section */
+  ratio?: number;
+}
+
+/** the checks that fail with a member as given (undefined: it has no design), designed with what it takes load from */
+function failsOf(p: Project, m: MemberSpec) {
+  const sub = upstream(p, m);
+  const r = designProject({ ...sub, members: sub.members.map((x) => (x.id === m.id ? m : x)) }).outcomes.get(
+    m.id,
+  )?.result;
+  return r && { r, names: r.checks.filter((c) => !c.pass).map((c) => c.name) };
+}
+const upTo = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+
+/** fewest bars top and bottom, in two layers at most, and the widest stirrups to the whole inch */
+function beamBars(p: Project, m: RcBeam): RcBeam | undefined {
+  const free = (q: RcBeam, what: RegExp) => !(failsOf(p, q)?.names ?? [""]).some((n) => !n || what.test(n));
+  const most = (size: string) => Math.min(12, 2 * barsPerLayer(m.b, m.cover, bar(m.stirrup.size).d, bar(size).d));
+  const bottom = upTo(2, most(m.bottom.size)).find((count) =>
+    free({ ...m, bottom: { ...m.bottom, count } }, /positive moment/),
+  );
+  const top = upTo(2, most(m.top.size)).find((count) => free({ ...m, top: { ...m.top, count } }, /negative moment/));
+  if (!bottom || !top) return undefined;
+  const wide = upTo(3, 12).reverse();
+  // more bottom bars than bending needs where the deflection asks for them
+  for (const count of upTo(bottom, most(m.bottom.size))) {
+    const at = (end: number, rest: number): RcBeam => ({
+      ...{ ...m, bottom: { ...m.bottom, count }, top: { ...m.top, count: top } },
+      stirrup: { ...m.stirrup, end, rest },
+    });
+    const rest = wide.find((s) => free(at(s, s), /spacing, balance/));
+    const end = rest && wide.find((s) => s <= rest && free(at(s, rest), /./));
+    if (end) return at(end, rest);
+  }
+  return undefined;
+}
+
+/** fewest bars, of the arrangements with as many the one with the lowest D/C */
+function columnBars(p: Project, m: RcColumn): RcColumn | undefined {
+  const spacing = Math.floor(Math.min(16 * bar(m.bars.size).d, 48 * bar(m.ties.size).d, m.b, m.h));
+  const sets = upTo(2, 6).flatMap((nb) => upTo(2, 6).map((nh) => ({ nb, nh, n: 2 * nb + 2 * (nh - 2) })));
+  for (const n of [...new Set(sets.map((s) => s.n))].sort((a, b) => a - b)) {
+    const ok = sets
+      .filter((s) => s.n === n)
+      .flatMap(({ nb, nh }) => {
+        const q: RcColumn = { ...m, bars: { ...m.bars, nb, nh }, ties: { ...m.ties, spacing } };
+        const d = failsOf(p, q);
+        return d && !d.names.length ? [{ q, ratio: d.r.governing.ratio }] : [];
+      });
+    if (ok.length) return ok.reduce((a, b) => (b.ratio < a.ratio ? b : a)).q;
+  }
+  return undefined;
+}
+
+/**
+ * The reinforcement of the new concrete beams and columns, each with the bar sizes and the section it has. Bars do not
+ * change the stiffness, so the members are independent of each other.
+ */
+export async function designBars(
+  p: Project,
+  onStep: (done: number, of: number) => void = () => {},
+): Promise<{ members: MemberSpec[]; choices: BarChoice[] }> {
+  const todo = p.members.filter(
+    (m): m is RcBeam | RcColumn => m.status === "new" && (m.kind === "concreteBeam" || m.kind === "concreteColumn"),
+  );
+  const members: MemberSpec[] = [];
+  const choices: BarChoice[] = [];
+  for (const [i, m] of todo.entries()) {
+    onStep(i, todo.length);
+    await new Promise((r) => setTimeout(r)); // let the page draw between members
+    const q = m.kind === "concreteBeam" ? beamBars(p, m) : columnBars(p, m);
+    const after = q && failsOf(p, q)?.r;
+    const before = failsOf(p, m)?.r.callout;
+    choices.push({ id: m.id, mark: m.mark, before, after: after?.callout, ratio: after?.governing.ratio });
+    if (q) members.push(q);
+  }
+  return { members, choices };
 }
 
 type Strip = Extract<MemberSpec, { kind: "footing" }>;

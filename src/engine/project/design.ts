@@ -94,6 +94,7 @@ import {
 } from "../members/steel";
 import { designTransfer, type TransferDemand, type TransferResult } from "../members/transfer";
 import { designUplift, type UpliftResult } from "../members/uplift";
+import { castWith, jointCouples, restraintOf } from "./castJoints";
 import type { DiaphragmSpec, MemberSpec, Project, ShearPanelSpec, ShearWallSpec, TransferSpec } from "./schema";
 
 export type AnyResult =
@@ -212,8 +213,10 @@ export function contextOf(p: Project): DesignContext {
   };
 }
 
-export function dependencies(m: MemberSpec): string[] {
+/** p: with the beams cast with a concrete column, which give it their couples */
+export function dependencies(m: MemberSpec, p?: Project): string[] {
   const ids = new Set(m.links.map((l) => l.sourceId));
+  if (p?.rigidConcrete && m.kind === "concreteColumn") for (const id of castWith(p, m)) ids.add(id);
   if (m.kind === "ceilingJoist" && m.tensionFrom) ids.add(m.tensionFrom);
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
@@ -230,12 +233,12 @@ export function dependencies(m: MemberSpec): string[] {
 }
 
 /** Kahn ordering; members in cycles are returned separately. */
-export function designOrder(members: MemberSpec[]): { order: string[]; circular: string[] } {
+export function designOrder(members: MemberSpec[], p?: Project): { order: string[]; circular: string[] } {
   const byId = new Map(members.map((m) => [m.id, m]));
   const indeg = new Map<string, number>();
   const users = new Map<string, string[]>();
   for (const m of members) {
-    const deps = dependencies(m).filter((d) => byId.has(d));
+    const deps = dependencies(m, p).filter((d) => byId.has(d));
     indeg.set(m.id, deps.length);
     for (const d of deps) users.set(d, [...(users.get(d) ?? []), m.id]);
   }
@@ -532,6 +535,19 @@ let designedFor = "";
 /** results kept: some passes of a large model, so that an edit of it does not design it all again */
 let keep = 1000;
 
+/** concrete cast together: what a beam gets from its columns, and a column from its beams */
+const castOf = (p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>) =>
+  !p.rigidConcrete
+    ? undefined
+    : m.kind === "concreteBeam"
+      ? { restraint: restraintOf(p, m), joints: undefined }
+      : m.kind === "concreteColumn"
+        ? {
+            restraint: undefined,
+            joints: jointCouples(p, m, (id, k) => outcomes.get(id)?.result?.reactions[k]?.couple),
+          }
+        : undefined;
+
 function designMember(
   p: Project,
   ctx: DesignContext,
@@ -541,10 +557,11 @@ function designMember(
   lateral: LateralResult | undefined,
 ): AnyResult {
   const alone = isAlone(m);
-  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked]) : "";
+  const cast = castOf(p, m, outcomes);
+  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked, cast]) : "";
   const known = alone ? designed.get(key) : undefined;
   if (known) return known;
-  const r = designOne(p, ctx, m, linked, outcomes, lateral);
+  const r = designOne(p, ctx, m, linked, outcomes, lateral, cast);
   markExisting(m, r);
   markPending(m, r);
   if (alone) {
@@ -561,6 +578,7 @@ function designOne(
   linked: ExtraLoad[],
   outcomes: Map<string, DesignOutcome>,
   lateral: LateralResult | undefined,
+  cast: ReturnType<typeof castOf>,
 ): AnyResult {
   if ("extra" in m && m.extra.some((e) => e.kind === "drift") && !DRIFT_KINDS.has(m.kind))
     throw new Error(`${m.mark}: snow drift loads apply to joists, I-joists, beams, steel beams and walls only`);
@@ -840,12 +858,15 @@ function designOne(
     case "connection":
       return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "concreteBeam":
-      return designConcreteBeam(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+      return designConcreteBeam(ctx, {
+        ...{ ...m, ...cast },
+        ...{ fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] },
+      });
     case "concreteSlab":
       return designConcreteSlab(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
     case "concreteColumn":
       return designConcreteColumn(ctx, {
-        ...m,
+        ...{ ...m, ...cast },
         fy: p.criteria.concrete.fy,
         fcFooting: p.criteria.concrete.fc,
         extra: [...m.extra, ...linked],
@@ -1142,7 +1163,7 @@ export function designProject(p: Project, onMember?: (n: number, of: number) => 
       lateralError = e instanceof Error ? e.message : String(e);
     }
   }
-  const { order, circular } = designOrder(p.members);
+  const { order, circular } = designOrder(p.members, p);
   const run = () => {
     const byId = new Map(p.members.map((m) => [m.id, m]));
     const outcomes = new Map<string, DesignOutcome>();
@@ -1151,7 +1172,7 @@ export function designProject(p: Project, onMember?: (n: number, of: number) => 
     for (const id of order) {
       const m = byId.get(id)!;
       onMember?.(outcomes.size + 1, order.length);
-      const o: DesignOutcome = { spec: m, dependsOn: dependencies(m), linked: [] };
+      const o: DesignOutcome = { spec: m, dependsOn: dependencies(m, p), linked: [] };
       outcomes.set(id, o);
       try {
         o.linked = linkLoads(p, m, outcomes);
@@ -1169,7 +1190,7 @@ export function designProject(p: Project, onMember?: (n: number, of: number) => 
       const m = byId.get(id)!;
       outcomes.set(id, {
         spec: m,
-        dependsOn: dependencies(m),
+        dependsOn: dependencies(m, p),
         linked: [],
         error: "Circular load path — this member is loaded by a member it supports",
       });

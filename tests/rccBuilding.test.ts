@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { designProject } from "@/engine/project/design";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { combineCases, frameCombos } from "@/lib/frameLateral";
+import { designBars } from "@/lib/autosize";
 import { analyseFrame, statics, type FrameResult } from "@/lib/frameModel";
 import { toEtabs } from "@/lib/etabs";
 import { readStaad, toSap2000, toStaad } from "@/lib/interop";
@@ -45,13 +46,14 @@ describe("one-story concrete building", () => {
       near(b.hog.demand, hog);
       near(b.shear.demand, V);
     }
-    near(beam("CB-1").hog.capacity, 159710);
-    near(beam("CB-1").shear.capacity, 45310);
+    near(beam("CB-1").hog.capacity, 130331);
+    near(beam("CB-1").sag.capacity, 67728);
+    near(beam("CB-1").shear.capacity, 42173);
     for (const [mark, P, Mx, My, phiM, ratio] of [
-      ["CC-1", 14169, 1879, 21658, 89695, 0.262],
-      ["CC-2", 25713, 2229, 5388, 94027, 0.081],
+      ["CC-1", 14169, 1879, 21658, 70914, 0.3319],
+      ["CC-2", 25713, 2229, 5388, 75590, 0.1008],
       ["CC-3", 32525, 26, 56185, 96532, 0.582],
-      ["CC-4", 60996, 56, 15382, 106513, 0.145],
+      ["CC-4", 60996, 56, 15382, 89432, 0.1726],
     ] as const) {
       const c = r.concrete!.columns.find((q) => q.mark === mark)!;
       near(c.P, P);
@@ -59,7 +61,7 @@ describe("one-story concrete building", () => {
       near(c.My, My);
       near(c.phiMy, phiM);
       near(c.ratio, ratio, 0.005);
-      near(c.axial.capacity, 450100);
+      near(c.axial.capacity, mark === "CC-3" ? 450129 : 424228);
     }
   });
 
@@ -82,11 +84,59 @@ describe("one-story concrete building", () => {
     near(column.ratio, 0.584, 0.005);
   });
 
+  it("designs the bars that STAAD.Pro selects in the beams, and no more than it in the columns", async () => {
+    const more = {
+      ...p,
+      members: p.members.map((m) =>
+        m.kind === "concreteBeam"
+          ? {
+              ...m,
+              bottom: { ...m.bottom, count: 5 },
+              top: { ...m.top, count: 5 },
+              stirrup: { size: "#3", end: 4, rest: 5 },
+            }
+          : m.kind === "concreteColumn"
+            ? { ...m, bars: { ...m.bars, nb: 4, nh: 4 }, ties: { size: "#3", spacing: 6 } }
+            : m,
+      ),
+    };
+    const { members, choices } = await designBars(more);
+    // the sample has the designed bars
+    for (const m of members) expect(m).toEqual(p.members.find((x) => x.id === m.id));
+    expect(choices.every((c) => c.ratio! <= 1)).toBe(true);
+    const bars = Object.fromEntries(
+      members.map((m) =>
+        m.kind === "concreteBeam"
+          ? [m.mark, [m.bottom.count, m.top.count]]
+          : m.kind === "concreteColumn"
+            ? [m.mark, 2 * m.bars.nb + 2 * (m.bars.nh - 2)]
+            : [],
+      ),
+    );
+    // the run: (2) #6 bottom and (4) #6 top at grid 2 in CB-1, (2) and (2) in the others, (8) #6 in the columns
+    expect(bars).toMatchObject({ "CB-1": [2, 4], "CB-2": [2, 2], "CB-3": [2, 2], "CB-4": [2, 2], "CB-6": [2, 2] });
+    expect(bars).toMatchObject({ "CC-1": 6, "CC-2": 6, "CC-3": 8, "CC-4": 6 });
+  });
+
+  it("the member sheets have the restraint of the columns: moments of STAAD.Pro at the joints within 1 %", () => {
+    const design = designProject(p);
+    const of = (mark: string, name: RegExp) =>
+      [...design.outcomes.values()].find((o) => o.spec.mark === mark)!.result!.checks.find((c) => name.test(c.name))!;
+    near(of("CB-1", /Flexure, negative/).demand, 121680, 0.01);
+    near(of("CB-1", /Flexure, positive/).demand, 66698, 0.01);
+    near(of("CB-2", /Flexure, negative/).demand, 47086, 0.01);
+    near(of("CC-3", /Shear/).demand, 5270, 0.01);
+    // on its own supports again without the option
+    const free = designProject({ ...p, rigidConcrete: undefined });
+    const cb1 = [...free.outcomes.values()].find((o) => o.spec.mark === "CB-1")!.result!;
+    near(cb1.checks.find((c) => /Flexure, negative/.test(c.name))!.demand, 148500, 0.001);
+  });
+
   it("a column with too little steel for the joint moments is named by the model check", () => {
     const q = change("CC-3", { bars: { size: "#5", nb: 2, nh: 2 } });
     const own = designProject(q).outcomes.get(q.members.find((m) => m.mark === "CC-3")!.id)!.result!;
-    // without the joint moments its strength is enough
-    for (const c of own.checks.filter((x) => /Axial/.test(x.name))) expect(c.pass).toBe(true);
+    // its own sheet fails as well, with the couple of the beam at its top
+    expect(own.checks.find((c) => /Axial load and bending/.test(c.name))!.pass).toBe(false);
     expect(checkModel(q, designProject(q)).map((f) => f.kind)).toContain("Concrete frame");
   });
 

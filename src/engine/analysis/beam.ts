@@ -24,6 +24,8 @@ export interface BeamGeometry {
   /** rotation restrained at the first / last support (fixed end; not with a cantilever on that side) */
   fixedLeft?: boolean;
   fixedRight?: boolean;
+  /** rotational stiffness at each support, lb-in per radian (a beam cast with its columns); the moment steps there */
+  springs?: number[];
 }
 
 export type BeamLoadKind = "udl" | "linear" | "point";
@@ -47,7 +49,7 @@ export interface BeamLoad {
 export interface CaseResult {
   /** reaction at each support, lb (upward positive) */
   R: number[];
-  /** reaction moment at each support, lb-ft (counter-clockwise positive; zero unless fixed) */
+  /** reaction moment at each support, lb-ft (counter-clockwise positive; zero unless fixed or on a spring) */
   Mr: number[];
   /** moment at each station, lb-ft */
   M: number[];
@@ -309,6 +311,7 @@ export function analyseBeam(
     rightCantilever: geometry.rightCantilever ?? 0,
     fixedLeft: !!geometry.fixedLeft,
     fixedRight: !!geometry.fixedRight,
+    springs: geometry.springs ?? [],
   };
   if ((g.fixedLeft && g.leftCantilever > EPS) || (g.fixedRight && g.rightCantilever > EPS))
     throw new Error("A fixed end cannot have a cantilever beyond it");
@@ -360,7 +363,16 @@ export function analyseBeam(
       }
     }
   }
+  supportNode.forEach((k, i) => {
+    const dof = map[2 * k + 1];
+    if (!((g.springs[i] ?? 0) > 0) || dof < 0) return;
+    sys.add(dof, dof, g.springs[i]);
+    rotNode[i] = k;
+  });
   sys.factor();
+  // where the moment steps, a station on each side of the support
+  const steps = new Set(supportNode.filter((_, i) => (g.springs[i] ?? 0) > 0 && rotNode[i] !== undefined));
+  const stations = nodes.flatMap((x, i) => (steps.has(i) ? [x, x] : [x]));
 
   const nodeOf = (x: number) => {
     let best = 0;
@@ -418,16 +430,22 @@ export function analyseBeam(
     const M: number[] = [];
     const VL: number[] = [];
     const VR: number[] = [];
-    for (const x of nodes) {
+    for (const [i, x] of nodes.entries()) {
       const l = staticsAt(x, supports, R, set, "L", Mr);
       const r = staticsAt(x, supports, R, set, "R", Mr);
+      if (steps.has(i)) {
+        M.push(l.M, r.M);
+        VL.push(l.V, r.V);
+        VR.push(l.V, r.V);
+        continue;
+      }
       // at a fixed right end the moment in the beam is the one left of the support
       M.push(g.fixedRight && x === nodes[nn - 1] ? l.M : r.M);
       VL.push(l.V);
       VR.push(r.V);
     }
     const defl: number[] = [];
-    for (let i = 0; i < nn; i++) defl.push(-u[2 * i]);
+    for (let i = 0; i < nn; i++) for (let k = steps.has(i) ? 0 : 1; k < 2; k++) defl.push(-u[2 * i]);
     return { R, Mr, M, VL, VR, defl, loads: set };
   };
 
@@ -451,7 +469,7 @@ export function analyseBeam(
     }
   }
 
-  return { geometry: g, totalLength: total, supports, x: nodes, EI, byType, patterns, segments };
+  return { geometry: g, totalLength: total, supports, x: stations, EI, byType, patterns, segments };
 }
 
 /** Pattern envelope of one load type: [max, min] arrays for a result field. */
