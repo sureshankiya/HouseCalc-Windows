@@ -101,13 +101,24 @@ export function frameCombos(
     }),
     { ...Object.fromEntries(cases.map((c) => [c, true])), W: any("W"), E: any("E") },
   );
-  return base.flatMap((c): FrameCombo[] => {
-    const t = c.factors.W ? "W" : c.factors.E ? "E" : undefined;
-    if (!t) return Object.keys(c.factors).every((x) => has(x) || x === "D") ? [c] : [];
-    const a = c.factors[t]!;
-    const rest = (["D", "L", "Lr", "S"] as const).flatMap((x): [CaseId, number][] =>
+  // the gravity part with the loads that the frame has
+  const restOf = (c: (typeof base)[number]) =>
+    (["D", "L", "Lr", "S"] as const).flatMap((x): [CaseId, number][] =>
       c.factors[x] && (has(x) || x === "D") ? [[x, c.factors[x]!]] : [],
     );
+  return base.flatMap((c): FrameCombo[] => {
+    const t = c.factors.W ? "W" : c.factors.E ? "E" : undefined;
+    const rest = restOf(c);
+    if (!t) {
+      if (rest.length === Object.keys(c.factors).length) return [c];
+      // a load the frame does not have leaves the combination; what is left counts unless another one has more of it
+      const less = base.some((b) => {
+        const q = b.factors.W || b.factors.E || b === c ? [] : restOf(b);
+        return q.length === rest.length && q.every(([x, f], i) => x === rest[i][0] && f >= rest[i][1]);
+      });
+      return less ? [] : [{ ...c, label: sum(rest), factors: Object.fromEntries(rest) }];
+    }
+    const a = c.factors[t]!;
     const ways = waysOf(t, has, both);
     const own: Way[] = (t === "W" ? ["W", DOWN_CASE] : [t]).filter(has).map((x) => ({ [x]: 1 }));
     const all = (own.length ? own : [{}]).flatMap((o) =>

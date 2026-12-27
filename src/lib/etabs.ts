@@ -82,6 +82,7 @@ export function toEtabs(solved: Exchange, title: string, levels: FrameLevel[]): 
   const byName = m.els.map((_, i) => info(i).steel && /^(W|C|HSS)\d/.test(info(i).steel!));
   const mats = [...new Set(m.els.flatMap((e, i) => (byName[i] ? [] : [num(e.E)])))];
   const torsion = (e: FrameElement) => (e.J * e.G * 2 * (1 + NU)) / e.E;
+  const shearOf = (e: FrameElement, As = 0) => (As * e.G * 2 * (1 + NU)) / e.E;
   const secs = new Map<string, { name: string; line: string }>();
   const section = m.els.map((e, i) => {
     const s = info(i);
@@ -93,7 +94,7 @@ export function toEtabs(solved: Exchange, title: string, levels: FrameLevel[]): 
     }
     const mat = `HC${mats.indexOf(num(e.E)) + 1}`;
     const [b, d] = [s.b ?? Math.sqrt((12 * e.Iy) / e.A), s.d ?? Math.sqrt((12 * e.Iz) / e.A)];
-    const props = `D ${num(d)} B ${num(b)} AREA ${num(e.A)} AS2 0 AS3 0 I33 ${num(e.Iz)} I22 ${num(e.Iy)} TORSION ${num(torsion(e))} S33POS ${num((2 * e.Iz) / d)} S33NEG ${num((2 * e.Iz) / d)} S22POS ${num((2 * e.Iy) / b)} S22NEG ${num((2 * e.Iy) / b)}`;
+    const props = `D ${num(d)} B ${num(b)} AREA ${num(e.A)} AS2 ${num(shearOf(e, e.Ay))} AS3 ${num(shearOf(e, e.Az))} I33 ${num(e.Iz)} I22 ${num(e.Iy)} TORSION ${num(torsion(e))} S33POS ${num((2 * e.Iz) / d)} S33NEG ${num((2 * e.Iz) / d)} S22POS ${num((2 * e.Iy) / b)} S22NEG ${num((2 * e.Iy) / b)}`;
     const key = `${mat} ${props}`;
     if (!secs.has(key)) {
       const base = s.b && s.d ? `${num(s.b)}x${num(s.d)}` : "Section";

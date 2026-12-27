@@ -6,6 +6,7 @@
 import { fmt, fmtFtIn } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project/design";
 import type { Project } from "@/engine/project/schema";
+import { castFailures } from "./frameConcrete";
 import { analyseFrame, type FrameResult } from "./frameModel";
 import { stripWorst } from "./frameSoil";
 import { BEAMS, FLOORS, POSTS } from "./kinds";
@@ -34,6 +35,7 @@ export interface Finding {
     | "Not supported"
     | "Span"
     | "Load path"
+    | "Concrete frame"
     | "Lateral"
     | "Footing";
   refs: LocRef[];
@@ -209,13 +211,13 @@ function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): boo
   };
   return every.some((w) => w.m.kind === "shearWall" && on(w));
 }
-/** the 3D frame, where a check needs it: shear walls on beams or posts, strip footings on soil springs */
+/** the 3D frame, where a check needs it: shear walls on beams or posts, strip footings on soil springs, cast concrete */
 function frameOf(
   p: Project,
   design: ProjectDesign,
   path: LoadPathResult,
-): Partial<Pick<FrameResult, "lateral" | "soil">> {
-  if (!p.footingSprings && !overBeams(p, design, path)) return {};
+): Partial<Pick<FrameResult, "lateral" | "soil" | "concrete">> {
+  if (!p.footingSprings && !p.rigidConcrete && !overBeams(p, design, path)) return {};
   try {
     return analyseFrame(p, design);
   } catch {
@@ -267,7 +269,7 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
     refs: [{ id, k: 0 }],
     text: `${p.members.find((x) => x.id === id)!.mark}: its hips and valleys are not in the load path. Use Connect the load path in Grids & stories, then check the members under this roof`,
   }));
-  const { lateral: frame, soil } = frameOf(p, design, path);
+  const { lateral: frame, soil, concrete } = frameOf(p, design, path);
   const weak = (frame?.members ?? []).filter((m) => !m.pass);
   // one line per mark: its worst location, selecting all that fail
   const worst = weak.filter((m) => {
@@ -305,6 +307,11 @@ export function checkModel(p: Project, design: ProjectDesign): Finding[] {
         refs: [{ id: w.wall.memberId, k: w.wall.k }],
         text: `${w.wall.mark} on ${w.on}: hold-down force or drift over its limit with the movement of what it stands on. See Wind and seismic under 3D frame analysis`,
       })),
+    ...(concrete ? castFailures(concrete) : []).map(({ memberId, k, text }) => ({
+      kind: "Concrete frame" as const,
+      refs: [{ id: memberId, k }],
+      text: `${text}. See Concrete frame under 3D frame analysis`,
+    })),
     ...(soil?.strips ?? [])
       .filter((s) => !s.pass)
       .map((s) => {

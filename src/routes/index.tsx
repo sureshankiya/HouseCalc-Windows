@@ -46,6 +46,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LivePackage, SheetView } from "@/components/report/ReportPackage";
 import { hillsideHouseProject } from "@/lib/hillsideHouse";
+import { rccBuildingProject } from "@/lib/rccBuilding";
 import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
 import {
   buildPackage,
@@ -181,6 +182,13 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
     make: hillsideHouseProject,
     model: true,
     text: "Hillside house loaded (3D model of the house, the garage and terrace, and the workshop).",
+  },
+  {
+    label: "Concrete building",
+    title: "One-story reinforced concrete building, beams and columns cast together, for comparison with STAAD.Pro",
+    make: rccBuildingProject,
+    model: true,
+    text: "Concrete building loaded (3D model of the slab, beams, columns and pads).",
   },
   {
     label: "Truss check",

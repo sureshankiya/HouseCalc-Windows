@@ -93,9 +93,9 @@ export function staadFrame(s: StaadFile): FrameFile {
       else loads.push({ bar: l.el, case: k, x1: l.x1, x2: l.x2, w1: l.w1 * f, w2: l.w2 * f });
     }
   });
-  const notes = s.warnings.map((w) =>
-    /SELFWEIGHT/.test(w) ? "SELFWEIGHT left out: HouseCalc adds the self weight of its own sizes" : w,
-  );
+  const notes = s.warnings.filter((w) => !/SELFWEIGHT/.test(w));
+  if (s.self.length || s.warnings.some((w) => /SELFWEIGHT/.test(w)))
+    notes.push("SELFWEIGHT left out: HouseCalc adds the self weight of its own sizes");
   if (sideways)
     notes.push(`${sideways} horizontal loads and moments left out: the lateral design is in Loads & criteria`);
   return {

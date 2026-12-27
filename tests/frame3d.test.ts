@@ -104,6 +104,45 @@ describe("3D frame solver (direct stiffness)", () => {
     near(c.R[0][0], -P);
   });
 
+  it("shear deformation (Timoshenko): closed forms for a cantilever, a simple and a propped span", () => {
+    const [E, G, A, I, As, L] = [3600, 1500, 240, 8000, 200, 240].map((v, i) => (i < 2 ? v * 1000 : v));
+    const el = { E, G, A, Iy: I, Iz: I, J: I, Ay: As, Az: As };
+    const T = true;
+    const F = false;
+    const held: Dofs = [T, T, T, T, T, T];
+    const down = [0, 0, -1] as [number, number, number];
+    const w = 1200; // lb/ft
+    const q = w / 12;
+    const node = (x: number, fix?: Dofs): FrameNode => ({ x, y: 0, z: 0, ...(fix ? { fix } : {}) });
+    const load = (els: number) =>
+      Array.from({ length: els }, (_, k) => ({
+        ...{ kind: "dist" as const, el: k, x1: 0, x2: 20 / els, w1: w, w2: w, dir: down },
+      }));
+    // cantilever with a load at the tip: PL³/3EI + PL/GAs
+    const tip = solveFrame(
+      [node(0, held), node(20)],
+      [{ i: 0, j: 1, ...el }],
+      [{ id: "D", loads: [{ kind: "node", node: 1, F: [0, 0, -5000, 0, 0, 0] }] }],
+    );
+    expect(-tip.cases[0].d[1][2]).toBeCloseTo((5000 * L ** 3) / (3 * E * I) + (5000 * L) / (G * As), 9);
+    // simple span: 5wL⁴/384EI + wL²/8GAs at the middle, one element
+    const pin: Dofs = [T, T, T, T, F, T];
+    const simple = solveFrame([node(0, pin), node(20, pin)], [{ i: 0, j: 1, ...el }], [{ id: "D", loads: load(1) }]);
+    const f = elementForces({ i: 0, j: 1, ...el }, 0, simple, simple.cases[0], load(1), 24);
+    expect(-Math.min(...f.dy)).toBeCloseTo((5 * q * L ** 4) / (384 * E * I) + (q * L ** 2) / (8 * G * As), 9);
+    // propped cantilever: the reaction at the prop from the two deflections of the free cantilever
+    const free = (q * L ** 4) / (8 * E * I) + (q * L ** 2) / (2 * G * As);
+    const unit = L ** 3 / (3 * E * I) + L / (G * As);
+    for (const n of [1, 4]) {
+      const s = solveFrame(
+        Array.from({ length: n + 1 }, (_, i) => node((20 * i) / n, i === 0 ? held : i === n ? pin : undefined)),
+        Array.from({ length: n }, (_, i) => ({ i, j: i + 1, ...el })),
+        [{ id: "D", loads: load(n) }],
+      );
+      expect(s.cases[0].R[n][2]).toBeCloseTo(free / unit, 5);
+    }
+  });
+
   it("plan L-shaped grid (bending + torsion): tip deflection PL³/3EI·2 + PL³/GJ", () => {
     const L = 8;
     const P = 500;

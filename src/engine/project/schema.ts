@@ -1943,6 +1943,8 @@ export const projectSchema = z.object({
   frameReport: z.boolean().optional(),
   /** 3D frame: footings on soil springs (absent: rigid supports) */
   footingSprings: z.boolean().optional(),
+  /** 3D frame: concrete beams and columns cast together (absent: beams pinned on the columns) */
+  rigidConcrete: z.boolean().optional(),
   /** print the 3D structural model sheet (absent / true: when the project has members placed on plan) */
   modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */

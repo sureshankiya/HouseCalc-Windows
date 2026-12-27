@@ -128,6 +128,9 @@ export interface ConcreteBeamResult extends FlexuralResult {
   /** bars in one layer, bottom and top; length of the close stirrups at each support face, ft */
   layers: { bottom: number; top: number };
   endZone: number;
+  /** effective depth in shear, in, and the design shear strength outside the close stirrups, lb */
+  d: number;
+  phiVrest: number;
 }
 export interface ConcreteSlabResult extends FlexuralResult {
   kind: "concreteSlab";
@@ -627,6 +630,8 @@ export function designConcreteBeam(ctx: DesignContext, i: ConcreteBeamInput): Co
     phiV,
     layers: { bottom: bottom.layers, top: top.layers },
     endZone,
+    d,
+    phiVrest: phiVn(i.stirrup.rest),
     sheetTitle: `Reinforced concrete beam analysis & design (${cy.aci318})`,
     material: `${cy.aci318}; ${cy.asce7} §2.3`,
     combos: `${cy.asce7} §2.3 strength combinations; service loads for deflection`,
@@ -844,7 +849,7 @@ export interface ConcreteColumnResult extends MemberResultBase, CalcSheetData {
 }
 
 /** depths and areas of the bars across the depth t of the section, `face` bars in the outer rows, `side` rows deep */
-function rowsOf(t: number, face: number, side: number, edge: number, A: number) {
+export function rowsOf(t: number, face: number, side: number, edge: number, A: number) {
   return Array.from({ length: side }, (_, k) => ({
     d: edge + ((t - 2 * edge) * k) / (side - 1),
     A: A * (k === 0 || k === side - 1 ? face : 2),
