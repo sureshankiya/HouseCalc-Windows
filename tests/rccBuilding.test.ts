@@ -63,6 +63,25 @@ describe("one-story concrete building", () => {
     }
   });
 
+  // the exported file run in STAAD.Pro 22.09.00.115: printed forces (lb, lb-ft) and design strengths (kip)
+  it("agrees with a STAAD.Pro run of the same file", () => {
+    const of = (label: string, k: number, end: 0 | 1, q: number) => {
+      const c = r.strength!.find((x) => x.label === label)!;
+      return Math.abs(
+        r.sol.cases.reduce((s, x, i) => s + (c.factors[r.model.cases[i].id as "D"] ?? 0) * x.end[k][end][q], 0),
+      );
+    };
+    expect(of("1.2D + 1.6L", 0, 1, 1)).toBeCloseTo(33145.8, 1);
+    expect(of("1.2D + 1.6L", 0, 1, 5)).toBeCloseTo(121680.42, 1);
+    expect(of("1.2D + 1.6L", 2, 1, 5)).toBeCloseTo(47085.61, 1);
+    expect(of("1.4D", 6, 1, 5)).toBeCloseTo(3822.82, 1);
+    expect(of("1.2D + 1.6L", 20, 0, 0)).toBeCloseTo(71676.75, 1);
+    const column = r.concrete!.columns.find((c) => c.mark === "CC-3")!;
+    expect(column.axial.capacity / 1000).toBeCloseTo(450.129, 2);
+    near(column.phiMy, 1154558 / 12, 0.005);
+    near(column.ratio, 0.584, 0.005);
+  });
+
   it("a column with too little steel for the joint moments is named by the model check", () => {
     const q = change("CC-3", { bars: { size: "#5", nb: 2, nh: 2 } });
     const own = designProject(q).outcomes.get(q.members.find((m) => m.mark === "CC-3")!.id)!.result!;
