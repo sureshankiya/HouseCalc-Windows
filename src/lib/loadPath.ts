@@ -175,32 +175,48 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const total = (v: LoadVector | undefined) => (v ? LOAD_TYPES.reduce((s, t) => s + Math.max(0, v[t]), 0) : 0);
 
+/** a member's shape at each of its locations, drawn and designed, kept while the member and its result are the same objects */
+const drawnAt = new WeakMap<MemberSpec, { result: unknown; at: Inst[] }>();
+const designedAt: typeof drawnAt = new WeakMap();
+
 /** every placed location with its elevation range (geometry only when no design is given) */
 export function instances(p: Project, design?: ProjectDesign): Inst[] {
   const seen = new Map<string, number>();
+  const own = new Map(p.members.map((m) => [m.id, m]));
+  const shaped = design ? designedAt : drawnAt;
   return placedMembers(p).map((m) => {
     const k = seen.get(m.id) ?? 0;
     seen.set(m.id, k + 1);
-    const pl = m.plan!;
-    // without the eave overhang: the underside is that at the plates
-    const own = "overhang" in m ? { ...m, overhang: 0 } : m;
-    const built = buildMember(own, design?.outcomes.get(m.id)?.result, [0, 0]);
-    let top = -Infinity;
-    let bottom = Infinity;
-    let w = 0;
-    for (const st of built?.physical ?? []) {
-      if (st.mat && SKIN.has(st.mat)) continue;
-      w = Math.max(w, st.w);
-      const vertical = Math.abs(st.a[0] - st.b[0]) < 1e-9 && Math.abs(st.a[1] - st.b[1]) < 1e-9;
-      const h = vertical ? 0 : st.d / 2;
-      top = Math.max(top, st.a[2] + h, st.b[2] + h);
-      bottom = Math.min(bottom, st.a[2] - h, st.b[2] - h);
-    }
-    if (!Number.isFinite(top)) top = bottom = pl.z;
-    // its hold-down and sill anchors reach into the footing: it stands on its sill plate
-    else if (m.kind === "shearWall") bottom = pl.z;
-    return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom, w };
+    // a roof joined to another also depends on that one
+    if (m.slopes) return shapeAt(m, k, design);
+    const of = own.get(m.id)!;
+    const result = design?.outcomes.get(m.id)?.result;
+    let known = shaped.get(of);
+    if (!known || known.result !== result) shaped.set(of, (known = { result, at: [] }));
+    return (known.at[k] ??= shapeAt(m, k, design));
   });
+}
+
+function shapeAt(m: Placed, k: number, design?: ProjectDesign): Inst {
+  const pl = m.plan!;
+  // without the eave overhang: the underside is that at the plates
+  const own = "overhang" in m ? { ...m, overhang: 0 } : m;
+  const built = buildMember(own, design?.outcomes.get(m.id)?.result, [0, 0]);
+  let top = -Infinity;
+  let bottom = Infinity;
+  let w = 0;
+  for (const st of built?.physical ?? []) {
+    if (st.mat && SKIN.has(st.mat)) continue;
+    w = Math.max(w, st.w);
+    const vertical = Math.abs(st.a[0] - st.b[0]) < 1e-9 && Math.abs(st.a[1] - st.b[1]) < 1e-9;
+    const h = vertical ? 0 : st.d / 2;
+    top = Math.max(top, st.a[2] + h, st.b[2] + h);
+    bottom = Math.min(bottom, st.a[2] - h, st.b[2] - h);
+  }
+  if (!Number.isFinite(top)) top = bottom = pl.z;
+  // its hold-down and sill anchors reach into the footing: it stands on its sill plate
+  else if (m.kind === "shearWall") bottom = pl.z;
+  return { m, k, a: [pl.x1, pl.y1], b: [pl.x2 ?? pl.x1, pl.y2 ?? pl.y1], top, bottom, w };
 }
 
 /** how far a sloped beam or a roof of one slope is up from its low end at a plan point, ft (else 0) */
@@ -476,6 +492,19 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
   const every = instances(p, design);
   const all = every.filter((i) => !hosted(i, every) && i.m.kind !== "lintel");
   const lintels = every.filter((i) => i.m.kind === "lintel");
+  /** the receivers near a bearing on plan: only these are looked at closely */
+  const boxes = all
+    .filter((r) => isLineReceiver(r.m) || isPointReceiver(r.m))
+    .map((r) => {
+      const g = designSeg(r, design);
+      const [x, y] = [0, 1].map((d) => [r.a[d], r.b[d], g.a[d], g.b[d]]);
+      return { r, x0: Math.min(...x) - 1, x1: Math.max(...x) + 1, y0: Math.min(...y) - 1, y1: Math.max(...y) + 1 };
+    });
+  const nearby = ({ a, b = a }: Bearing) => {
+    const [x0, x1] = a[0] < b[0] ? [a[0], b[0]] : [b[0], a[0]];
+    const [y0, y1] = a[1] < b[1] ? [a[1], b[1]] : [b[1], a[1]];
+    return boxes.flatMap((v) => (v.x0 <= x1 && v.x1 >= x0 && v.y0 <= y1 && v.y1 >= y0 ? [v.r] : []));
+  };
   const mark = (id: string) => p.members.find((m) => m.id === id)?.mark ?? id;
   const issues: LoadPathIssue[] = [];
   const notes: string[] = [];
@@ -514,7 +543,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
     const ridge = src.m.kind === "beam" && (src.m.role === "ridge" || src.m.role === "purlin");
     // near a corner the crossing wall is within reach too: the wall the beam lies in comes first
     const ends = bearingsOf(src, design);
-    return all
+    return nearby(b)
       .filter((r) => r.m.id !== src.m.id && WALLS.has(r.m.kind))
       .map((r) => {
         const via: RawHit["via"] =
@@ -531,7 +560,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
       .sort((x, y) => y.lies - x.lies || y.r.top - x.r.top)[0];
   };
   const below = (b: Bearing, src: Inst) =>
-    all
+    nearby(b)
       .filter((r) => fits(b, r, src))
       .map((r) => ({ r, link: pointOn(b, r, design) }))
       .filter((h) => h.link && !(under(h.r, b) > b.z + FLUSH_TOL && within(src, h.r)))
@@ -622,31 +651,26 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
           });
       // in plan below the bearing but at the wrong elevation: name it, it is usually an input slip
       const misfitOf = () =>
-        all
+        nearby(b)
           .filter((r) => r.m.id !== src.m.id && !fits(b, r, src))
           .filter((r) => Math.abs(under(r, b) - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
           .sort((x, y) => Math.abs(under(x, b) - b.z) - Math.abs(under(y, b) - b.z))[0];
-      const misfit = () => {
-        const near = all
-          .filter((r) => r.m.id !== src.m.id && !fits(b, r, src))
-          .filter((r) => Math.abs(under(r, b) - b.z) <= 3 && (b.line ? overlap(b, r, design) : pointOn(b, r, design)))
-          .sort((x, y) => Math.abs(under(x, b) - b.z) - Math.abs(under(y, b) - b.z))[0];
-        return near
-          ? ` (${near.m.mark} is below in plan but its top is at EL ${r3(under(near, b))} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
-          : "";
-      };
       const foot = src.m.kind === "stair" && !b.support;
       // the head of a stair wants a header: a wall under the flight is not made for it
       const head = src.m.kind === "stair" && !!b.support;
-      const fail = (text: string, a: P2 = b.a, e?: P2) =>
+      const fail = (text: string, a: P2 = b.a, e?: P2) => {
+        const near = misfitOf();
         issues.push({
           memberId: src.m.id,
           mark: src.m.mark,
           support: b.name,
           at,
-          text: text + misfit(),
-          gap: head ? undefined : { a, b: e, z: b.z, standing: STANDING.has(src.m.kind) || foot, misfit: !!misfitOf() },
+          text: near
+            ? `${text} (${near.m.mark} is below in plan but its top is at EL ${r3(under(near, b))} ft, the bearing at EL ${r3(b.z)} ft — check heights / elevations)`
+            : text,
+          gap: head ? undefined : { a, b: e, z: b.z, standing: STANDING.has(src.m.kind) || foot, misfit: !!near },
         });
+      };
       if (!b.line) {
         const hit = below(b, src);
         const wall = hit ? undefined : wallBearing(b, src);
@@ -656,7 +680,7 @@ export function findLoadPath(p: Project, design: ProjectDesign): LoadPathResult 
         continue;
       }
       // a bearing line: the highest receivers first, each taking what is still uncovered
-      const cands = all
+      const cands = nearby(b)
         .filter((r) => fits(b, r, src))
         .map((r) => ({ r, ov: overlap(b, r, design) }))
         .filter((c) => c.ov)

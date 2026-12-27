@@ -343,7 +343,25 @@ function innerBreaks(tr: HTMLElement, top: number): number[] {
   return ys.filter((y) => figs.every((r) => y <= r.top - top + 1 || y >= r.bottom - top - 1));
 }
 
-export async function reportPdf(project: Project, design: ProjectDesign, entries: SheetEntry[]): Promise<Uint8Array> {
+/** the page heading of a sheet's page k (from 0): the pages after the first are numbered 7.2, 7.3 … */
+function headingOf(sheet: HTMLElement, prims: Prim[], k: number): Prim[] {
+  const el = sheet.querySelector<HTMLElement>("[data-sheet-no]");
+  if (!k || !el) return prims;
+  const [o, r, no] = [sheet.getBoundingClientRect(), el.getBoundingClientRect(), el.dataset.sheetNo!];
+  const at = prims.findIndex(
+    (p) => p.t === "text" && p.s.startsWith(no) && p.top >= r.top - o.top - 2 && p.bottom <= r.bottom - o.top + 2,
+  );
+  const p = prims[at];
+  if (p?.t !== "text") return prims;
+  const own = { ...p, s: `${no}.${k + 1}${p.s.slice(no.length)}`, w: undefined };
+  return prims.map((q, i) => (i === at ? own : q));
+}
+
+export async function reportPdf(
+  project: Project,
+  design: ProjectDesign,
+  entries: SheetEntry[],
+): Promise<{ data: Uint8Array; pages: number }> {
   let lay = await layoutPackage(project, design, entries, {});
   // {{page:…}} references: lay out once, take each sheet's first page, lay out again with them
   if (JSON.stringify(project.members).includes("{{page:") && lay.sheets.length === entries.length) {
@@ -391,15 +409,15 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
     for (const plan of plans) {
       const images: PDFImage[] = [];
       for (const svg of plan.imgs) images.push(await pdf.embedPng((await svgToPng(svg)).png));
-      for (const pg of plan.pag.pages) {
+      for (const [k, pg] of plan.pag.pages.entries()) {
         pageNo += 1;
         const page = pdf.addPage([PAGE_W, PAGE_H]);
         let y = 0;
-        const place = (band: Band) => {
-          drawBand(page, plan.prims, images, fonts, band, y);
+        const place = (band: Band, prims = plan.prims) => {
+          drawBand(page, prims, images, fonts, band, y);
           y += band.y1 - band.y0;
         };
-        place(plan.pag.head);
+        place(plan.pag.head, headingOf(plan.sheet, plan.prims, k));
         if (pg.repeat) place(pg.repeat);
         place(pg.band);
         footer(page, fonts[0], plan.left, plan.center, `Page ${pageNo} of ${total}`);
@@ -409,7 +427,7 @@ export async function reportPdf(project: Project, design: ProjectDesign, entries
       pdf,
       entries.map((e, i) => ({ title: `${e.label}  ${e.section}`, page: firstPage[i] - 1 })),
     );
-    return await pdf.save();
+    return { data: await pdf.save(), pages: total };
   } finally {
     lay.done();
   }

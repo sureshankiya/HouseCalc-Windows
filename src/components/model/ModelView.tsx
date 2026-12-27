@@ -24,7 +24,9 @@ import { LOAD_COLOR, DC } from "@/components/report/diagramColors";
 import { IconButton, KeyLegend, Legend, Popover, Triad, ViewCube, type View } from "./ViewTools";
 import { ModelTables } from "./ModelTables";
 import { CASE_NAME, type CaseId } from "@/lib/frameLateral";
-import { analyseFrame, frameChoices, frameView, type FrameResult } from "@/lib/frameModel";
+import { useFrame } from "@/lib/background";
+import { maxOf } from "@/lib/extent";
+import { frameChoices, frameView } from "@/lib/frameModel";
 import {
   copyGroup,
   deleteGroup,
@@ -256,22 +258,15 @@ export function ModelView({
   onProject?: (fn: (p: Project) => Project) => void;
 }) {
   const [frameOn, setFrameOn] = useState(false);
-  const frameRun = useMemo((): { frame?: FrameResult; error?: string } => {
-    if (!frameOn) return {};
-    try {
-      return { frame: analyseFrame(project, design) };
-    } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
-    }
-  }, [frameOn, project, design]);
+  const frameRun = useFrame(project, design, frameOn);
   /** frame results shown: "env", a load case or a combination */
   const [frameFrom, setFrameFrom] = useState("env");
-  const choices = useMemo(() => frameRun.frame && frameChoices(frameRun.frame), [frameRun]);
+  const choices = useMemo(() => frameRun.last && frameChoices(frameRun.last), [frameRun.last]);
   // a case or combination that an edit took away falls back to the envelope
   const from = choices && [...choices.cases, ...choices.combos].includes(frameFrom) ? frameFrom : "env";
   const frame = useMemo(
     () => (frameRun.frame ? frameView(frameRun.frame, design, from, project) : undefined),
-    [frameRun, design, from, project],
+    [frameRun.frame, design, from, project],
   );
   const { editing, ed, setEdState, drawer, setDrawer, place, remove: removeRef, roofs: roofsRef } = tools;
   // drawing starts on the grid alone, without the house shell of the lateral template
@@ -1913,7 +1908,10 @@ export function ModelView({
           }
           if (result === "N" && frame) {
             const shown = frame.axial.filter((q) => members.some((m) => m.id === q.memberId));
-            const nMax = Math.max(1e-9, ...shown.flatMap((q) => q.N.map(Math.abs)));
+            const nMax = maxOf(
+              shown.flatMap((q) => q.N.map(Math.abs)),
+              1e-9,
+            );
             for (const q of shown) {
               const [a, b] = [V(q.a), V(q.b)];
               const out = (p: T.Vector3, n: number) =>
@@ -1957,7 +1955,10 @@ export function ModelView({
               const e = els.find(({ m }) => m.id === s.memberId && m.k === s.k)?.e;
               return e ? [{ s, e }] : [];
             });
-            const qMax = Math.max(1, ...shown.flatMap(({ s }) => s.q));
+            const qMax = maxOf(
+              shown.flatMap(({ s }) => s.q),
+              1,
+            );
             for (const { s, e } of shown) {
               const base = s.x.map((x) => V(alongElement(e, x)));
               const curve = base.map((b, i) => b.clone().add(new THREE.Vector3(0, (-s.q[i] * H) / qMax, 0)));
@@ -3083,15 +3084,17 @@ export function ModelView({
   const activeOutcome = activeId ? design.outcomes.get(activeId) : undefined;
   const elements = model.members.filter((m) => m.analytical.element);
   /** largest value of the diagram shown (its contour scale) */
-  const peak = Math.max(
+  const peak = maxOf(
+    result === "N"
+      ? (frame?.axial ?? []).flatMap((q) => q.N.map(Math.abs))
+      : result === "soil"
+        ? (frame?.soil ?? []).flatMap((q) => q.q)
+        : elements.flatMap((m) => {
+            const e = m.analytical.element!;
+            const v = result === "M" ? [...e.Mmax, ...e.Mmin] : result === "V" ? [...e.Vmax, ...e.Vmin] : e.defl;
+            return v.map(Math.abs);
+          }),
     0,
-    ...(result === "N" ? (frame?.axial ?? []).flatMap((q) => q.N.map(Math.abs)) : []),
-    ...(result === "soil" ? (frame?.soil ?? []).flatMap((q) => q.q) : []),
-    ...elements.flatMap((m) => {
-      if (result === "N" || result === "soil") return [];
-      const e = m.analytical.element!;
-      return (result === "M" ? [...e.Mmax, ...e.Mmin] : result === "V" ? [...e.Vmax, ...e.Vmin] : e.defl).map(Math.abs);
-    }),
   );
   const basis = elements[0]?.analytical.element?.basis;
   const notDrawn = project.members.filter(
@@ -3491,7 +3494,7 @@ export function ModelView({
       </div>
 
       <div className="flex shrink-0 items-center gap-4 border-t border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">
-        <div className="flex min-w-0 flex-1 items-center gap-4 overflow-x-auto whitespace-nowrap">
+        <div className="flex min-w-0 flex-1 items-center gap-4 overflow-hidden whitespace-nowrap">
           {mode === "physical" ? null : mode === "analytical" ? (
             <>
               <span>
@@ -3510,11 +3513,13 @@ export function ModelView({
             <span>
               {frameRun.frame
                 ? `3D frame analysis, ${from === "env" ? "ASD envelope" : from}: beams, posts, wall piers and supports (absolute deflection). Framing areas show their own typical-member design.`
-                : frameRun.error
-                  ? `3D frame analysis: ${frameRun.error}`
-                  : basis
-                    ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
-                    : ""}
+                : frameRun.busy
+                  ? "3D frame analysis: solving…"
+                  : frameRun.error
+                    ? `3D frame analysis: ${frameRun.error}`
+                    : basis
+                      ? `Diagrams: ${basis} (from each member's analysis); framing areas show the typical member.`
+                      : ""}
             </span>
           )}
           {hidden.size ? <b>{hidden.size} hidden</b> : null}
@@ -3565,7 +3570,8 @@ export function ModelView({
               project={project}
               onProject={onProject}
               levels={lvRows}
-              frame={frameRun.frame}
+              frame={frameRun.last}
+              busy={frameRun.busy}
               error={frameRun.error}
               on={frameOn}
               onToggle={setFrameOn}
@@ -3583,7 +3589,6 @@ export function ModelView({
           ) : drawer === "check" ? (
             <CheckPanel
               project={project}
-              design={design}
               onPick={([sel, ...more]) => {
                 if (editing) setEdState((x) => ({ ...x, tool: "select", sel, more }));
                 onSelect(sel.id);

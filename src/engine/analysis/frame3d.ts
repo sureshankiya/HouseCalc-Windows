@@ -72,6 +72,8 @@ export interface FrameSolution {
   auto: { node: number; dof: number }[];
   dofs: number;
   axes: { ex: Vec3; ey: Vec3; ez: Vec3; L: number }[];
+}
+export interface SolvedFrame extends FrameSolution {
   /** more load cases on the same factorized stiffness */
   respond: (cases: FrameCase[]) => CaseSolution[];
 }
@@ -282,7 +284,7 @@ function rcm(n: number, els: FrameElement[]): number[] {
   return order.reverse();
 }
 
-export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: FrameCase[]): FrameSolution {
+export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: FrameCase[]): SolvedFrame {
   const nn = nodes.length;
   const axes = els.map((e) =>
     localAxes([nodes[e.i].x, nodes[e.i].y, nodes[e.i].z], [nodes[e.j].x, nodes[e.j].y, nodes[e.j].z]),

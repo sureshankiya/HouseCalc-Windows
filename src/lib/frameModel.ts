@@ -1136,6 +1136,22 @@ function envelope(byType: CaseVector[], combos: FrameCombo[]) {
   return { max, min, cMax, cMin };
 }
 
+/** equilibrium of each load case, lb: the vertical loads on the frame, straight on the footings, and the reactions */
+export function statics(r: FrameResult): { id: string; applied: number; direct: number; R: number; ok: boolean }[] {
+  return r.model.cases.map((c, i) => {
+    let applied = 0;
+    let gross = 1; // the up and down forces of a wind or seismic case add to zero
+    for (const l of c.loads) {
+      const P = l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
+      applied += P;
+      gross += Math.abs(P);
+    }
+    const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
+    const direct = [...r.model.direct.values()].reduce((s, v) => s + v[c.id as "D"], 0);
+    return { id: c.id, applied, direct, R, ok: Math.abs(R - applied) <= 1e-6 * gross };
+  });
+}
+
 /** the frame's results for one load case, one combination, or the envelope of the ASD combinations */
 export interface FrameView {
   elements: Map<string, ElementResult>;
@@ -1282,9 +1298,31 @@ function standsOn(model: FrameModel, sol: FrameSolution, s: FrameSupport, i: num
   return P;
 }
 
-export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
+const done = new WeakMap<ProjectDesign, { p: Project; r: FrameResult }>();
+/** a frame solved elsewhere (in the background): analyseFrame gives it back for the same project and design */
+export const keepFrame = (p: Project, design: ProjectDesign, r: FrameResult) => void done.set(design, { p, r });
+
+export const solvedFrame = (p: Project, design: ProjectDesign): FrameResult | undefined => {
+  const known = done.get(design);
+  return known?.p === p ? known.r : undefined;
+};
+
+/** solved once for a project and its design; say: what it is doing */
+export function analyseFrame(p: Project, design: ProjectDesign, say: (text: string) => void = () => {}): FrameResult {
+  const known = solvedFrame(p, design);
+  if (known) return known;
+  const r = solve(p, design, say);
+  keepFrame(p, design, r);
+  return r;
+}
+
+function solve(p: Project, design: ProjectDesign, say: (text: string) => void): FrameResult {
   const t0 = performance.now();
+  say("Forming the 3D frame from the drawn members");
   const model = buildFrame(p, design);
+  say(
+    `Assembling and solving the stiffness matrix: ${model.nodes.length} joints, ${model.els.length} members, ${model.cases.length} load cases`,
+  );
   // the joints are held sideways, so a level beam whose ends rest at different heights would strut between them and
   // lift or load what it frames into: it carries by bending alone
   const level = new Set(
@@ -1305,6 +1343,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
     for (const c of lift.cases) ix.set(c.id as CaseId, sol.cases.push(c) - 1);
   }
   const gravity = combos.filter((c) => !isLateral(c));
+  say("Calculating member forces and joint displacements");
   // one set of stations per element for every case (load edges of all cases), so the cases combine
   const cutsOf = (k: number) =>
     model.cases.flatMap((c) =>
@@ -1322,6 +1361,7 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const atType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) =>
     vectorOf(ix, (i) => f(forces[k][i], j));
 
+  say(`Combining the load cases: ${combos.length} combinations`);
   const elements = new Map<string, ElementResult>();
   const compare: MemberCompare[] = [];
   for (const o of model.objs) {
@@ -1447,7 +1487,20 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       frame: f.asd,
       combo: f.combo,
     });
-  const r: FrameResult = { model, sol, ix, reactions, combos, gravity, forces, elements, footings, compare, ms: 0 };
+  const { respond: _, ...solved } = sol;
+  const r: FrameResult = {
+    model,
+    sol: solved,
+    ix,
+    reactions,
+    combos,
+    gravity,
+    forces,
+    elements,
+    footings,
+    compare,
+    ms: 0,
+  };
   if (model.soil) r.soil = soilResult(p, model, sol, ix, forces, combos, strength);
   r.lateral = frameLateral(p, design, r);
   r.ms = performance.now() - t0;

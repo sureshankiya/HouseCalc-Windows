@@ -210,7 +210,11 @@ function overBeams(p: Project, design: ProjectDesign, path: LoadPathResult): boo
   return every.some((w) => w.m.kind === "shearWall" && on(w));
 }
 /** the 3D frame, where a check needs it: shear walls on beams or posts, strip footings on soil springs */
-function frameOf(p: Project, design: ProjectDesign, path: LoadPathResult): Partial<FrameResult> {
+function frameOf(
+  p: Project,
+  design: ProjectDesign,
+  path: LoadPathResult,
+): Partial<Pick<FrameResult, "lateral" | "soil">> {
   if (!p.footingSprings && !overBeams(p, design, path)) return {};
   try {
     return analyseFrame(p, design);

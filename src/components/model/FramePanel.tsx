@@ -19,6 +19,7 @@ type Tab = "compare" | "lateral" | "supports" | "notes" | "exchange";
 export function FramePanel({
   frame,
   error,
+  busy,
   on,
   onToggle,
   activeId,
@@ -32,6 +33,8 @@ export function FramePanel({
   levels: FrameLevel[];
   frame?: FrameResult;
   error?: string;
+  /** a newer one is being solved */
+  busy: boolean;
   on: boolean;
   onToggle: (on: boolean) => void;
   activeId?: string;
@@ -179,7 +182,9 @@ export function FramePanel({
             5%
           </label>
         ) : null}
-        {frame ? (
+        {busy ? (
+          <b role="status">Solving the 3D frame…</b>
+        ) : frame ? (
           <span className="text-muted-foreground">
             {m!.nodes.length} nodes, {m!.els.length} members, {frame.sol.dofs} equations; load cases{" "}
             {m!.cases.map((c) => c.id).join(", ")}; {frame.combos.length} ASD combinations; solved in {fmt(frame.ms, 0)}{" "}

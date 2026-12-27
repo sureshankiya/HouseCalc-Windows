@@ -5,6 +5,7 @@
  * which is also the template.
  */
 
+import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { saveFile, saveMessage } from "@/lib/download";
 import { STARTER_SHEET, labelReference } from "@/engine/project/mdFriendly";
@@ -21,26 +22,53 @@ import {
 } from "@/engine/project";
 
 export const btn =
-  "rounded-md border border-border bg-card px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40";
+  "rounded-sm border border-[#adb5bd] bg-[#f3f4f6] px-3 py-1 text-xs text-foreground hover:border-primary hover:bg-[#e3edf9] disabled:opacity-40 disabled:hover:border-[#adb5bd] disabled:hover:bg-[#f3f4f6]";
 export const primary =
-  "rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-40";
+  "rounded-sm border border-primary bg-primary px-4 py-1 text-xs text-primary-foreground hover:brightness-110 disabled:opacity-40";
 
-export function Shell({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+/** a window of the program over the others; Escape closes it */
+export function Shell({
+  title,
+  onClose,
+  children,
+  wide,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  /** as wide as the screen gives */
+  wide?: boolean;
+}) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4"
+      className="no-print fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/25 p-4 pt-10"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
-      <div className="w-full max-w-3xl space-y-4 rounded-lg border border-border bg-card p-5 shadow-lg">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-semibold">{title}</h2>
-          <button type="button" className={btn} onClick={onClose}>
-            Close
+      <div
+        className={`w-full border border-[#7a8794] bg-[#f8f9fa] shadow-[0_8px_30px_rgba(0,0,0,0.35)] ${wide ? "max-w-[1240px]" : "max-w-3xl"}`}
+      >
+        <div className="flex h-8 items-center justify-between gap-3 border-b border-border bg-white pl-3">
+          <h2 className="truncate text-xs font-semibold">{title}</h2>
+          <button
+            type="button"
+            aria-label="Close"
+            title="Close"
+            className="flex h-full w-11 shrink-0 items-center justify-center hover:bg-[#c42b1c] hover:text-white"
+            onClick={onClose}
+          >
+            <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
-        {children}
+        <div className="space-y-4 p-4">{children}</div>
       </div>
     </div>
   );

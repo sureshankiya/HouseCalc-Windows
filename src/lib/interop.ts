@@ -1045,8 +1045,20 @@ export function parseStaad(text: string): StaadFile {
       }
       continue;
     }
+    // blocks of commands for STAAD's own design and lateral loads: one line in the notes for each
+    if (mode === "DESIGN" && !/^END /.test(st)) continue;
+    if (
+      mode === "DEFINE" &&
+      /^(ZONE|SELFWEIGHT|(JOINT|MEMBER|ELEMENT|FLOOR|ONEWAY) WEIGHT|TYPE|INT|EXP|YRANGE|\d)/.test(st)
+    )
+      continue;
+    if (/^START .*DESIGN/.test(st) || /^DEFINE /.test(st)) {
+      mode = t[0] === "START" ? "DESIGN" : "DEFINE";
+      warnings.add(`Not imported: ${st}`);
+      continue;
+    }
     if (!/^\d/.test(st) && !st.startsWith("ALL")) {
-      if (!/^(PERFORM|PRINT|FINISH|START JOB|END JOB|JOB|ENGINEER|DATE|INPUT|PAGE|LOAD LIST)/.test(st))
+      if (!/^(PERFORM|END .*DESIGN|PRINT|FINISH|START JOB|END JOB|JOB|ENGINEER|DATE|INPUT|PAGE|LOAD LIST)/.test(st))
         warnings.add(`Not imported: ${t.slice(0, 2).join(" ")}`);
       mode = "";
       continue;
@@ -1078,7 +1090,10 @@ export function parseStaad(text: string): StaadFile {
         const ZD = val("ZD", 1);
         for (const id of ids)
           secs.set(id, {
-            name: YD && ZD ? `${num(ZD)} x ${num(YD)} in` : rest.slice(0, 5).join(" "),
+            name:
+              YD && ZD
+                ? `${num(Number(ZD.toFixed(3)))} x ${num(Number(YD.toFixed(3)))} in`
+                : rest.slice(0, 5).join(" "),
             ...(YD && ZD ? { b: ZD, d: YD } : {}),
           });
         if (AXv !== undefined && IZ !== undefined) p = { A: AXv, Iz: IZ, Iy: val("IY", 4) ?? IZ, J: val("IX", 4) ?? 0 };

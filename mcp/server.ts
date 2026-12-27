@@ -380,17 +380,21 @@ tool(
         const p = new URL(r.request().url()).pathname;
         return r.fulfill({ path: join(dist, p === "/" ? "index.html" : p) });
       });
-      // the app restores the autosaved project on start
-      await page.addInitScript(
-        (text) => localStorage.setItem("housecalc:autosave:v1", text),
-        serializeProject(
-          format ? { ...project, info: { ...project.info, report: { ...project.info.report, format } } } : project,
-        ),
-      );
       await page.goto("http://housecalc.local/", { waitUntil: "networkidle" });
+      // open the project as the user does
+      const text = serializeProject(
+        format ? { ...project, info: { ...project.info, report: { ...project.info.report, format } } } : project,
+      );
+      await page
+        .locator('input[type=file][accept*=".json"]')
+        .setInputFiles({ name: "project.json", mimeType: "application/json", buffer: Buffer.from(text) });
+      await page.getByText("Ready", { exact: true }).waitFor();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
       await page.getByRole("button", { name: /(Full|Typical) package|Summary report/ }).click();
       await page.locator("article.report-root").first().waitFor();
       await page.waitForTimeout(1500);
+      // on the screen only the sheets in view are drawn, for printing all of them
+      await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
       const sheets = await page.locator("article.report-root").count();
       await page.emulateMedia({ media: "print" });
       const pdf = await page.pdf({ path: target, format: "Letter", printBackground: true, preferCSSPageSize: true });

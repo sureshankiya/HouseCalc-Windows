@@ -16,7 +16,7 @@
  *  - checks: gross pressure ≤ q_a (ASD); bending and shear along the strip (strength) against its longitudinal bars.
  */
 
-import type { CaseSolution, ElementForces, FrameSolution } from "@/engine/analysis/frame3d";
+import type { CaseSolution, ElementForces, FrameSolution, SolvedFrame } from "@/engine/analysis/frame3d";
 import { solveLinear } from "@/engine/analysis/trussSolver";
 import { fmt } from "@/engine/core/fmt";
 import { bar, flexure, oneWayShear, plainFlexure, plainOneWayShear } from "@/engine/design/concrete";
@@ -134,7 +134,7 @@ export function subgrade(p: Project): { ks: number; source: string } {
 export const concreteE = (fc: number) => 57000 * Math.sqrt(fc);
 
 /** the springs that pull in each combination let go: the combinations with that case added, and the cases */
-export function liftOff(sol: FrameSolution, soil: FrameSoil, ix: Map<CaseId, number>, combos: FrameCombo[]) {
+export function liftOff(sol: SolvedFrame, soil: FrameSoil, ix: Map<CaseId, number>, combos: FrameCombo[]) {
   const { springs, ks } = soil;
   const k = springs.map((s) => ks * 144 * s.A);
   const u0 = springs.map((s) => vectorOf(ix, (i) => sol.cases[i].d[s.node][2]));

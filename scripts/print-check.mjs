@@ -29,12 +29,15 @@ page.on("pageerror", (e) => errors.push(String(e)));
 await page.goto(url, { waitUntil: "networkidle" });
 await page.evaluate(() => localStorage.clear());
 await page.reload({ waitUntil: "networkidle" });
-if (projectButton) {
-  await page.getByRole("button", { name: projectButton, exact: true }).click();
-  await page.waitForTimeout(500);
-}
+await page
+  .getByRole("dialog", { name: "Start" })
+  .getByRole("button", { name: projectButton ?? "Example", exact: true })
+  .click();
+await page.getByRole("dialog").waitFor({ state: "detached" });
 await page.getByRole("button", { name: /(Full|Typical) package|Summary report/ }).click();
 await page.waitForTimeout(1500);
+// on the screen only the sheets in view are drawn, for printing all of them
+await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
 const sheets = await page.locator("article.report-root").count();
 await page.emulateMedia({ media: "print" });
 await page.pdf({ path: out, format: "Letter", printBackground: true, preferCSSPageSize: true });

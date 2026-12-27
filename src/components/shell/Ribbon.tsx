@@ -1,7 +1,72 @@
-/** Ribbon of the workbench: tabs, labelled groups, large and small icon commands. */
+/** Ribbon of the workbench: File menu, tabs, labelled groups, large and small icon commands. */
 
 import type { LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+export type MenuEntry =
+  | { icon: LucideIcon; label: string; keys?: string; onClick: () => void }
+  /** a heading over the entries after it; without text: a rule */
+  | { heading: string };
+
+/** the File tab: a menu, not a page of commands */
+export function FileMenu({ entries }: { entries: MenuEntry[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", away);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", away);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="h-full bg-primary px-4 text-xs text-primary-foreground hover:brightness-110"
+        onClick={() => setOpen(!open)}
+      >
+        File
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label="File"
+          className="absolute left-0 top-full z-50 max-h-[calc(100dvh-70px)] w-72 overflow-auto border border-[#7a8794] bg-white py-1 shadow-[0_6px_20px_rgba(0,0,0,0.3)]"
+        >
+          {entries.map((e, i) =>
+            "heading" in e ? (
+              <div key={i} className="mt-1 border-t border-border px-3 pb-0.5 pt-1.5 text-[11px] text-muted-foreground">
+                {e.heading}
+              </div>
+            ) : (
+              <button
+                key={i}
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-3 px-3 py-1 text-left text-xs hover:bg-[#d5e6f9]"
+                onClick={() => {
+                  setOpen(false);
+                  e.onClick();
+                }}
+              >
+                <e.icon className="h-4 w-4 shrink-0 text-primary" strokeWidth={1.6} aria-hidden />
+                <span className="flex-1">{e.label}</span>
+                {e.keys ? <span className="text-muted-foreground">{e.keys}</span> : null}
+              </button>
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export function RibbonTabs<K extends string>({
   tabs,
@@ -13,14 +78,18 @@ export function RibbonTabs<K extends string>({
   onTab: (k: K) => void;
 }) {
   return (
-    <div role="tablist" aria-label="Ribbon" className="flex items-end gap-0.5 overflow-x-auto bg-[#16243a] px-2">
+    <div
+      role="tablist"
+      aria-label="Ribbon"
+      className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+    >
       {tabs.map(([k, name]) => (
         <button
           key={k}
           type="button"
           role="tab"
           aria-selected={tab === k}
-          className={`whitespace-nowrap rounded-t px-3.5 py-1.5 text-xs font-medium ${tab === k ? "bg-card text-foreground" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}
+          className={`whitespace-nowrap border border-b-0 px-3.5 text-xs ${tab === k ? "border-border bg-card" : "border-transparent hover:bg-white/70"}`}
           onClick={() => onTab(k)}
         >
           {name}
@@ -44,7 +113,7 @@ export function RibbonGroup({
     <div
       role="group"
       aria-label={name}
-      className={`shrink-0 flex-col border-r border-border px-1.5 last:border-r-0 ${extra ? "hidden min-[1540px]:flex" : "flex"}`}
+      className={`shrink-0 flex-col border-r border-border px-0.5 ${extra ? "hidden min-[1540px]:flex" : "flex"}`}
     >
       <div className="flex flex-1 items-stretch gap-0.5">{children}</div>
       <div className="pt-0.5 text-center text-[10px] leading-none text-muted-foreground">{name}</div>
@@ -62,6 +131,10 @@ interface CommandProps {
   on?: boolean;
 }
 
+const ON = "border-[#7fb0e4] bg-[#cfe3fa]";
+const OFF = "border-transparent enabled:hover:border-[#9cc3ee] enabled:hover:bg-[#e3edf9]";
+const ICON = "fill-[#d9e6f5] text-[#1f4e87]";
+
 /** a large command: icon over its label */
 export function Command({ icon: Icon, label, title, onClick, disabled, on }: CommandProps) {
   return (
@@ -71,9 +144,9 @@ export function Command({ icon: Icon, label, title, onClick, disabled, on }: Com
       disabled={disabled}
       aria-pressed={on}
       onClick={onClick}
-      className={`flex w-[58px] flex-col items-center justify-start gap-1 rounded px-0.5 pt-1.5 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? "bg-primary/12 text-primary ring-1 ring-primary/40" : "hover:bg-muted"}`}
+      className={`flex min-w-[50px] max-w-[72px] flex-col items-center justify-start gap-0.5 border px-0.5 pt-1 text-[11px] leading-[1.15] disabled:opacity-40 ${on ? ON : OFF}`}
     >
-      <Icon className="h-5 w-5 shrink-0" strokeWidth={1.6} aria-hidden />
+      <Icon className={`h-6 w-6 shrink-0 ${ICON}`} strokeWidth={1.3} aria-hidden />
       <span className="text-center">{label}</span>
     </button>
   );
@@ -92,9 +165,9 @@ export function SmallCommand({ icon: Icon, label, title, onClick, disabled, on }
       disabled={disabled}
       aria-pressed={on}
       onClick={onClick}
-      className={`flex h-[21px] items-center gap-1.5 whitespace-nowrap rounded px-1.5 text-[11px] disabled:opacity-40 ${on ? "bg-primary/12 text-primary" : "hover:bg-muted"}`}
+      className={`flex h-[21px] items-center gap-1 whitespace-nowrap border px-1 text-[11px] disabled:opacity-40 ${on ? ON : OFF}`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} aria-hidden />
+      <Icon className={`h-4 w-4 shrink-0 ${ICON}`} strokeWidth={1.4} aria-hidden />
       {label}
     </button>
   );

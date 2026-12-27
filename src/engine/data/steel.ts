@@ -62,11 +62,14 @@ const TABLE = AISC16 as {
 };
 const AISC_DB = "AISC Shapes Database v16.0 (copy in steelpy 1.1.1, cross-checked)";
 
+const rowOf = new Map<string, Record<string, number>>();
 /** tabulated row of `family` keyed by column name, or undefined when the shape is not in the table */
 function tabRow(family: "W" | "C" | "HSS" | "HSSR" | "PIPE" | "L", name: string): Record<string, number> | undefined {
+  const key = `${family}|${name}`;
+  let row = rowOf.get(key);
   const r = TABLE.shapes[family][name];
-  if (!r) return undefined;
-  return Object.fromEntries(TABLE.columns[family].map((c, i) => [c, r[i]]));
+  if (!row && r) rowOf.set(key, (row = Object.fromEntries(TABLE.columns[family].map((c, i) => [c, r[i]]))));
+  return row;
 }
 
 /** W or C shape from the AISC table */

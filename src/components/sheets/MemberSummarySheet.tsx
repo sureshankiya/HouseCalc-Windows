@@ -9,7 +9,7 @@ import { Expr } from "../report/math";
 import { Flag, Sheet, SheetTitle, Status } from "../report/primitives";
 import { fmtCapacity, fmtDemand } from "./blocks";
 import { f3, footers, titleFields, type SheetMeta } from "./common";
-import { spansText } from "./PackageSheets";
+import { spansText } from "@/lib/spansText";
 
 /** checks printed on a card; the full report prints them all */
 const TOP = 4;

@@ -1,3 +1,4 @@
+import { maxOf, minOf } from "./extent";
 import type { SheetEntry } from "@/components/report/package";
 import { markRanges } from "@/engine/core/fmt";
 import {
@@ -874,7 +875,7 @@ function extent(ps: Prim[]): [number, number, number, number] {
     else if (p.t === "earth") pts([p.x1, p.y - 2], [p.x2, p.y]);
     else pts([p.x, p.y], [p.x + p.w, p.y + p.h]);
   }
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  return [minOf(xs), minOf(ys), maxOf(xs), maxOf(ys)];
 }
 
 /**

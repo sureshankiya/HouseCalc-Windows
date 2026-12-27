@@ -1,9 +1,9 @@
 /**
  * Drives the desktop app the way a user does and fails if anything is wrong:
  * node scripts/desktop-check.mjs <HouseCalc.exe> <output folder> [extra app arguments]
- * Opens the Hillside sample, turns the 3D model, exports the material list, permit set and summary
- * report, uses the new-tool buttons, restarts and expects the project back. Screenshots and
- * exports are left in the output folder.
+ * Opens the Hillside sample from the start window, turns the 3D model, runs the analysis, exports the
+ * material list, permit set, summary report and STAAD file, imports that file again, restarts and
+ * recovers the unsaved project. Screenshots and exports are left in the output folder.
  */
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -21,9 +21,12 @@ async function start() {
   const p = await app.firstWindow();
   p.setDefaultTimeout(30000);
   p.on("pageerror", (e) => errors.push(e.message));
-  p.on("dialog", (d) => d.accept());
+  // the question whether to leave is answered by the program itself
+  p.on("dialog", (d) => d.accept().catch(() => {}));
   // the save dialog cannot be clicked from a script: exports go straight to the output folder
-  await app.evaluate(({ session }, dir) => {
+  await app.evaluate(({ session, dialog }, dir) => {
+    // nor can the question whether to save when it is closed: do not save
+    dialog.showMessageBoxSync = () => 1;
     session.defaultSession.on("will-download", (_e, item) => {
       item.setSavePath(`${dir}/${item.getFilename()}`);
       item.once("done", (_x, state) => ((globalThis.saved ??= {})[item.getFilename()] = state));
@@ -43,6 +46,7 @@ async function step(name, f) {
     await p.screenshot({ path: `${out}/fail-${failed}.png` }).catch(() => {});
   }
 }
+const window_ = (name) => p.getByRole("dialog", { name });
 const button = (name) => p.getByRole("button", { name, exact: true });
 const ribbon = (name) => p.getByRole("tab", { name, exact: true }).first().click();
 const shot = (name) => p.screenshot({ path: `${out}/${name}.png` });
@@ -68,12 +72,12 @@ const text = (t) => p.getByText(t).first().waitFor();
 let { app, p } = await start();
 await step("starts, right version", async () => {
   await text(`Engine ${engine}`);
+  await window_("Start").waitFor();
   await shot("1-start");
   return engine;
 });
 await step("Hillside sample: all members pass", async () => {
-  await ribbon("Home");
-  await button("Hillside").click();
+  await window_("Start").getByRole("button", { name: "Hillside", exact: true }).click();
   await text("196 members — 196 pass, 0 fail, 0 error");
   await p.waitForTimeout(3000);
   await shot("2-hillside");
@@ -96,6 +100,21 @@ for (const v of ["Plan", "3D", "Analytical", "Results", "Physical"])
     await p.waitForTimeout(1500);
     await shot(`4-${v}`);
   });
+await step("run analysis: progress, messages, output file", async () => {
+  await p.keyboard.press("F5");
+  const w = window_("Analysis and design");
+  await w.getByText("0 Error(s)").waitFor({ timeout: 60000 });
+  const note = await w.getByText("0 Error(s)").innerText();
+  await shot("4b-analysis");
+  await w.getByRole("button", { name: "View output file" }).click();
+  const o = window_("Output file");
+  await o.getByRole("searchbox").fill("SUPPORT REACTIONS");
+  await o.getByText(/^1 of /).waitFor();
+  await shot("4c-output");
+  const file = await exported(() => o.getByRole("button", { name: "Save as text file" }).click());
+  await o.getByRole("button", { name: "Close" }).click();
+  return `${note}; ${file}`;
+});
 await step("material list CSV", async () => {
   await button("Tables").last().click();
   await button("Materials").click();
@@ -122,11 +141,32 @@ await step("new tools start", async () => {
   for (const t of ["Stairs", "Extend / trim", "Offset", "Loads", "Select"]) await button(t).first().click();
   await shot("8-tools");
 });
-await step("project comes back after a restart", async () => {
+await step("STAAD file out and in again", async () => {
+  await ribbon("Home");
+  const file = await exported(() => button("Export to STAAD.Pro").click());
+  await button("Import model…").click();
+  const w = window_("Import a STAAD.Pro or ETABS model");
+  await w.locator("input[type=file]").setInputFiles(path.join(out, file.split(",")[0]));
+  await w.getByRole("button", { name: "Import", exact: true }).click({ timeout: 60000 });
+  await w.getByText("Import finished").waitFor({ timeout: 60000 });
+  await shot("8b-import");
+  const note = await w.getByText("Import finished").innerText();
+  await w.getByRole("button", { name: "Cancel" }).click();
+  return note.replace(/^\+\+ /, "");
+});
+await step("unsaved changes: not reopened, recovered from the Recovery Manager", async () => {
+  await ribbon("Home");
+  await button("Project info").click();
+  await p.locator(".field", { hasText: "Project name" }).locator("input").fill("Recovery check");
+  await p.waitForTimeout(1500);
   await app.close();
   ({ app, p } = await start());
+  const w = window_("Recovery Manager");
+  await w.getByText("Recovery check").waitFor();
+  await shot("9-recovery");
+  await w.getByRole("button", { name: "Recover", exact: true }).click();
   await text("196 members — 196 pass, 0 fail, 0 error");
-  await shot("9-restart");
+  await shot("9b-recovered");
 });
 await step("no script errors", async () => {
   if (errors.length) throw new Error(errors.join(" | "));

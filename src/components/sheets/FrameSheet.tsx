@@ -4,7 +4,7 @@
  * support reactions, and the final result for each member with the frame's forces.
  */
 
-import { Fragment, useMemo } from "react";
+import { Fragment, useContext, useMemo } from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
 import {
@@ -15,7 +15,8 @@ import {
   type LateralCase,
   type LateralTable,
 } from "@/lib/frameLateral";
-import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
+import { useFrame } from "@/lib/background";
+import { analyseFrame, statics, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
 import { soilNotes, soilTables, stripWorst, type StripResult } from "@/lib/frameSoil";
 import {
   AnalyticalFigure,
@@ -31,7 +32,18 @@ import {
   ReactionFigure,
   ShearFigure,
 } from "./FrameFigures";
-import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, Status, TextRow, TR } from "../report/primitives";
+import {
+  B,
+  DataTable,
+  Flag,
+  LiveContext,
+  SectionHead,
+  Sheet,
+  SheetTitle,
+  Status,
+  TextRow,
+  TR,
+} from "../report/primitives";
 import { Plot } from "../report/diagrams";
 import { DC } from "../report/diagramColors";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
@@ -115,13 +127,16 @@ function StripDiagrams({ s }: { s: StripResult }) {
 export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const ft = footers(m);
   const p = m.project;
+  const live = useContext(LiveContext);
+  const later = useFrame(p, design, live);
   const run = useMemo((): { r?: FrameResult; error?: string } => {
+    if (live) return { r: later.frame, error: later.error };
     try {
       return { r: analyseFrame(p, design) };
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     }
-  }, [p, design]);
+  }, [p, design, live, later.frame, later.error]);
   const r = run.r;
   const head = (
     <SheetTitle
@@ -140,7 +155,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-frame">
         {head}
         <TextRow>
-          <Flag>Frame analysis could not be run: {run.error}</Flag>
+          {later.busy ? "Solving the 3D frame…" : <Flag>Frame analysis could not be run: {run.error}</Flag>}
         </TextRow>
       </Sheet>
     );
@@ -167,33 +182,16 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   }
 
   // applied load and reactions by case (equilibrium)
-  const caseRows = md.cases.map((c, i) => {
-    let applied = 0;
-    let gross = 1; // the up and down forces of a wind or seismic case add to zero
-    for (const l of c.loads) {
-      const P = l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
-      applied += P;
-      gross += Math.abs(P);
-    }
-    const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
-    const direct = [...md.direct.values()].reduce((s, v) => s + v[c.id as "D"], 0);
-    return [
-      c.id,
-      f0(applied),
-      f0(direct),
-      f0(R),
-      f0(Math.abs(R - applied) < 0.5 ? 0 : R - applied),
-      Math.abs(R - applied) <= 1e-6 * gross ? (
-        <Status key="x" pass>
-          OK
-        </Status>
-      ) : (
-        <Status key="x" pass={false}>
-          CHECK
-        </Status>
-      ),
-    ];
-  });
+  const caseRows = statics(r).map(({ id, applied, direct, R, ok }) => [
+    id,
+    f0(applied),
+    f0(direct),
+    f0(R),
+    f0(Math.abs(R - applied) < 0.5 ? 0 : R - applied),
+    <Status key="x" pass={ok}>
+      {ok ? "OK" : "CHECK"}
+    </Status>,
+  ]);
 
   // member forces (frame, ASD envelope)
   const beamRows = objs("beam").map((o) => {

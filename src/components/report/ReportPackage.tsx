@@ -1,5 +1,7 @@
 /** Renders the house report (all sheets in order) or a single sheet from the package list. */
 
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { markRanges } from "@/engine/core/fmt";
 import type { Project, ProjectDesign } from "@/engine/project";
 import {
@@ -59,6 +61,7 @@ import {
   CoversContext,
   Flag,
   IssueContext,
+  LiveContext,
   NotesContext,
   PagedContext,
   RefsContext,
@@ -126,9 +129,11 @@ export function SheetView({
 }) {
   const meta = { ...metaFor(project, entry.sheetNo, entries.length, entry.section, entry.label), first: true };
   return (
-    <RefsContext.Provider value={refResolver(project, entries)}>
-      <SheetBody project={project} design={design} entries={entries} entry={entry} meta={meta} />
-    </RefsContext.Provider>
+    <LiveContext.Provider value>
+      <RefsContext.Provider value={refResolver(project, entries)}>
+        <SheetBody project={project} design={design} entries={entries} entry={entry} meta={meta} />
+      </RefsContext.Provider>
+    </LiveContext.Provider>
   );
 }
 
@@ -317,6 +322,42 @@ function SheetSwitch({
   }
 }
 
+/** a sheet drawn once it comes near the view: a package can have hundreds of them */
+function LazySheet({ children }: { children: ReactNode }) {
+  const place = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (near) return;
+    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setNear(true), {
+      root: place.current!.closest("main"),
+      rootMargin: "1500px 0px",
+    });
+    seen.observe(place.current!);
+    return () => seen.disconnect();
+  }, [near]);
+  return near ? children : <div ref={place} className="mx-auto mb-6 h-[11in] w-[8.5in] max-w-full bg-white" />;
+}
+
+/** the report in the program's window: sheets as they are scrolled to, all of them for printing */
+export function LivePackage(props: { project: Project; design: ProjectDesign; entries: SheetEntry[] }) {
+  const [print, setPrint] = useState(false);
+  useEffect(() => {
+    const all = () => flushSync(() => setPrint(true));
+    const back = () => setPrint(false);
+    window.addEventListener("beforeprint", all);
+    window.addEventListener("afterprint", back);
+    return () => {
+      window.removeEventListener("beforeprint", all);
+      window.removeEventListener("afterprint", back);
+    };
+  }, []);
+  return (
+    <LiveContext.Provider value={!print}>
+      <ReportPackage {...props} />
+    </LiveContext.Provider>
+  );
+}
+
 export function ReportPackage({
   project,
   design,
@@ -329,19 +370,23 @@ export function ReportPackage({
   /** first page of each sheet (entry key), from a previous layout pass, for {{page:…}} references */
   pages?: Record<string, number>;
 }) {
+  const live = useContext(LiveContext);
   return (
     <RefsContext.Provider value={refResolver(project, entries, pages)}>
       <PagedContext.Provider value={pages !== undefined}>
-        {entries.map((e) => (
-          <SheetBody
-            key={e.key}
-            project={project}
-            design={design}
-            entries={entries}
-            entry={e}
-            meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
-          />
-        ))}
+        {entries.map((e) => {
+          const sheet = (
+            <SheetBody
+              key={e.key}
+              project={project}
+              design={design}
+              entries={entries}
+              entry={e}
+              meta={metaFor(project, e.sheetNo, entries.length, e.section, e.label)}
+            />
+          );
+          return live ? <LazySheet key={e.key}>{sheet}</LazySheet> : sheet;
+        })}
       </PagedContext.Provider>
     </RefsContext.Provider>
   );

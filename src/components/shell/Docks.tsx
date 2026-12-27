@@ -7,7 +7,7 @@ import { ENGINE_VERSION } from "@/engine/version";
 import type { ProjectDesign } from "@/engine/project";
 import { analysisOf } from "@/lib/model3d";
 import { STATUS } from "@/components/report/primitives";
-import { spansText } from "@/components/sheets/PackageSheets";
+import { spansText } from "@/lib/spansText";
 
 type Outcome = ProjectDesign["outcomes"] extends Map<string, infer O> ? O : never;
 
@@ -183,16 +183,19 @@ export function StatusBar({ design, cycle, busy }: { design: ProjectDesign; cycl
     (a, o) => (o.result && o.result.governing.ratio > (a?.result?.governing.ratio ?? -1) ? o : a),
     undefined,
   );
-  const cell = "border-r border-white/15 px-3 last:border-r-0";
+  const cell = "border-r border-[#c3cad2] px-3 last:border-r-0";
   return (
-    <footer className="no-print flex h-6 shrink-0 items-center overflow-hidden whitespace-nowrap bg-[#16243a] text-[11px] text-slate-200">
+    <footer className="no-print flex h-6 shrink-0 items-center overflow-hidden whitespace-nowrap border-t border-[#b9c1cb] bg-[#e4e7eb] text-[11px] text-slate-800">
       <span className={cell} aria-live="polite">
         {busy ? "Analyzing…" : "Ready"}
       </span>
-      <span className={cell}>
-        {all.length} members — {n.PASS} pass, {n.FAIL} fail, {n.ERR} error
-      </span>
-      {max?.result ? (
+      {/* no counts of before the change while the new ones are being calculated */}
+      {busy ? null : (
+        <span className={cell}>
+          {all.length} members — {n.PASS} pass, {n.FAIL} fail, {n.ERR} error
+        </span>
+      )}
+      {max?.result && !busy ? (
         <span className={cell}>
           Max D/C {fmt(max.result.governing.ratio, 2)} ({max.spec.mark})
         </span>

@@ -505,6 +505,8 @@ const isAlone = (m: MemberSpec) =>
  */
 const designed = new Map<string, AnyResult>();
 let designedFor = "";
+/** results kept: some passes of a large model, so that an edit of it does not design it all again */
+let keep = 1000;
 
 function designMember(
   p: Project,
@@ -522,7 +524,7 @@ function designMember(
   markExisting(m, r);
   markPending(m, r);
   if (alone) {
-    if (designed.size >= 1000) designed.delete(designed.keys().next().value!);
+    if (designed.size >= keep) designed.delete(designed.keys().next().value!);
     designed.set(key, r);
   }
   return r;
@@ -1085,7 +1087,9 @@ function bothWinds(up: AnyResult, down: AnyResult): AnyResult {
   } as AnyResult;
 }
 
-export function designProject(p: Project): ProjectDesign {
+/** onMember: progress, the members designed so far of all of them (starts again when the lateral forces are shared out anew) */
+export function designProject(p: Project, onMember?: (n: number, of: number) => void): ProjectDesign {
+  keep = Math.max(1000, 4 * p.members.length);
   const ctx = contextOf(p);
   const basis = JSON.stringify([ctx, p.criteria]);
   if (basis !== designedFor) {
@@ -1116,11 +1120,13 @@ export function designProject(p: Project): ProjectDesign {
   }
   const { order, circular } = designOrder(p.members);
   const run = () => {
+    const byId = new Map(p.members.map((m) => [m.id, m]));
     const outcomes = new Map<string, DesignOutcome>();
     /** the same members with the roof wind pushing down; one no roof wind reaches is the same object */
     const pushed = new Map<string, DesignOutcome>();
     for (const id of order) {
-      const m = p.members.find((x) => x.id === id)!;
+      const m = byId.get(id)!;
+      onMember?.(outcomes.size + 1, order.length);
       const o: DesignOutcome = { spec: m, dependsOn: dependencies(m), linked: [] };
       outcomes.set(id, o);
       try {
@@ -1136,7 +1142,7 @@ export function designProject(p: Project): ProjectDesign {
       pushed.set(id, pushedDown(o));
     }
     for (const id of circular) {
-      const m = p.members.find((x) => x.id === id)!;
+      const m = byId.get(id)!;
       outcomes.set(id, {
         spec: m,
         dependsOn: dependencies(m),
