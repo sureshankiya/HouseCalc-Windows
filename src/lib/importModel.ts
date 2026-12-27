@@ -5,7 +5,8 @@
  *  - bars in line with one section become one beam: through every joint without a column, and over a
  *    column when nothing stands on it, no end is released there and there are three spans at most;
  *  - vertical bars become posts or steel columns, story by story;
- *  - AISC shapes keep their name, wood rectangles become the sawn, LVL, PSL or glulam size they are;
+ *  - AISC shapes keep their name, wood rectangles become the sawn, LVL, PSL or glulam size they are, concrete
+ *    rectangles keep their size and start with the default bars;
  *  - vertical loads stay with their load type; a uniform floor load goes one way to the nearest beams;
  *  - beam tops are put at the joint elevation, as in ETABS.
  * Left out and reported: sloped and diagonal bars, horizontal loads and moments.
@@ -14,6 +15,7 @@
 import type { LoadType } from "@/engine/core/loads";
 import { DIMENSION_SIZES, PSL_WIDTHS, sawnDressed, TIMBER_SIZES } from "@/engine/data/sections";
 import { steelShape } from "@/engine/data/steel";
+import { BARS } from "@/engine/design/concrete";
 import type { MemberSpec, Project } from "@/engine/project/schema";
 import { newId } from "@/engine/project/templates";
 import { addLocation, clearHeight, drawMember, gridLetter, toSeg, type DrawKind, type P2 } from "./modelEdit";
@@ -35,8 +37,8 @@ export interface FrameFile {
   program: "STAAD.Pro" | "ETABS";
   title: string;
   joints: { x: number; y: number; z: number; support?: boolean }[];
-  /** pinI, pinJ: major-axis moment released */
-  bars: { name: string; i: number; j: number; sec: number; pinI?: boolean; pinJ?: boolean }[];
+  /** pinI, pinJ: major-axis moment released; turned: the section stands on its side (a column: its depth along Y) */
+  bars: { name: string; i: number; j: number; sec: number; pinI?: boolean; pinJ?: boolean; turned?: boolean }[];
   sections: FileSection[];
   cases: { name: string; type?: LoadType }[];
   loads: ({ bar: number; case: number } & BarLoad)[];
@@ -53,7 +55,7 @@ export interface ImportOptions {
   /** load type per case; undefined: the case is left out */
   types: (LoadType | undefined)[];
   /** member per section; skip: its bars are left out */
-  as: ("wood" | "steel" | "skip")[];
+  as: ("wood" | "steel" | "concrete" | "skip")[];
   /** members alike in size, length and load share a mark, or a mark each */
   marks: "typical" | "own";
 }
@@ -91,9 +93,9 @@ export function staadFrame(s: StaadFile): FrameFile {
       else loads.push({ bar: l.el, case: k, x1: l.x1, x2: l.x2, w1: l.w1 * f, w2: l.w2 * f });
     }
   });
-  const notes = s.warnings.map((w) =>
-    /SELFWEIGHT/.test(w) ? "SELFWEIGHT left out: HouseCalc adds the self weight of its own sizes" : w,
-  );
+  const notes = s.warnings.filter((w) => !/SELFWEIGHT/.test(w));
+  if (s.self.length || s.warnings.some((w) => /SELFWEIGHT/.test(w)))
+    notes.push("SELFWEIGHT left out: HouseCalc adds the self weight of its own sizes");
   if (sideways)
     notes.push(`${sideways} horizontal loads and moments left out: the lateral design is in Loads & criteria`);
   return {
@@ -107,6 +109,8 @@ export function staadFrame(s: StaadFile): FrameFile {
       sec: secIx[i],
       pinI: !!e.relI?.[5],
       pinJ: !!e.relJ?.[5],
+      // BETA 90 swaps the inertias
+      turned: (sections[secIx[i]].d ?? 0) > (sections[secIx[i]].b ?? 0) === e.Iz < e.Iy && !near(e.Iz, e.Iy, 1),
     })),
     sections,
     cases: cases.map((c, i) => ({ name: c.id, type: s.caseTypes[i] })),
@@ -166,6 +170,15 @@ export function woodOf(b: number, d: number, of: WoodMaterial): { material: Wood
   };
 }
 
+/** column bars to start from: the least that make 1% of the section, on all faces */
+function leastBars(Ag: number): Extract<MemberSpec, { kind: "concreteColumn" }>["bars"] {
+  const all = ["#5", "#6", "#7", "#8"].flatMap((size) =>
+    [2, 3, 4, 5, 6].map((n) => ({ size, nb: n, nh: n, As: BARS[size].A * 4 * (n - 1) })),
+  );
+  const { As: _, ...bars } = all.filter((x) => x.As >= 0.01 * Ag).sort((a, b) => a.As - b.As)[0] ?? all[all.length - 1];
+  return bars;
+}
+
 export interface ImportCount {
   beams: number;
   columns: number;
@@ -178,6 +191,7 @@ export function importFrame(
   p0: Project,
   f: FrameFile,
   o: ImportOptions,
+  say: (text: string) => void = () => {},
 ): { project: Project; count: ImportCount; notes: string[] } {
   if (p0.members.some((m) => m.plan)) throw new Error("Import into a new project");
   const notes = [...f.notes];
@@ -253,6 +267,7 @@ export function importFrame(
   };
 
   // ---------------- loads by bar ----------------
+  say("Putting the loads on the members");
   const onBar = new Map<number, { case: number; l: BarLoad }[]>();
   const add = (bar: number, c: number, l: BarLoad) => onBar.set(bar, [...(onBar.get(bar) ?? []), { case: c, l }]);
   for (const { bar, case: c, ...l } of f.loads) add(bar, c, l as BarLoad);
@@ -300,11 +315,32 @@ export function importFrame(
     p = { ...r.project, members: r.project.members.map((m) => (m.id === r.id ? patch(m) : m)) };
   };
   /** the member's piece from the file's section; the template's size where the file has none HouseCalc knows */
-  const piece = (m: MemberSpec, sec: number): MemberSpec => {
+  const piece = (m: MemberSpec, sec: number, turned = false): MemberSpec => {
     const s = f.sections[sec];
     if (m.kind === "steelBeam" || m.kind === "steelColumn") {
       if (s.steel) return { ...m, shape: s.steel };
       other.add(s.name);
+    } else if (m.kind === "concreteBeam" || m.kind === "concreteColumn") {
+      if (!s.b || !s.d || s.steel) other.add(s.name);
+      // a column's depth is along X, a beam's is down, unless it is turned
+      else {
+        const [side, deep] = [s.b, s.d].map((v) => Math.round(v * 100) / 100);
+        const upright = (m.kind === "concreteBeam") === !turned;
+        const size = upright ? { b: side, h: deep } : { b: deep, h: side };
+        // stirrups and ties start no wider than the section allows: d/2 (9.7.6.2.2), least side and 16 bars (25.7.2.1)
+        if (m.kind === "concreteColumn") {
+          const bars = leastBars(side * deep);
+          const spacing = Math.max(3, Math.floor(Math.min(m.ties.spacing, side, deep, 16 * BARS[bars.size].d)));
+          return { ...m, ...size, bars, ties: { ...m.ties, spacing } };
+        }
+        const most = Math.max(3, Math.floor((size.h - 2.5) / 2));
+        const { stirrup } = m;
+        return {
+          ...m,
+          ...size,
+          stirrup: { ...stirrup, end: Math.min(stirrup.end, most), rest: Math.min(stirrup.rest, most) },
+        };
+      }
     } else if (m.kind === "beam" || m.kind === "post") {
       const w = s.b && s.d && !s.steel ? woodOf(s.b, s.d, m.material) : undefined;
       if (!w?.exact) other.add(s.name);
@@ -391,6 +427,7 @@ export function importFrame(
   for (const c of chains) for (const j of c.js.slice(1, -1)) if (!carrier.has(j)) carrier.set(j, c);
   for (const c of chains) for (const j of c.js) if (!carrier.has(j)) carrier.set(j, c);
   let continuous = 0;
+  say(`Making the beams: ${chains.length}`);
   for (const c of chains) {
     const { chain, js } = c;
     const b0 = chain[0];
@@ -423,23 +460,33 @@ export function importFrame(
     const stops = [0, ...s.slice(1, -1).filter((_, i) => holds(js[i + 1])), L];
     const spans = stops.slice(1).map((v, i) => r3(v - stops[i]));
     if (spans.length > 1) continuous++;
-    const kind = o.as[b0.sec] === "wood" ? "beam" : "steelBeam";
+    const kind = ({ wood: "beam", concrete: "concreteBeam" } as const)[o.as[b0.sec] as string] ?? "steelBeam";
     const [a, z] = [J[js[0]], J[js[js.length - 1]]];
-    put(kind, JSON.stringify([b0.sec, spans, extra]), [r3(a.x), r3(a.y)], [r3(z.x), r3(z.y)], r3(a.z), (m) => {
-      const v = m as Extract<MemberSpec, { kind: "beam" | "steelBeam" }>;
-      return piece(
-        {
-          ...v,
-          description: `${f.program} member ${list(chain.map((b) => b.name))}`,
-          spans,
-          bearing: [v.bearing[0], ...spans.slice(1).map(() => v.bearing[0]), v.bearing[v.bearing.length - 1]],
-          area: [],
-          walls: [],
-          extra,
-        } as MemberSpec,
-        b0.sec,
-      );
-    });
+    put(
+      kind,
+      JSON.stringify([b0.sec, b0.turned, spans, extra]),
+      [r3(a.x), r3(a.y)],
+      [r3(z.x), r3(z.y)],
+      r3(a.z),
+      (m) => {
+        const v = m as Extract<MemberSpec, { kind: "beam" | "steelBeam" | "concreteBeam" }>;
+        return piece(
+          {
+            ...v,
+            description: `${f.program} member ${list(chain.map((b) => b.name))}`,
+            spans,
+            ...("bearing" in v
+              ? { bearing: [v.bearing[0], ...spans.slice(1).map(() => v.bearing[0]), v.bearing[v.bearing.length - 1]] }
+              : {}),
+            area: [],
+            walls: [],
+            extra,
+          } as MemberSpec,
+          b0.sec,
+          b0.turned,
+        );
+      },
+    );
     count.beams++;
   }
 
@@ -465,7 +512,7 @@ export function importFrame(
   // columns from the top down, so each is as tall as what is above it leaves; no beam or level: one piece
   const cols = plumb.map((b) => {
     const [lo, hi] = J[b.i].z < J[b.j].z ? [b.i, b.j] : [b.j, b.i];
-    return { ks: [b.k], names: [b.name], sec: b.sec, lo, hi };
+    return { ks: [b.k], names: [b.name], sec: b.sec, turned: b.turned, lo, hi };
   });
   for (let i = 0; i < cols.length;) {
     const c = cols[i];
@@ -484,6 +531,10 @@ export function importFrame(
   }
   cols.sort((a, b) => J[b.lo].z - J[a.lo].z);
   let along = 0;
+  say(`Making the columns: ${cols.length}`);
+  // the clear heights of one story: what stands beside a column does not matter to it
+  let above0 = p;
+  let zAbove = NaN;
   for (const c of cols) {
     const at: P2 = [r3(J[c.lo].x), r3(J[c.lo].y)];
     const z = r3(J[c.lo].z);
@@ -495,10 +546,15 @@ export function importFrame(
       o.types,
       label,
     );
-    const height = clearHeight(p, at, z) ?? L;
-    const kind = o.as[c.sec] === "wood" ? "post" : "steelColumn";
-    put(kind, JSON.stringify([c.sec, height, extra]), at, undefined, z, (m) =>
-      piece({ ...m, description: `${f.program} member ${list(c.names)}`, height, extra } as MemberSpec, c.sec),
+    if (!near(z, zAbove, 1)) [above0, zAbove] = [p, z];
+    const height = clearHeight(above0, at, z) ?? L;
+    const kind = ({ wood: "post", concrete: "concreteColumn" } as const)[o.as[c.sec] as string] ?? "steelColumn";
+    put(kind, JSON.stringify([c.sec, c.turned, height, extra]), at, undefined, z, (m) =>
+      piece(
+        { ...m, description: `${f.program} member ${list(c.names)}`, height, extra } as MemberSpec,
+        c.sec,
+        c.turned,
+      ),
     );
     count.columns++;
   }
@@ -511,9 +567,14 @@ export function importFrame(
   notes.push(
     "Unbraced lengths, bearing lengths and steel grades are not in the file: they start from the HouseCalc defaults",
   );
+  if (kept.some((b) => o.as[b.sec] === "concrete"))
+    notes.push(
+      "Concrete bars and f'c are not read from the file: beams start with the same bars and columns with about 1% steel, set them in Properties",
+    );
   const untyped = f.cases.filter((_, i) => !o.types[i]).map((c) => c.name);
   if (untyped.length) notes.push(`Load cases left out: ${list(untyped)}`);
 
+  say(`Connecting the load path: ${p.members.length} members`);
   return { project: follow(p0, p).project, count, notes: [...new Set(notes)] };
 
   function combine(

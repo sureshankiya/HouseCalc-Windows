@@ -12,6 +12,7 @@ import { exchangeFile, type ExchangeFormat, type FrameLevel } from "@/lib/etabs"
 import {
   compareResults,
   jointNoOf,
+  memberNoOf,
   parseResults,
   readStaad,
   type Exchange,
@@ -81,6 +82,8 @@ function FilePick({
 const pctDiff = (ours: number, theirs: number, ref: number) =>
   ref > 0 ? `${fmt((100 * (theirs - ours)) / ref, 2)}%` : "—";
 
+const FORCES = ["Axial (kip)", "Shear (kip)", "Moment (kip-ft)"];
+
 function Comparison({ x, imp, name }: { x: Exchange; imp: ImportedResults; name: string }) {
   const c = compareResults(x, imp);
   const refR = Math.max(0, ...c.reactions.map((r) => Math.abs(r.ours)));
@@ -90,9 +93,10 @@ function Comparison({ x, imp, name }: { x: Exchange; imp: ImportedResults; name:
   return (
     <div className="space-y-2 text-xs">
       <p>
-        <b>{name}</b> ({imp.source}): {imp.reactions.length} reactions, {imp.disp.length} displacements matched to the
-        model. Largest difference: reactions {fmt(c.maxDiff.reactions, 2)}%, vertical displacements{" "}
-        {fmt(c.maxDiff.disp, 2)}% (of the largest HouseCalc value; over 1% in bold).
+        <b>{name}</b> ({imp.source}): {imp.reactions.length} reactions, {imp.disp.length} displacements,{" "}
+        {imp.ends.length} member ends matched to the model. Largest difference: reactions {fmt(c.maxDiff.reactions, 2)}
+        %, vertical displacements {fmt(c.maxDiff.disp, 2)}%, member forces {fmt(c.maxDiff.ends, 2)}% (of the largest
+        HouseCalc value; over 1% in bold).
       </p>
       {imp.warnings.map((w) => (
         <p key={w} className="font-semibold">
@@ -178,6 +182,42 @@ function Comparison({ x, imp, name }: { x: Exchange; imp: ImportedResults; name:
           </tbody>
         </table>
       ) : null}
+      {c.ends.length ? (
+        <table className="w-full border-collapse">
+          <thead>
+            <tr>
+              {["Member", "Joint", "Case", ...FORCES.flatMap((h) => [`${h}, HouseCalc`, "Imported"])].map((h, i) => (
+                <th key={i} className={th}>
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {c.ends.map((r, i) => {
+              const e = x.model.els[r.el];
+              return (
+                <tr key={i}>
+                  <td className={cell}>{memberNoOf(x, r.el)}</td>
+                  <td className={cell}>{jointNoOf(x, r.end ? e.j : e.i)}</td>
+                  <td className={`${cell} text-left`}>{r.case}</td>
+                  {r.ours.flatMap((v, k) => [
+                    <td key={`o${k}`} className={cell}>
+                      {fmt(v / 1000, 2)}
+                    </td>,
+                    <td
+                      key={`t${k}`}
+                      className={`${cell} ${big((100 * Math.abs(r.theirs[k] - v)) / (c.endRef[k] || 1))}`}
+                    >
+                      {fmt(r.theirs[k] / 1000, 2)}
+                    </td>,
+                  ])}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : null}
     </div>
   );
 }
@@ -224,11 +264,12 @@ export function ExchangePanel({ frame, title, levels }: { frame: Exchange; title
     <div className="space-y-3 text-xs">
       <Compared x={frame} title={title} levels={levels} onNote={setNote} />
       <p className="text-muted-foreground">
-        STAAD.Pro: run the .std file (global Y up; load cases 1..n, combinations 101..) and import its output file
-        (.anl). SAP2000: import the .s2k file (lb-in), run it and export the Joint Reactions / Joint Displacements
-        tables to CSV, then import them here. Joints and cases are matched by the numbers and names of the export;
-        STAAD.Pro or SAP2000 tables copied to a CSV / TXT file also work. ETABS: File › Import › ETABS .e2k Text File.
-        To turn a STAAD.Pro or ETABS model into HouseCalc members, use Import model on the Home tab.
+        STAAD.Pro: run the .std file (global Y up; load cases 1..n, combinations 101.., strength combinations 201..) and
+        import its output file (.anl): reactions, displacements and member end forces are compared. SAP2000: import the
+        .s2k file (lb-in), run it and export the Joint Reactions / Joint Displacements tables to CSV, then import them
+        here. Joints and cases are matched by the numbers and names of the export; STAAD.Pro or SAP2000 tables copied to
+        a CSV / TXT file also work. ETABS: File › Import › ETABS .e2k Text File. To turn a STAAD.Pro or ETABS model into
+        HouseCalc members, use Import model on the Home tab.
       </p>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
         <span className="font-semibold">Check a STAAD.Pro model</span>

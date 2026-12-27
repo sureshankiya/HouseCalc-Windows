@@ -8,17 +8,20 @@ import { useState } from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { Project } from "@/engine/project";
 import type { FrameLevel } from "@/lib/etabs";
+import { CAST_NOTES, castTables } from "@/lib/frameConcrete";
 import { CASE_IDS, lateralNotes, lateralTables, type LateralTable } from "@/lib/frameLateral";
 import type { FrameResult } from "@/lib/frameModel";
+import { designBars, type BarChoice } from "@/lib/autosize";
 import { soilNotes, soilTables, subgrade } from "@/lib/frameSoil";
 import { NumberInput } from "../editors/fields";
 import { ExchangePanel } from "./ExchangePanel";
 
-type Tab = "compare" | "lateral" | "supports" | "notes" | "exchange";
+type Tab = "compare" | "concrete" | "lateral" | "supports" | "notes" | "exchange";
 
 export function FramePanel({
   frame,
   error,
+  busy,
   on,
   onToggle,
   activeId,
@@ -32,12 +35,16 @@ export function FramePanel({
   levels: FrameLevel[];
   frame?: FrameResult;
   error?: string;
+  /** a newer one is being solved */
+  busy: boolean;
   on: boolean;
   onToggle: (on: boolean) => void;
   activeId?: string;
   onSelect: (id: string) => void;
 }) {
-  const [tab, setTab] = useState<Tab>("compare");
+  const [chosen, setTab] = useState<Tab>("compare");
+  // the concrete tab goes with its switch
+  const tab = chosen === "concrete" && !frame?.concrete ? "compare" : chosen;
   const [only, setOnly] = useState(false);
   const seg = (v: boolean) =>
     `px-3 py-1 text-xs ${v ? "bg-primary text-primary-foreground" : "bg-card hover:bg-muted"}`;
@@ -54,6 +61,16 @@ export function FramePanel({
       Include in calculation package
     </label>
   ) : null;
+  const [bars, setBars] = useState<{ step?: string; choices?: BarChoice[] }>({});
+  const design = async () => {
+    setBars({ step: "Designing the reinforcement…" });
+    const { members, choices } = await designBars(project, (i, n) =>
+      setBars({ step: `Designing the reinforcement: member ${i + 1} of ${n}` }),
+    );
+    const by = new Map(members.map((m) => [m.id, m]));
+    onProject?.((p) => ({ ...p, members: p.members.map((m) => by.get(m.id) ?? m) }));
+    setBars({ choices });
+  };
   const { ks, source } = subgrade(project);
   const springs = onProject ? (
     <span className="inline-flex items-center gap-1">
@@ -87,6 +104,21 @@ export function FramePanel({
       ) : null}
     </span>
   ) : null;
+  const has = (kind: string) => project.members.some((m) => m.kind === kind);
+  const joints =
+    onProject && has("concreteBeam") && has("concreteColumn") ? (
+      <label
+        className="inline-flex items-center gap-1"
+        title="No hinge where a concrete beam meets a concrete column; both checked with the moments of the frame"
+      >
+        <input
+          type="checkbox"
+          checked={!!project.rigidConcrete}
+          onChange={(e) => onProject((p) => ({ ...p, rigidConcrete: e.target.checked || undefined }))}
+        />{" "}
+        Concrete beams and columns cast together
+      </label>
+    ) : null;
   const row = (id: string | undefined) => `cursor-pointer hover:bg-muted ${id && id === activeId ? "bg-blue-50" : ""}`;
 
   const table = (t: LateralTable) => (
@@ -129,6 +161,7 @@ export function FramePanel({
         </button>
         {report}
         {springs}
+        {joints}
         <span className="text-muted-foreground">
           Solves the whole structure at once (direct stiffness, 6 DOF per node, as ETABS / STAAD.Pro frames): beams
           continuous over their supports, posts, walls as stud piers, footings as supports or on soil springs, connected
@@ -155,6 +188,11 @@ export function FramePanel({
           <button type="button" className={seg(tab === "compare")} onClick={() => setTab("compare")}>
             Design vs frame ({frame?.compare.length ?? 0})
           </button>
+          {frame?.concrete ? (
+            <button type="button" className={seg(tab === "concrete")} onClick={() => setTab("concrete")}>
+              Concrete frame
+            </button>
+          ) : null}
           <button type="button" className={seg(tab === "lateral")} onClick={() => setTab("lateral")}>
             Wind and seismic
           </button>
@@ -173,13 +211,16 @@ export function FramePanel({
         </button>
         {report}
         {springs}
+        {joints}
         {tab === "compare" ? (
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> only differences over
             5%
           </label>
         ) : null}
-        {frame ? (
+        {busy ? (
+          <b role="status">Solving the 3D frame…</b>
+        ) : frame ? (
           <span className="text-muted-foreground">
             {m!.nodes.length} nodes, {m!.els.length} members, {frame.sol.dofs} equations; load cases{" "}
             {m!.cases.map((c) => c.id).join(", ")}; {frame.combos.length} ASD combinations; solved in {fmt(frame.ms, 0)}{" "}
@@ -240,6 +281,53 @@ export function FramePanel({
                 ))}
               </tbody>
             </table>
+          ) : tab === "concrete" ? (
+            <div className="space-y-2">
+              {onProject ? (
+                <div className="space-y-1 text-xs">
+                  <button type="button" className={btn} disabled={!!bars.step} onClick={() => void design()}>
+                    Design reinforcement
+                  </button>{" "}
+                  <span role="status" className="text-muted-foreground">
+                    {bars.step ??
+                      "Picks the fewest bars and the widest stirrups and ties that pass, with the sections and bar sizes as they are. Undo takes it back."}
+                  </span>
+                  {bars.choices?.length ? (
+                    <table className="w-full border-collapse">
+                      <thead>
+                        <tr>
+                          {["Member", "Before", "Designed", "D/C"].map((h) => (
+                            <th key={h} className={th}>
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bars.choices.map((c) => (
+                          <tr key={c.id} className={row(c.id)} onClick={() => onSelect(c.id)}>
+                            <td className={cell}>{c.mark}</td>
+                            <td className={cell}>{c.before ?? "—"}</td>
+                            <td className={cell}>
+                              {c.after ?? (
+                                <b>No bars of this size carry it: a larger section or larger bars are needed</b>
+                              )}
+                            </td>
+                            <td className={cell}>{c.ratio === undefined ? "—" : fmt(c.ratio, 2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : null}
+                </div>
+              ) : null}
+              {castTables(frame.concrete!).map(table)}
+              <ul className="list-disc pl-5 text-xs">
+                {CAST_NOTES.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            </div>
           ) : tab === "lateral" ? (
             frame.lateral ? (
               <div className="space-y-2">
@@ -331,11 +419,12 @@ export function FramePanel({
                 <li key={n}>{n}</li>
               ))}
               <li>
-                Members: beams (continuous along their design span, pinned ends), posts and columns (pinned), walls as
-                stud piers at ≤ 4 ft (≤ 2 ft on a footing on soil springs) and every bearing under a top-plate chain
-                (the header over openings), footings as {frame.soil ? "beams on soil springs" : "pinned supports"}.
-                Section properties from the member sizes (wood E from the design where available, else 1,600,000 psi;
-                studs 1,400,000 psi; steel 29,000 ksi).
+                Members: beams (continuous along their design span, pinned ends), posts and columns (pinned
+                {frame.concrete ? "; concrete cast together: rigid joints" : ""}), walls as stud piers at ≤ 4 ft (≤ 2 ft
+                on a footing on soil springs) and every bearing under a top-plate chain (the header over openings),
+                footings as {frame.soil ? "beams on soil springs" : "pinned supports"}. Section properties from the
+                member sizes (wood E from the design where available, else 1,600,000 psi; studs 1,400,000 psi; steel
+                29,000 ksi).
               </li>
               <li>
                 Comparison: member design and frame with the same gravity ASD combinations and no live-load patterning;

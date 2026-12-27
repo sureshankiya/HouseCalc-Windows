@@ -33,6 +33,104 @@ describe("STAAD.Pro / SAP2000 exchange", () => {
     });
   });
 
+  it("reads generated and shortened input as the same model written in full", () => {
+    // a frame of two bays and two stories, made up: once with every joint and member, once generated
+    const full = `STAAD SPACE
+UNIT FEET KIP
+JOINT COORDINATES
+1 0 0 0; 2 20 0 0; 3 40 0 0; 4 0 12 0; 5 20 12 0; 6 40 12 0; 7 0 24 0; 8 20 24 0; 9 40 24 0
+MEMBER INCIDENCES
+1 1 4; 2 2 5; 3 3 6; 4 4 7; 5 5 8; 6 6 9; 11 4 5; 12 5 6; 13 7 8; 14 8 9
+UNIT INCHES KIP
+MEMBER PROPERTY AMERICAN
+1 TO 6 PRISMATIC YD 14 ZD 14
+11 TO 14 PRISMATIC YD 20 ZD 12
+CONSTANTS
+E 3600 ALL
+UNIT FEET KIP
+SUPPORTS
+1 TO 3 FIXED
+LOAD 1 LOADTYPE Dead TITLE DEAD
+MEMBER LOAD
+11 TO 14 UNI GY -2
+JOINT LOAD
+7 FX 4
+LOAD 2 LOADTYPE Live TITLE LIVE
+MEMBER LOAD
+11 TO 14 UNI GY -1
+LOAD 3 FACTORED
+MEMBER LOAD
+11 TO 14 UNI GY -4
+JOINT LOAD
+7 FX 4.8
+FINISH`;
+    const short = `STAAD SPACE
+UNITS FEET KIP
+JOINT COORD
+1 0 0 0 3 40 0 0
+REPEAT ALL 2 0 12 0
+MEMB INCI
+1 1 4 6 1 1
+11 4 5 12
+13 7 8 14
+UNIT INCH
+MEMB PROP
+1 TO 6 PRI YD 14 ZD 14
+11 TO 14 PRI YD 20 ZD 12
+CONSTANT
+E 3600 ALL
+UNIT FEET
+SUPPORT
+1 TO 3 FIXED
+LOADING 1 LOADTYPE Dead TITLE DEAD
+MEMB LOAD
+11 TO 14 UNI GY -2.0
+JOINT LOAD
+7 FX 4.
+LOADING 2 LOADTYPE Live TITLE LIVE
+MEMB LOAD
+11 TO 14 UNI GY -1.0
+LOADING 3 FACTORED
+REPEAT LOAD
+1 1.2 2 1.6
+FINISH`;
+    const [a, b] = [full, short].map((t) => readStaad(t));
+    expect(b.model.nodes).toEqual(a.model.nodes);
+    expect(b.model.els).toEqual(a.model.els);
+    a.sol.cases.forEach((c, i) =>
+      c.d.forEach((d, n) => d.forEach((v, q) => expect(b.sol.cases[i].d[n][q]).toBeCloseTo(v, 9))),
+    );
+    // rectangles have their shear area, as in STAAD.Pro, until SET SHEAR
+    expect(a.model.els[0].Ay).toBeCloseTo((5 / 6) * 196, 9);
+    const bare = readStaad(full.replace("UNIT FEET KIP", "UNIT FEET KIP\nSET SHEAR"));
+    expect(bare.model.els[0].Ay).toBeUndefined();
+    expect(bare.sol.cases[0].d[6][0]).toBeLessThan(a.sol.cases[0].d[6][0]);
+  });
+
+  it("STAAD self weight: from the material density, on the direction and factor given", () => {
+    const std = `STAAD SPACE
+UNIT FEET KIP
+JOINT COORDINATES
+1 0 0 0; 2 24 0 0
+MEMBER INCIDENCES
+1 1 2
+UNIT INCHES KIP
+MEMBER PROPERTY AMERICAN
+1 PRIS YD 20 ZD 12
+CONSTANTS
+E 3600 ALL
+DENSITY 0.0000868 ALL
+UNIT FEET KIP
+SUPPORTS
+1 PINNED
+2 FIXED BUT FX MX MY MZ
+LOAD 1 DEAD
+SELFWEIGHT Y -1.2
+FINISH`;
+    const { sol } = readStaad(std);
+    expect(sol.cases[0].R[0][2]).toBeCloseTo((1.2 * 0.0868 * 240 * 24 * 12) / 2, 2);
+  });
+
   it("reads a hand STAAD file (KIP FEET, Y up, steel table, combination)", () => {
     const std = `STAAD SPACE BEAM
 UNIT FEET KIP
@@ -64,7 +162,9 @@ FINISH`;
     // simple span 20 ft, 1 kip/ft: 10 kip at each support; mid deflection 5wL⁴/(384EI)
     const R1 = m.sol.cases[0].R[0][2];
     expect(R1).toBeCloseTo(10000, 3);
-    const d = (5 * (1000 / 12) * 240 ** 4) / (384 * 29e6 * 204);
+    // bending and, as STAAD.Pro does, shear on the web d t_w: 5wL⁴/384EI + wL²/8GA_s
+    const GAs = (29e6 / 2.6) * 12.2 * 0.23;
+    const d = (5 * (1000 / 12) * 240 ** 4) / (384 * 29e6 * 204) + ((1000 / 12) * 240 ** 2) / (8 * GAs);
     expect(m.sol.cases[0].d[1][2]).toBeCloseTo(-d, 3);
     // 5 kip at mid: 2.5 kip each support; combination label and factors
     expect(m.sol.cases[1].R[2][2]).toBeCloseTo(2500, 3);
@@ -89,6 +189,20 @@ FINISH`;
   ------------------
  JOINT  LOAD   X-TRANSL   Y-TRANSL   Z-TRANSL   X-ROTAN   Y-ROTAN   Z-ROTAN
       2    1     0.00000   -${d.toFixed(5)}    0.00000   0.00000   0.00000   0.00000
+
+   MEMBER END FORCES    STRUCTURE TYPE = SPACE
+   -----------------
+   ALL UNITS ARE -- KIP  FEET     (LOCAL )
+
+  MEMBER  LOAD  JT     AXIAL   SHEAR-Y  SHEAR-Z   TORSION     MOM-Y      MOM-Z
+
+      1    1     1      0.00     10.00     0.00      0.00      0.00       0.00
+                 2      0.00      0.00     0.00      0.00      0.00      50.00
+         101     1      0.00     12.50     0.00      0.00      0.00       0.00
+                 2      0.00     -2.50     0.00      0.00      0.00      78.75
+      STAAD SPACE BEAM                                         -- PAGE NO.    4
+      2    1     2      0.00      0.00     0.00      0.00      0.00     -50.00
+                 3      0.00     10.00     0.00      0.00      0.00       0.00
 `;
     const imp = parseResults(anl, m);
     expect(imp.source).toBe("STAAD.Pro output");
@@ -100,6 +214,19 @@ FINISH`;
     expect(combo.theirs).toBe(12600);
     expect(cmp.disp[0].ours).toBeCloseTo(cmp.disp[0].theirs, 4);
     expect(cmp.maxDiff.reactions).toBeCloseTo(0.8, 6);
+    // member forces: shear and moment without their sign, 78.75 against 75 kip-ft in the combination
+    expect(imp.warnings).toEqual([]);
+    expect(cmp.ends.map((x) => [x.el, x.end, x.case])).toEqual([
+      [0, 0, "1 DEAD"],
+      [0, 1, "1 DEAD"],
+      [0, 0, "101 D + L"],
+      [0, 1, "101 D + L"],
+      [1, 0, "1 DEAD"],
+      [1, 1, "1 DEAD"],
+    ]);
+    expect(cmp.ends[4].ours[2]).toBeCloseTo(50000, 3);
+    expect(cmp.ends[4].theirs[2]).toBeCloseTo(50000, 6);
+    expect(cmp.maxDiff.ends).toBeCloseTo(5, 6);
   });
 
   it("SAP2000 export and a SAP2000 joint reactions table (CSV with a units row)", () => {

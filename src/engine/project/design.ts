@@ -46,6 +46,7 @@ import {
 import { designConnector, type ConnectorResult } from "../members/connector";
 import { designFooting, designFootingSet, type FootingResult } from "../members/footing";
 import { designPost, type PostResult } from "../members/post";
+import { sheathingRow } from "../data/sdpws";
 import { designShearWall, shearWallWeight, type ShearWallDemand, type ShearWallResult } from "../members/shearWall";
 import { designShearPanel, shearPanelWeight, type ShearPanelResult } from "../members/shearPanel";
 import { designTruss, type TrussResult } from "../members/truss";
@@ -93,6 +94,7 @@ import {
 } from "../members/steel";
 import { designTransfer, type TransferDemand, type TransferResult } from "../members/transfer";
 import { designUplift, type UpliftResult } from "../members/uplift";
+import { castWith, jointCouples, restraintOf } from "./castJoints";
 import type { DiaphragmSpec, MemberSpec, Project, ShearPanelSpec, ShearWallSpec, TransferSpec } from "./schema";
 
 export type AnyResult =
@@ -193,7 +195,7 @@ export function contextOf(p: Project): DesignContext {
     liveBasis: p.criteria.liveBasis,
     assemblies: p.assemblies,
     roofLive: p.criteria.roofLive,
-    snow: p.criteria.snow,
+    snow: { ...p.criteria.snow, RC: p.criteria.riskCategory },
     Kcr: p.criteria.Kcr,
     SDS: p.criteria.seismic.SDS,
     windCC: {
@@ -211,8 +213,10 @@ export function contextOf(p: Project): DesignContext {
   };
 }
 
-export function dependencies(m: MemberSpec): string[] {
+/** p: with the beams cast with a concrete column, which give it their couples */
+export function dependencies(m: MemberSpec, p?: Project): string[] {
   const ids = new Set(m.links.map((l) => l.sourceId));
+  if (p?.rigidConcrete && m.kind === "concreteColumn") for (const id of castWith(p, m)) ids.add(id);
   if (m.kind === "ceilingJoist" && m.tensionFrom) ids.add(m.tensionFrom);
   if (m.kind === "connector") ids.add(m.sourceId);
   if (m.kind === "shearWall" && m.upliftFrom) ids.add(m.upliftFrom);
@@ -229,12 +233,12 @@ export function dependencies(m: MemberSpec): string[] {
 }
 
 /** Kahn ordering; members in cycles are returned separately. */
-export function designOrder(members: MemberSpec[]): { order: string[]; circular: string[] } {
+export function designOrder(members: MemberSpec[], p?: Project): { order: string[]; circular: string[] } {
   const byId = new Map(members.map((m) => [m.id, m]));
   const indeg = new Map<string, number>();
   const users = new Map<string, string[]>();
   for (const m of members) {
-    const deps = dependencies(m).filter((d) => byId.has(d));
+    const deps = dependencies(m, p).filter((d) => byId.has(d));
     indeg.set(m.id, deps.length);
     for (const d of deps) users.set(d, [...(users.get(d) ?? []), m.id]);
   }
@@ -410,7 +414,24 @@ function shearWallDemand(
       Tw: up.Tmax.wind,
     };
   }
+  const mates = p.members.filter(isLineMember).filter((m) => m.id !== s.id && onLine(m, lf.line.id));
+  const like = (m: ShearWallSpec | ShearPanelSpec) =>
+    m.kind === "shearWall" && s.kind === "shearWall"
+      ? sideFamily(m) !== sideFamily(s)
+        ? "mixed"
+        : m.b === s.b && m.h === s.h && JSON.stringify(m.sides) === JSON.stringify(s.sides)
+          ? "equal"
+          : "similar"
+      : "mixed";
+  const kinds = mates.map(like);
   return {
+    mates: kinds.includes("mixed")
+      ? "mixed"
+      : kinds.includes("similar")
+        ? "similar"
+        : kinds.length
+          ? "equal"
+          : undefined,
     lineName: skew ? skew.lines.map((l) => l.name).join(" and ") : lf.line.name,
     share,
     Eh,
@@ -428,6 +449,12 @@ function shearWallDemand(
     stacked,
   };
 }
+
+/** the kind of sheathing that gives a shear wall its strength: wood panels where it has them */
+const sideFamily = (m: ShearWallSpec) => {
+  const f = m.sides.map((x) => sheathingRow(x.key).family);
+  return f.includes("wsp") ? "wsp" : f[0];
+};
 
 const isLineMember = (m: MemberSpec): m is ShearWallSpec | ShearPanelSpec =>
   m.kind === "shearWall" || m.kind === "shearPanel";
@@ -505,6 +532,21 @@ const isAlone = (m: MemberSpec) =>
  */
 const designed = new Map<string, AnyResult>();
 let designedFor = "";
+/** results kept: some passes of a large model, so that an edit of it does not design it all again */
+let keep = 1000;
+
+/** concrete cast together: what a beam gets from its columns, and a column from its beams */
+const castOf = (p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcome>) =>
+  !p.rigidConcrete
+    ? undefined
+    : m.kind === "concreteBeam"
+      ? { restraint: restraintOf(p, m), joints: undefined }
+      : m.kind === "concreteColumn"
+        ? {
+            restraint: undefined,
+            joints: jointCouples(p, m, (id, k) => outcomes.get(id)?.result?.reactions[k]?.couple),
+          }
+        : undefined;
 
 function designMember(
   p: Project,
@@ -515,14 +557,15 @@ function designMember(
   lateral: LateralResult | undefined,
 ): AnyResult {
   const alone = isAlone(m);
-  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked]) : "";
+  const cast = castOf(p, m, outcomes);
+  const key = alone ? JSON.stringify([{ ...m, links: undefined }, linked, cast]) : "";
   const known = alone ? designed.get(key) : undefined;
   if (known) return known;
-  const r = designOne(p, ctx, m, linked, outcomes, lateral);
+  const r = designOne(p, ctx, m, linked, outcomes, lateral, cast);
   markExisting(m, r);
   markPending(m, r);
   if (alone) {
-    if (designed.size >= 1000) designed.delete(designed.keys().next().value!);
+    if (designed.size >= keep) designed.delete(designed.keys().next().value!);
     designed.set(key, r);
   }
   return r;
@@ -535,6 +578,7 @@ function designOne(
   linked: ExtraLoad[],
   outcomes: Map<string, DesignOutcome>,
   lateral: LateralResult | undefined,
+  cast: ReturnType<typeof castOf>,
 ): AnyResult {
   if ("extra" in m && m.extra.some((e) => e.kind === "drift") && !DRIFT_KINDS.has(m.kind))
     throw new Error(`${m.mark}: snow drift loads apply to joists, I-joists, beams, steel beams and walls only`);
@@ -814,12 +858,15 @@ function designOne(
     case "connection":
       return designConnection(ctx, { ...m, extra: [...m.extra, ...linked] });
     case "concreteBeam":
-      return designConcreteBeam(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
+      return designConcreteBeam(ctx, {
+        ...{ ...m, ...cast },
+        ...{ fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] },
+      });
     case "concreteSlab":
       return designConcreteSlab(ctx, { ...m, fy: p.criteria.concrete.fy, extra: [...m.extra, ...linked] });
     case "concreteColumn":
       return designConcreteColumn(ctx, {
-        ...m,
+        ...{ ...m, ...cast },
         fy: p.criteria.concrete.fy,
         fcFooting: p.criteria.concrete.fc,
         extra: [...m.extra, ...linked],
@@ -1085,7 +1132,9 @@ function bothWinds(up: AnyResult, down: AnyResult): AnyResult {
   } as AnyResult;
 }
 
-export function designProject(p: Project): ProjectDesign {
+/** onMember: progress, the members designed so far of all of them (starts again when the lateral forces are shared out anew) */
+export function designProject(p: Project, onMember?: (n: number, of: number) => void): ProjectDesign {
+  keep = Math.max(1000, 4 * p.members.length);
   const ctx = contextOf(p);
   const basis = JSON.stringify([ctx, p.criteria]);
   if (basis !== designedFor) {
@@ -1114,14 +1163,16 @@ export function designProject(p: Project): ProjectDesign {
       lateralError = e instanceof Error ? e.message : String(e);
     }
   }
-  const { order, circular } = designOrder(p.members);
+  const { order, circular } = designOrder(p.members, p);
   const run = () => {
+    const byId = new Map(p.members.map((m) => [m.id, m]));
     const outcomes = new Map<string, DesignOutcome>();
     /** the same members with the roof wind pushing down; one no roof wind reaches is the same object */
     const pushed = new Map<string, DesignOutcome>();
     for (const id of order) {
-      const m = p.members.find((x) => x.id === id)!;
-      const o: DesignOutcome = { spec: m, dependsOn: dependencies(m), linked: [] };
+      const m = byId.get(id)!;
+      onMember?.(outcomes.size + 1, order.length);
+      const o: DesignOutcome = { spec: m, dependsOn: dependencies(m, p), linked: [] };
       outcomes.set(id, o);
       try {
         o.linked = linkLoads(p, m, outcomes);
@@ -1136,10 +1187,10 @@ export function designProject(p: Project): ProjectDesign {
       pushed.set(id, pushedDown(o));
     }
     for (const id of circular) {
-      const m = p.members.find((x) => x.id === id)!;
+      const m = byId.get(id)!;
       outcomes.set(id, {
         spec: m,
-        dependsOn: dependencies(m),
+        dependsOn: dependencies(m, p),
         linked: [],
         error: "Circular load path — this member is loaded by a member it supports",
       });

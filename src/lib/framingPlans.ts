@@ -9,6 +9,7 @@
  * then per level a WALL LAYOUT PLAN (walls, shear walls, posts standing on it) and the FRAMING PLAN of
  * the level above (beams, joists, rafters, trusses on it; walls and posts below dashed).
  */
+import { maxOf, minOf } from "./extent";
 import { fmtInFraction } from "@/engine/core/fmt";
 import { steelShape } from "@/engine/data/steel";
 import { flight } from "@/engine/members/stair";
@@ -661,7 +662,7 @@ function extents(s: PlanSheet): [number, number, number, number] {
       pt(...g.a);
       pt(...g.b);
     }
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  return [minOf(xs), minOf(ys), maxOf(xs), maxOf(ys)];
 }
 
 /**

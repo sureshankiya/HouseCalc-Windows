@@ -1,6 +1,7 @@
 /**
  * Linear-elastic 3D frame analysis by the direct stiffness method (the formulation of STAAD.Pro /
- * ETABS frame objects): 2-node Euler-Bernoulli beam-column elements, 6 DOF per node (UX UY UZ RX RY RZ),
+ * ETABS frame objects): 2-node beam-column elements, Euler-Bernoulli, or Timoshenko where the shear areas are
+ * given, 6 DOF per node (UX UY UZ RX RY RZ),
  * member end releases by static condensation, nodal loads and partial trapezoidal / point member loads
  * in any global direction, one solution per load case.
  *
@@ -41,6 +42,9 @@ export interface FrameElement {
   Iy: number;
   Iz: number;
   J: number;
+  /** shear areas for loads along local y and z, in²; absent: no shear deformation */
+  Ay?: number;
+  Az?: number;
   relI?: Dofs;
   relJ?: Dofs;
 }
@@ -72,6 +76,8 @@ export interface FrameSolution {
   auto: { node: number; dof: number }[];
   dofs: number;
   axes: { ex: Vec3; ey: Vec3; ez: Vec3; L: number }[];
+}
+export interface SolvedFrame extends FrameSolution {
   /** more load cases on the same factorized stiffness */
   respond: (cases: FrameCase[]) => CaseSolution[];
 }
@@ -99,6 +105,12 @@ export function localAxes(a: Vec3, b: Vec3): { ex: Vec3; ey: Vec3; ez: Vec3; L: 
   return { ex, ey, ez, L };
 }
 
+/** Φ = 12 E I / (G A_s L²) of bending along local y and z; 0 without shear deformation */
+const phiOf = (e: FrameElement, L: number): [number, number] => [
+  e.Ay ? (12 * e.E * e.Iz) / (e.G * e.Ay * L ** 2) : 0,
+  e.Az ? (12 * e.E * e.Iy) / (e.G * e.Az * L ** 2) : 0,
+];
+
 /** local 12×12 stiffness, lb / in units */
 function localK(e: FrameElement, L: number): number[][] {
   const k = Array.from({ length: 12 }, () => new Array(12).fill(0));
@@ -114,7 +126,8 @@ function localK(e: FrameElement, L: number): number[][] {
   set(3, 3, GJ);
   set(9, 9, GJ);
   set(3, 9, -GJ);
-  const z = e.E * e.Iz;
+  const [fy, fz] = phiOf(e, L);
+  const z = (e.E * e.Iz) / (1 + fy);
   set(1, 1, (12 * z) / L ** 3);
   set(7, 7, (12 * z) / L ** 3);
   set(1, 7, (-12 * z) / L ** 3);
@@ -122,10 +135,10 @@ function localK(e: FrameElement, L: number): number[][] {
   set(1, 11, (6 * z) / L ** 2);
   set(5, 7, (-6 * z) / L ** 2);
   set(7, 11, (-6 * z) / L ** 2);
-  set(5, 5, (4 * z) / L);
-  set(11, 11, (4 * z) / L);
-  set(5, 11, (2 * z) / L);
-  const y = e.E * e.Iy;
+  set(5, 5, ((4 + fy) * z) / L);
+  set(11, 11, ((4 + fy) * z) / L);
+  set(5, 11, ((2 - fy) * z) / L);
+  const y = (e.E * e.Iy) / (1 + fz);
   set(2, 2, (12 * y) / L ** 3);
   set(8, 8, (12 * y) / L ** 3);
   set(2, 8, (-12 * y) / L ** 3);
@@ -133,9 +146,9 @@ function localK(e: FrameElement, L: number): number[][] {
   set(2, 10, (-6 * y) / L ** 2);
   set(4, 8, (6 * y) / L ** 2);
   set(8, 10, (6 * y) / L ** 2);
-  set(4, 4, (4 * y) / L);
-  set(10, 10, (4 * y) / L);
-  set(4, 10, (2 * y) / L);
+  set(4, 4, ((4 + fz) * y) / L);
+  set(10, 10, ((4 + fz) * y) / L);
+  set(4, 10, ((2 - fz) * y) / L);
   return k;
 }
 
@@ -170,6 +183,23 @@ interface LocalLoad {
   w1: Vec3;
   w2: Vec3;
   point: boolean;
+}
+
+/** fixed-end forces with shear deformation: the end rotations of the simple span stay, the end stiffness changes */
+function shearFef(f: number[], L: number, [fy, fz]: [number, number]): number[] {
+  for (const [phi, v, m, s] of [
+    [fy, 1, 5, 1],
+    [fz, 2, 4, -1],
+  ]) {
+    if (!phi) continue;
+    // both ends together, the part that shear deformation takes off
+    const d = ((phi / 2) * (f[m] + f[m + 6])) / (1 + phi);
+    f[m] -= d;
+    f[m + 6] -= d;
+    f[v] -= (s * 2 * d) / L;
+    f[v + 6] += (s * 2 * d) / L;
+  }
+  return f;
 }
 
 function fefOf(loads: LocalLoad[], L: number): number[] {
@@ -282,7 +312,7 @@ function rcm(n: number, els: FrameElement[]): number[] {
   return order.reverse();
 }
 
-export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: FrameCase[]): FrameSolution {
+export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: FrameCase[]): SolvedFrame {
   const nn = nodes.length;
   const axes = els.map((e) =>
     localAxes([nodes[e.i].x, nodes[e.i].y, nodes[e.i].z], [nodes[e.j].x, nodes[e.j].y, nodes[e.j].z]),
@@ -393,7 +423,7 @@ export function solveFrame(nodes: FrameNode[], els: FrameElement[], cases: Frame
     // member loads: condensed fixed-end forces, sent to the nodes reversed
     const fef = els.map((_, k) => {
       const loads = localLoads(cs.loads, k, lamOf(k));
-      const f = fefOf(loads, axes[k].L * FT);
+      const f = shearFef(fefOf(loads, axes[k].L * FT), axes[k].L * FT, phiOf(els[k], axes[k].L * FT));
       if (!loads.length) return f;
       condense(
         Kloc[k].map((r) => [...r]),
@@ -471,7 +501,8 @@ export interface ElementForces {
 
 /**
  * Stations: the ends, every load point and edge, and `n` equal divisions. Forces from statics on the
- * free body left of the cut; deflection by double integration of M / EI matched to the end translations.
+ * free body left of the cut; deflection by double integration of M / EI, less M / (G A_s) where the element has
+ * shear areas, matched to the end translations.
  */
 export function elementForces(
   e: FrameElement,
@@ -493,12 +524,12 @@ export function elementForces(
   const x = [...cuts].sort((a, b) => a - b);
   const [fi] = cs.end[k];
   // resultant (force, moment arm) of loads left of s, local components; distributed in lb/in → lb/ft ×12
-  const left = (s: number) => {
+  const left = (s: number, at = false) => {
     const F: Vec3 = [0, 0, 0];
     const M: Vec3 = [0, 0, 0]; // Σ F·(s − ξ) for y and z
     for (const l of ls) {
       if (l.point) {
-        if (l.x1 < s - 1e-9 || (s >= L - 1e-9 && l.x1 <= L))
+        if (l.x1 < s - 1e-9 || (at && l.x1 <= s + 1e-9) || (s >= L - 1e-9 && l.x1 <= L))
           for (let c = 0; c < 3; c++) {
             F[c] += l.w1[c];
             M[c] += l.w1[c] * (s - l.x1);
@@ -513,9 +544,8 @@ export function elementForces(
         const wa = wAt(c, a);
         const wb = wAt(c, b);
         const f = ((wa + wb) / 2) * (b - a);
-        const cen = Math.abs(wa + wb) < 1e-12 ? (b - a) / 2 : ((b - a) * (wa + 2 * wb)) / (3 * (wa + wb));
         F[c] += f;
-        M[c] += f * (s - (a + cen));
+        M[c] += f * (s - b) + ((b - a) ** 2 * (2 * wa + wb)) / 6;
       }
     }
     return { F, M };
@@ -530,20 +560,34 @@ export function elementForces(
     out.Mz.push(-fi[5] + s * fi[1] + M[1]);
     out.My.push(-fi[4] - s * fi[2] - M[2]);
   }
-  // deflection: v'' = Mz / EIz, w'' = −My / EIy (lb-in, in), fitted to the end translations
+  // deflection: v'' = Mz / EIz, w'' = −My / EIy (lb-in, in), fitted to the end translations. The moment between two
+  // stations is the cubic with its end values and slopes (the shears), so the integration is exact for linear loads
   const di = toLocal(lam, [...cs.d[e.i], ...cs.d[e.j]]);
-  const integ = (curv: number[]) => {
-    const slope = [0];
+  const integ = (M: number[], V: number[], c: number, EI: number, As?: number) => {
+    let slope = 0;
     const v = [0];
     for (let i = 1; i < x.length; i++) {
       const h = (x[i] - x[i - 1]) * FT;
-      slope.push(slope[i - 1] + ((curv[i - 1] + curv[i]) / 2) * h);
-      v.push(v[i - 1] + ((slope[i - 1] + slope[i]) / 2) * h);
+      const [k0, k1] = [(M[i - 1] * FT) / EI, (M[i] * FT) / EI];
+      // the shear just right of the first station: with a point load at it
+      const [q0, q1] = [(V[i - 1] + left(x[i - 1], true).F[c] - left(x[i - 1]).F[c]) / EI, V[i] / EI];
+      v.push(v[i - 1] + slope * h + (h * h * (7 * k0 + 3 * k1)) / 20 + (h ** 3 * (3 * q0 - 2 * q1)) / 60);
+      slope += (h * (k0 + k1)) / 2 + (h * h * (q0 - q1)) / 12;
     }
-    return v;
+    return As ? v.map((q, i) => q - ((M[i] - M[0]) * FT) / (e.G * As)) : v;
   };
   const fit = (v: number[], a: number, b: number) => v.map((vi, i) => vi + a + (b - a - v[v.length - 1]) * (x[i] / L));
-  out.dy = fit(integ(out.Mz.map((m) => (m * FT) / (e.E * e.Iz))), di[1], di[7]);
-  out.dz = fit(integ(out.My.map((m) => (-m * FT) / (e.E * e.Iy))), di[2], di[8]);
+  out.dy = fit(integ(out.Mz, out.Vy, 1, e.E * e.Iz, e.Ay), di[1], di[7]);
+  out.dz = fit(
+    integ(
+      out.My.map((m) => -m),
+      out.Vz,
+      2,
+      e.E * e.Iy,
+      e.Az,
+    ),
+    di[2],
+    di[8],
+  );
   return out;
 }

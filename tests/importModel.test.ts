@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { BARS } from "@/engine/design/concrete";
 import { designProject } from "@/engine/project/design";
 import { newProject } from "@/engine/project";
 import type { MemberSpec, Project } from "@/engine/project/schema";
+import { runAnalysis } from "@/lib/analysisRun";
 import { isEtabs, parseEtabs, toEtabs } from "@/lib/etabs";
 import { analyseFrame } from "@/lib/frameModel";
 import { importFrame, staadFrame, woodOf, type FrameFile } from "@/lib/importModel";
@@ -190,6 +192,68 @@ FINISH`;
     expect(of(p, "post")[0].height).toBeCloseTo(9 - 11.25 / 12, 2);
     // floor 40 psf × 24 × 14 and the joint load
     expect(base(p, "L")).toBeCloseTo(40 * 24 * 14 + 900, -1);
+  });
+
+  it("STAAD.Pro: a concrete frame as concrete beams and columns, turned as in the file", () => {
+    const std = `STAAD SPACE CONCRETE FRAME
+UNIT METER KN
+JOINT COORDINATES
+1 0 0 0; 2 5 0 0; 3 0 3 0; 4 5 3 0; 5 0 0 4; 6 5 0 4; 7 0 3 4; 8 5 3 4
+MEMBER INCIDENCES
+1 1 3; 2 2 4; 3 5 7; 4 6 8; 5 3 4; 6 7 8; 7 3 7; 8 4 8
+DEFINE MATERIAL START
+ISOTROPIC CONCRETE
+E 2.17185e+07
+POISSON 0.17
+DENSITY 23.5616
+END DEFINE MATERIAL
+MEMBER PROPERTY AMERICAN
+1 TO 4 PRIS YD 0.45 ZD 0.3
+5 TO 8 PRIS YD 0.45 ZD 0.23
+CONSTANTS
+BETA 90 MEMB 3 4
+MATERIAL CONCRETE ALL
+SUPPORTS
+1 2 5 6 FIXED
+DEFINE 1893 LOAD
+ZONE 0.24 RF 5 I 1 SS 2
+SELFWEIGHT 1
+LOAD 1 LOADTYPE Dead TITLE DL
+MEMBER LOAD
+5 TO 8 UNI GY -10
+PERFORM ANALYSIS
+START CONCRETE DESIGN
+CODE INDIAN
+FC 25000 ALL
+DESIGN BEAM 5 TO 8
+END CONCRETE DESIGN
+FINISH`;
+    const f = staadFrame(parseStaad(std));
+    expect(f.sections.map((s) => [s.name, s.material])).toEqual([
+      ["11.811 x 17.717 in", "concrete"],
+      ["9.055 x 17.717 in", "concrete"],
+    ]);
+    const o = { ...auto(f), as: f.sections.map(() => "concrete" as const) };
+    const said: string[] = [];
+    const { project: p, count, notes } = importFrame(newProject(), f, o, (t) => said.push(t));
+    expect(count).toMatchObject({ beams: 4, columns: 4 });
+    expect(said).toContain("Making the beams: 4");
+    // one line for each block that is not imported
+    expect(notes.filter((n) => n.startsWith("Not imported"))).toEqual([
+      "Not imported: DEFINE 1893 LOAD",
+      "Not imported: START CONCRETE DESIGN",
+    ]);
+    const b = of(p, "concreteBeam")[0];
+    expect([b.b, b.h]).toEqual([9.06, 17.72]);
+    expect(b.extra[0]).toMatchObject({ type: "D", w: expect.closeTo(685.2, 0) });
+    // the depth along X at BETA 0, across it at BETA 90
+    const sizes = of(p, "concreteColumn").map((c) => [c.b, c.h].join("x"));
+    expect([...new Set(sizes)].sort()).toEqual(["11.81x17.72", "17.72x11.81"]);
+    const c = of(p, "concreteColumn")[0];
+    const As = 2 * (c.bars.nb + c.bars.nh - 2) * BARS[c.bars.size].A;
+    expect(As / (c.b * c.h)).toBeGreaterThanOrEqual(0.01);
+    // what the import chooses itself is within the detailing limits
+    expect(runAnalysis(p, () => {}).messages.filter((m) => /spacing/i.test(m.text))).toEqual([]);
   });
 
   it("the exports read back: same geometry, sections and loads", () => {

@@ -2934,7 +2934,7 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
                 : undefined,
             })
           }
-          label="Perforated shear wall (SDPWS 4.3.3.5)"
+          label="Perforated shear wall (SDPWS 4.3.2.3)"
         />
         {m.perforated ? (
           <>

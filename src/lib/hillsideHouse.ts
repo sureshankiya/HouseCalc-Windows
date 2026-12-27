@@ -67,7 +67,7 @@ const RUNS: WallRun[][] = [
     ),
     run("North", [0, 28, 24, 28], "exterior bearing", "2", [window(3, 4)], [sw(9, 13, 4, "HDU5")]),
     run("Family room opening", [24, 28, 48, 28], "interior bearing", "2", [door(2, 8)], [sw(12, 11, 4, "HDU5")]),
-    run("Wing north", [24, 44, 48, 44], "exterior", "3", [window(2, 6)], [sw(10, 12, 6, "HDU2")]),
+    run("Wing north", [24, 44, 48, 44], "exterior", "3", [window(2, 6)], [sw(10, 12, 4, "HDU2")]),
     run("Center", [0, 14, 24, 14], "interior bearing", undefined, [door(8, 4)], []),
     run("West", [0, 0, 0, 28], "exterior", "A", [window(3, 4), window(21, 4)], [sw(8, 12, 4, "HDU5")]),
     run(

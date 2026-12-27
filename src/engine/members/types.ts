@@ -68,6 +68,8 @@ export interface MemberReaction {
   minNetCombo: string;
   /** a point load come down a masonry or concrete wall: the length of wall it has spread over, ft */
   over?: number;
+  /** a beam cast with its columns: the couple on it there, largest and least with the live load on any spans, lb-ft */
+  couple?: { hi: LoadVector; lo: LoadVector };
 }
 
 export interface MemberAlternatives {

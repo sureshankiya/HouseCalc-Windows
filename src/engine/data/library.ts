@@ -119,26 +119,25 @@ export const TABLES: Record<string, TableMeta> = {
   },
   "sdpws-4.3A": {
     id: "sdpws-4.3A",
-    title: "Nominal unit shear capacities — wood structural panel shear walls (blocked)",
+    title: "Nominal unit shear capacities — wood-based panel shear walls (blocked)",
     source: "SDPWS Table 4.3A",
     edition: "SDPWS-2021",
-    status: "unverified",
-    note: "Cells shown on the engineer's Tedds sheets match; other cells to be confirmed against the printed table.",
-  },
-  "sdpws-4.3B": {
-    id: "sdpws-4.3B",
-    title: "Nominal unit shear capacities — particleboard shear walls",
-    source: "SDPWS Table 4.3B",
-    edition: "SDPWS-2021",
-    status: "unverified",
-    note: "Cell entered from the value printed on the portfolio Tedds sheets.",
+    status: "verified",
+    checked: {
+      against: "SDPWS-2021 Chapter 4 as published by the American Wood Council, every cell",
+      on: "2026-12-27",
+    },
   },
   "sdpws-4.3C": {
     id: "sdpws-4.3C",
     title: "Nominal unit shear capacities — gypsum shear walls",
     source: "SDPWS Table 4.3C",
     edition: "SDPWS-2021",
-    status: "unverified",
+    status: "verified",
+    checked: {
+      against: "SDPWS-2021 Chapter 4 as published by the American Wood Council, every cell",
+      on: "2026-12-27",
+    },
   },
   hardware: {
     id: "hardware",
@@ -239,7 +238,11 @@ export const TABLES: Record<string, TableMeta> = {
     title: "Nominal unit shear capacities — wood structural panel diaphragms",
     source: "SDPWS Table 4.2A",
     edition: "SDPWS-2021",
-    status: "unverified",
+    status: "verified",
+    checked: {
+      against: "SDPWS-2021 Chapter 4 as published by the American Wood Council, every cell",
+      on: "2026-12-27",
+    },
   },
   "nds-12.3.3": {
     id: "nds-12.3.3",

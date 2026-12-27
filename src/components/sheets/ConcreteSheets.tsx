@@ -248,7 +248,10 @@ export function ConcreteFlexuralSheet({
 function InteractionDiagram({ r }: { r: ConcreteColumnResult }) {
   const same = r.input.b === r.input.h && r.input.bars.nb === r.input.bars.nh;
   const axes = (same ? ["x"] : ["x", "y"]) as Array<"x" | "y">;
-  const pts = r.rows.flatMap((q) => axes.map((a) => ({ a, M: q[a].Mc / 12000, P: q.Pu / 1000 })));
+  // the moments about both axes, on the one curve where the section is the same about them
+  const pts = r.rows.flatMap((q) =>
+    (["x", "y"] as const).map((a) => ({ a: same ? ("x" as const) : a, M: q[a].Mc / 12000, P: q.Pu / 1000 })),
+  );
   const curves = axes.map((a) => ({ a, pts: r.curve[a] }));
   const Mx = 1.1 * Math.max(...curves.flatMap((c) => c.pts.map((p) => p[0])), ...pts.map((p) => p.M));
   const P1 = 1.08 * Math.max(...curves.flatMap((c) => c.pts.map((p) => p[1])));
@@ -389,7 +392,7 @@ export function ConcreteColumnSheet({ m, r, index, total, received, connections 
         align={["left", "right", "right", "right", "right", "right", "right", "right", "right"]}
         small
         rows={r.rows.map((q) => [
-          q.combo.label,
+          r.input.joints && q.both ? `${q.combo.label}, joint moments` : q.combo.label,
           f2(q.Pu / 1000),
           f2(q.x.delta),
           f2(q.x.Mc / 12000),

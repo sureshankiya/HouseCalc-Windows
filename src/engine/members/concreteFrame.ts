@@ -81,6 +81,8 @@ interface FlexuralInput {
   /** share of the live load that stays on (long-term deflection) */
   sustained: number;
   selfWeight: boolean;
+  /** cast with columns: rotational stiffness at each support, lb-in per radian, for the gross section of the beam */
+  restraint?: number[];
 }
 export interface ConcreteBeamInput extends FlexuralInput {
   b: number;
@@ -128,6 +130,9 @@ export interface ConcreteBeamResult extends FlexuralResult {
   /** bars in one layer, bottom and top; length of the close stirrups at each support face, ft */
   layers: { bottom: number; top: number };
   endZone: number;
+  /** effective depth in shear, in, and the design shear strength outside the close stirrups, lb */
+  d: number;
+  phiVrest: number;
 }
 export interface ConcreteSlabResult extends FlexuralResult {
   kind: "concreteSlab";
@@ -229,6 +234,7 @@ function flexural(
     rightCantilever: i.rightCantilever,
     fixedLeft: i.fixedLeft,
     fixedRight: i.fixedRight,
+    springs: i.restraint,
   };
   const Ig = (b * i.h ** 3) / 12;
   const Ec = concreteE(i.fc);
@@ -401,6 +407,15 @@ function flexural(
       const pats = a.patterns[t];
       v[t] = pats ? pats.reduce((s, q) => s + Math.max(0, q.R[k]), 0) : a.byType[t].R[k];
     }
+    // a load on any spans: the parts of one sign together; the others act as they are
+    const couple = (sign: 1 | -1) => {
+      const m = zeroLoads();
+      for (const t of LOAD_TYPES)
+        m[t] = a.patterns[t]
+          ? a.patterns[t].reduce((s, q) => s + (q.Mr[k] * sign > 0 ? q.Mr[k] : 0), 0)
+          : a.byType[t].Mr[k];
+      return m;
+    };
     const down = asd.map((c) => ({ c, R: reactionOf(a, c, k, 1) })).reduce((p, q) => (q.R > p.R ? q : p));
     const net = asd.map((c) => ({ c, R: reactionOf(a, c, k, -1) })).reduce((p, q) => (q.R < p.R ? q : p));
     return {
@@ -409,6 +424,7 @@ function flexural(
       x,
       byType: v,
       ...(slab ? { perFoot: v } : {}),
+      ...((i.restraint?.[k] ?? 0) > 0 ? { couple: { hi: couple(1), lo: couple(-1) } } : {}),
       maxDown: down.R,
       maxDownCombo: down.c.label,
       minNet: net.R,
@@ -614,6 +630,15 @@ export function designConcreteBeam(ctx: DesignContext, i: ConcreteBeamInput): Co
         `${fmt(100 * i.sustained, 0)} % of the live load in the long-term deflection`,
         "engineer",
       ),
+      ...(i.restraint?.some((k) => k > 0)
+        ? [
+            fromDefault(
+              "Supports",
+              `Cast with the columns at ${f.a.supports.flatMap((_, k) => (i.restraint![k] > 0 ? [supportName(k)] : [])).join(", ")}: rotational restraint of the column below, 3E (0.70 I_g) / H with its base pinned, for a beam of 0.35 I_g; moments at the center of the column`,
+              "ACI 318-19 6.6.3.1.1(a), 6.3.1",
+            ),
+          ]
+        : []),
       fromDefault("Torsion", "Loads act through the beam axis: no design torsion", "ACI 318-19 9.4.4"),
     ],
     flags: [],
@@ -627,6 +652,8 @@ export function designConcreteBeam(ctx: DesignContext, i: ConcreteBeamInput): Co
     phiV,
     layers: { bottom: bottom.layers, top: top.layers },
     endZone,
+    d,
+    phiVrest: phiVn(i.stirrup.rest),
     sheetTitle: `Reinforced concrete beam analysis & design (${cy.aci318})`,
     material: `${cy.aci318}; ${cy.asce7} §2.3`,
     combos: `${cy.asce7} §2.3 strength combinations; service loads for deflection`,
@@ -814,6 +841,15 @@ export interface ConcreteColumnInput {
   ey: number;
   extra: ExtraLoad[];
   selfWeight: boolean;
+  /**
+   * beams cast with the column, at each place where it stands: the couples at its top about x and y, lb-ft, largest
+   * and least with the live load on any spans; H: base to the joint, ft
+   */
+  joints?: { H: number; x: Couple; y: Couple }[];
+}
+interface Couple {
+  hi: LoadVector;
+  lo: LoadVector;
 }
 
 export interface ColumnAxis {
@@ -838,13 +874,14 @@ export interface ConcreteColumnResult extends MemberResultBase, CalcSheetData {
   Ast: number;
   count: number;
   phiPnMax: number;
-  rows: Array<{ combo: Combination; Pu: number; x: ColumnAxis; y: ColumnAxis; ratio: number }>;
+  /** both: the moments about the two axes added */
+  rows: Array<{ combo: Combination; Pu: number; x: ColumnAxis; y: ColumnAxis; both: boolean; ratio: number }>;
   /** design interaction curve about each axis: [φM_n kip-ft, φP_n kip] */
   curve: Record<"x" | "y", Array<[number, number]>>;
 }
 
 /** depths and areas of the bars across the depth t of the section, `face` bars in the outer rows, `side` rows deep */
-function rowsOf(t: number, face: number, side: number, edge: number, A: number) {
+export function rowsOf(t: number, face: number, side: number, edge: number, A: number) {
   return Array.from({ length: side }, (_, k) => ({
     d: edge + ((t - 2 * edge) * k) / (side - 1),
     A: A * (k === 0 || k === side - 1 ? face : 2),
@@ -888,12 +925,13 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
   const Ec = concreteE(i.fc);
   const Lu = i.height * 12;
 
-  const axisOf = (axis: "x" | "y", c: Combination, Pu: number): ColumnAxis => {
+  /** Mj: the couple of the beams, lb-in; least: with the least eccentricity of 6.6.4.5.4 */
+  const axisOf = (axis: "x" | "y", c: Combination, Pu: number, Mj = 0, floor = true): ColumnAxis => {
     const [t, w, bars, e] = axis === "x" ? [i.h, i.b, barsX, i.ey] : [i.b, i.h, barsY, i.ex];
     const kl = (i.K * Lu) / (0.3 * t);
     const slender = kl > 34; // 6.2.5.1(b), M_1 = 0
-    const M2 = Math.abs(combine(top, c) * e);
-    const Mmin = Pu > 0 ? Pu * (0.6 + 0.03 * t) : 0;
+    const M2 = Math.abs(combine(top, c) * e) + Mj;
+    const Mmin = Pu > 0 && floor ? Pu * (0.6 + 0.03 * t) : 0;
     const least = Mmin > M2;
     let delta = 1;
     if (slender && Pu > 0) {
@@ -911,14 +949,25 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
   const phiPnMax = 0.65 * 0.8 * (0.85 * i.fc * (Ag - Ast) + i.fy * Ast);
   const phiTn = 0.9 * i.fy * Ast;
   const both = i.ex > 0 && i.ey > 0;
-  const rows = combos.map((combo) => {
+  const q = (a: ColumnAxis) => (a.phiMn > 0 ? a.Mc / a.phiMn : a.Mc > 0 ? 99 : 0);
+  const coupleOf = (m: Couple, c: Combination) => 12 * Math.max(Math.abs(combine(m.hi, c)), Math.abs(combine(m.lo, c)));
+  const rows = combos.flatMap((combo) => {
     const Pu = combine(P, combo);
     const x = axisOf("x", combo, Pu);
     const y = axisOf("y", combo, Pu);
-    const q = (a: ColumnAxis) => (a.phiMn > 0 ? a.Mc / a.phiMn : a.Mc > 0 ? 99 : 0);
     // both eccentricities at once: straight-line contour; the least eccentricity acts about one axis at a time
-    const ratio = both ? q(x) + q(y) : Math.max(q(x), q(y));
-    return { combo, Pu, x, y, ratio };
+    const own = { combo, Pu, x, y, both, ratio: both ? q(x) + q(y) : Math.max(q(x), q(y)) };
+    // the couples of the beams come with the live load on some spans only: also with the dead load alone on the column
+    const cast = (i.joints ?? []).flatMap((j) =>
+      [Pu, (combo.factors.D ?? 0) * P.D].map((N) => {
+        const [mx, my] = [
+          axisOf("x", combo, N, coupleOf(j.x, combo), false),
+          axisOf("y", combo, N, coupleOf(j.y, combo), false),
+        ];
+        return { combo, Pu: N, x: mx, y: my, both: true, ratio: q(mx) + q(my) };
+      }),
+    );
+    return [own, ...cast.sort((a, b) => b.ratio - a.ratio).slice(0, 1)];
   });
   const gm = rows.reduce((a, b) => (b.ratio > a.ratio ? b : a));
   const gp = rows.reduce((a, b) => (b.Pu > a.Pu ? b : a));
@@ -969,7 +1018,9 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
     },
     {
       desc: "End moment",
-      expr: `M_2 = max(P_u e, M_2,min) with M_2,min = P_u (0.6 + 0.03h) = ${kft((gm.Pu * (0.6 + 0.03 * g.t)) / 12)}: M_2 = ${kft(g.Mu / 12)}${g.least ? " (least eccentricity)" : ""}`,
+      expr: i.joints?.length
+        ? `M_2 = ${kft(g.Mu / 12)} about ${g.axis}${g.least ? " (least eccentricity, P_u (0.6 + 0.03h))" : ", from the beams cast with the column, live load on any spans"}; M_2 about ${g.axis === "x" ? "y" : "x"} = ${kft((g.axis === "x" ? gm.y : gm.x).Mu / 12)}`
+        : `M_2 = max(P_u e, M_2,min) with M_2,min = P_u (0.6 + 0.03h) = ${kft((gm.Pu * (0.6 + 0.03 * g.t)) / 12)}: M_2 = ${kft(g.Mu / 12)}${g.least ? " (least eccentricity)" : ""}`,
     },
     {
       desc: "Magnified moment",
@@ -982,7 +1033,7 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
     },
     {
       desc: "Interaction",
-      expr: `${both ? "M_cx / φM_nx + M_cy / φM_ny" : `M_c${g.axis} / φM_n${g.axis}`} = ${fmt(gm.ratio, 3)} ≤ 1.0 (${gm.combo.label})`,
+      expr: `${gm.both ? "M_cx / φM_nx + M_cy / φM_ny" : `M_c${g.axis} / φM_n${g.axis}`} = ${fmt(gm.ratio, 3)} ≤ 1.0 (${gm.combo.label})`,
       pass: add("Axial load and bending (ACI 318-19 22.4)", gm.ratio, 1, "", gm.combo.label),
     },
     {
@@ -1015,6 +1066,27 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
       pass: add("Dowels across the base (16.3.4.1)", dowelMin, Ast, "in²", "—", "detailing"),
     },
   );
+  if (i.joints?.length) {
+    // a column of a braced frame: the shear of its end moment, V = M / H; up to half of φV_c its ties are not needed for it
+    const half = Math.min(
+      ...[
+        [i.b, i.h, barsX],
+        [i.h, i.b, barsY],
+      ].map(([w, t, bars]) => {
+        const As = (bars as typeof barsX).slice(1).reduce((s, b) => s + b.A, 0) / 2;
+        return oneWayShear(w as number, (t as number) - edge, As, i.fc).phiVc / 2;
+      }),
+    );
+    const worst = i.joints
+      .flatMap((j) => combos.flatMap((c) => [j.x, j.y].map((m) => ({ c, V: coupleOf(m, c) / 12 / j.H, H: j.H }))))
+      .reduce((a, b) => (b.V > a.V ? b : a));
+    calc.push({
+      head: "Shear — ACI 318-19 10.6.2.1, 22.5",
+      desc: "Shear of the end moment",
+      expr: `V_u = M_2 / H = ${kip(worst.V)} (${worst.c.label}; H = ${fmt(worst.H, 2)} ft, base pinned) ≤ φV_c / 2 = ${kip(half)}`,
+      pass: add("Shear without shear reinforcement (10.6.2.1)", worst.V, half, "lb", worst.c.label),
+    });
+  }
   const down = asd.map((c) => ({ c, R: combine(P, c) })).reduce((a, b) => (b.R > a.R ? b : a));
   const net = asd.map((c) => ({ c, R: combine(P, c) })).reduce((a, b) => (b.R < a.R ? b : a));
   const curveOf = (axis: "x" | "y"): Array<[number, number]> => {
@@ -1039,7 +1111,13 @@ export function designConcreteColumn(ctx: DesignContext, i: ConcreteColumnInput)
       "Column braced against sidesway by the walls and diaphragms (nonsway)",
       "ACI 318-19 6.6.4.3",
     ),
-    fromDefault("End moments", "Load eccentricity at the top, no moment at the base (M_1 = 0)", "engineer"),
+    fromDefault(
+      "End moments",
+      i.joints?.length
+        ? "Joint moments of the beams cast with the column at the top, no moment at the base (M_1 = 0)"
+        : "Load eccentricity at the top, no moment at the base (M_1 = 0)",
+      "engineer",
+    ),
   ];
   return {
     id: i.id,

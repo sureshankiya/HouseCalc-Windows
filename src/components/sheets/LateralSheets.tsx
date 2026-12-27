@@ -367,8 +367,11 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
                       ((b.case === "A" ? b.wallHeight : b.wallHeight + b.roofHeight) *
                         (b.wallEnd * Math.min(2 * L.a, b.width) + b.wallInt * Math.max(0, b.width - 2 * L.a)) +
                         (b.case === "A"
-                          ? b.roofHeight *
-                            (b.roofEnd * Math.min(2 * L.a, b.width) + b.roofInt * Math.max(0, b.width - 2 * L.a))
+                          ? Math.max(
+                              0,
+                              b.roofHeight *
+                                (b.roofEnd * Math.min(2 * L.a, b.width) + b.roofInt * Math.max(0, b.width - 2 * L.a)),
+                            )
                           : 0));
                     return [
                       s.name,
@@ -387,8 +390,8 @@ export function LateralSheet({ m, design }: { m: SheetMeta; design: ProjectDesig
               ))}
               <TextRow italic>
                 Horizontal force = windward minus leeward surfaces (internal pressure cancels); one end zone of width 2a
-                at the reference corner. The larger of the envelope force and the §28.3.4 minimum (16 psf walls, 8 psf
-                roof projection) is used.
+                at the reference corner. A roof term that would reduce the force is taken as zero (Fig. 28.3-1). The
+                larger of the envelope force and the §28.3.4 minimum (16 psf walls, 8 psf roof projection) is used.
               </TextRow>
             </>
           )}

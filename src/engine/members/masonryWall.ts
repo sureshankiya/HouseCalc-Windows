@@ -755,10 +755,14 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
     const MVd = hIp / w.L;
     let best: MasonryWallResult["inPlaneRes"] | undefined;
     let needsAv = false;
+    // special reinforced masonry shear wall: seismic shear × 1.5, not its moment (TMS 402 §7.3.2.6.1.2)
+    const special = cmu && ["D", "E", "F"].includes(w.seismic.SDC);
     for (const c of combos) {
-      const V = Math.abs((c.factors.W ?? 0) * w.inPlane.W) + Math.abs((c.factors.E ?? 0) * w.inPlane.E);
-      if (!V) continue;
-      const M = V * hIp * 12;
+      const Vw = Math.abs((c.factors.W ?? 0) * w.inPlane.W);
+      const Ve = Math.abs((c.factors.E ?? 0) * w.inPlane.E);
+      if (!(Vw + Ve)) continue;
+      const V = Vw + (special ? 1.5 : 1) * Ve;
+      const M = (Vw + Ve) * hIp * 12;
       const P = axialWall(c);
       let shearCap: number;
       let shearText: string;
@@ -774,11 +778,12 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
           d: Lin,
           Fs: mat.Fs,
           edition: tms,
+          special,
         });
         shearCap = sh.Fv * An;
         // shear reinforcement required where the masonry alone does not carry V (§8.3.5.2.1)
         needsAv = needsAv || V > Math.min(sh.Fvm, sh.FvMax) * An;
-        shearText = `F_vm = ${fmt(sh.Fvm, 1)} psi, F_vs = ${fmt(sh.Fvs, 1)} psi, F_v = ${fmt(sh.Fv, 1)} psi (≤ ${fmt(sh.FvMax, 1)} psi), A_n = ${fmt(An, 0)} in²`;
+        shearText = `${special ? "special reinforced wall: V = 1.5 × seismic shear, F_vm = ¼ (4.0 − 1.75 M/Vd) √f'm + axial term; " : ""}F_vm = ${fmt(sh.Fvm, 1)} psi, F_vs = ${fmt(sh.Fvs, 1)} psi, F_v = ${fmt(sh.Fv, 1)} psi (≤ ${fmt(sh.FvMax, 1)} psi), A_n = ${fmt(An, 0)} in²`;
         Mcap = asdMomentCapacity(P, t, Lin, ipBars, mat.n!, mat.Fb!, mat.Fs!).Mc;
       } else {
         const ac = MVd <= 1.5 ? 3 : MVd >= 2 ? 2 : 3 - (MVd - 1.5) * 2;
@@ -832,9 +837,9 @@ export function designMasonryWall(ctx: DesignContext, w: MasonryWallInput): Maso
           unit: "lb-in",
         },
       );
-      if (cmu && ["D", "E", "F"].includes(w.seismic.SDC))
+      if (special)
         flags.push(
-          "Special reinforced masonry shear walls (SDC D–F): classification and detailing shall be per TMS 402 §7.3.2.6 (in-plane shear amplification is not applied here)",
+          "Special reinforced masonry shear walls (SDC D–F): classification and detailing shall be per TMS 402 §7.3.2.6",
         );
     }
   }

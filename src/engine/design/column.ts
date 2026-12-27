@@ -6,7 +6,8 @@
  *  - Built-up columns — NDS 15.3.2: C_P × K_f (0.6 nailed, 0.75 bolted) for buckling
  *    perpendicular to the wide faces of the laminations
  *  - Slenderness l_e / d ≤ 50 (NDS 3.7.1.4)
- *  - Combined bending and axial compression — NDS Eq. 3.9-3 (bending about the strong axis)
+ *  - Combined bending and axial compression — NDS Eq. 3.9-3 and 3.9-4 (bending about the strong axis);
+ *    with the axial load eccentric, NDS 15.4.1: its moment × (1 + 0.234 f_c / F_cE1)
  *  - Net tension with bending — NDS 3.8, Eq. 3.9-1 / 3.9-2
  * Every ASD combination of ASCE 7 §2.4 is evaluated with its own C_D (NDS Table 2.3.2).
  */
@@ -60,6 +61,8 @@ export interface ColumnRow {
   fc: number;
   ft: number;
   fb: number;
+  /** the part of fb from the eccentricity of the axial load */
+  fbe: number;
   FcStar: number;
   FcE1: number;
   FcE2: number;
@@ -69,6 +72,8 @@ export interface ColumnRow {
   FbPrime: number;
   axial: number;
   interaction: number;
+  /** f_c / F_cE2 + (f_b / F_bE)², NDS Eq. 3.9-4 */
+  stability: number;
   /** governing ratio of the row */
   ratio: number;
 }
@@ -91,6 +96,7 @@ export interface ColumnResult {
   Ct: number;
   Cr: number;
   CL: number;
+  FbE: number;
   CV?: number;
   CF: { Fb: number; Fc: number; Ft: number };
   clText: string;
@@ -127,15 +133,17 @@ export function designColumn(i: ColumnInput): ColumnResult {
 
   // beam stability for bending about the strong axis
   let FbE = Infinity;
+  let FbE4 = Infinity; // of Eq. 3.9-4, also where C_L = 1 by the bracing rules
   let clText = "Compression edge braced — C_L = 1.00";
   if (i.lu && i.lu > 0) {
+    const le = effectiveLength(i.lu, m.d);
+    const RB = Math.sqrt((le * m.d) / (m.b * m.b));
+    FbE4 = (1.2 * EminPrime2) / (RB * RB);
     const rule = m.kind === "sawn" && m.nominalRatio !== undefined ? nds441Rule(m.nominalRatio) : undefined;
     if (rule?.ok && m.nominalRatio! <= 4) {
       clText = `C_L = 1.00 by NDS 4.4.1.2 — ${rule.text}`;
     } else {
-      const le = effectiveLength(i.lu, m.d);
-      const RB = Math.sqrt((le * m.d) / (m.b * m.b));
-      FbE = (1.2 * EminPrime2) / (RB * RB);
+      FbE = FbE4;
       clText = `C_L from NDS 3.3.3, l_e = ${le.toFixed(1)} in. (Table 3.3.3), R_B = ${RB.toFixed(2)}, F_bE = ${FbE.toFixed(0)} psi`;
     }
   }
@@ -152,9 +160,11 @@ export function designColumn(i: ColumnInput): ColumnResult {
     const fc = Math.max(P, 0) / m.A;
     const ft = Math.max(-P, 0) / m.A;
     const fb = (M * 12) / m.S;
+    const fbe = (Me * 12) / m.S;
     const FcStar = m.Fc * CD * CM.Fc * Ct * m.CFc * Ci;
     const CP1 = columnStabilityFactor(FcE1, FcStar, c);
-    const CP2 = columnStabilityFactor(FcE2, FcStar, c) * Kf;
+    // K_f belongs to buckling between the plies only: none where the sheathing braces that axis (NDS 15.3.2)
+    const CP2 = le2d2 > 0 ? columnStabilityFactor(FcE2, FcStar, c) * Kf : 1;
     const CP = Math.min(CP1, CP2);
     const FcPrime = FcStar * CP;
     const FtPrime = m.Ft * CD * CM.Ft * Ct * m.CFt * Ci;
@@ -164,9 +174,12 @@ export function designColumn(i: ColumnInput): ColumnResult {
     const FbPrime = FbBase * Math.min(CL, CV ?? 1);
     const axial = fc > 0 ? fc / FcPrime : ft > 0 ? ft / FtPrime : 0;
     let interaction = 0;
+    let stability = 0;
     if (fc > 0) {
       const amp = 1 - fc / FcE1;
-      interaction = fb > 0 ? (amp > 0 ? (fc / FcPrime) ** 2 + fb / (FbPrime * amp) : Infinity) : (fc / FcPrime) ** 2;
+      const fbA = fb + fbe * 0.234 * (fc / FcE1);
+      interaction = fb > 0 ? (amp > 0 ? (fc / FcPrime) ** 2 + fbA / (FbPrime * amp) : Infinity) : (fc / FcPrime) ** 2;
+      stability = fb > 0 ? fc / FcE2 + (fbA / FbE4) ** 2 : 0;
     } else if (ft > 0) {
       interaction = Math.max(ft / FtPrime + fb / FbBase, (fb - ft) / FbPrime);
     } else interaction = fb / FbPrime;
@@ -178,6 +191,7 @@ export function designColumn(i: ColumnInput): ColumnResult {
       fc,
       ft,
       fb,
+      fbe,
       FcStar,
       FcE1,
       FcE2,
@@ -187,7 +201,8 @@ export function designColumn(i: ColumnInput): ColumnResult {
       FbPrime,
       axial,
       interaction,
-      ratio: Math.max(axial, interaction),
+      stability,
+      ratio: Math.max(axial, interaction, stability),
     };
   });
   const governing = rows.reduce((a, b) => (b.ratio > a.ratio ? b : a), rows[0]);
@@ -209,6 +224,7 @@ export function designColumn(i: ColumnInput): ColumnResult {
     Ct,
     Cr,
     CL: CLmin,
+    FbE: FbE4,
     CV,
     CF: { Fb: m.CF, Fc: m.CFc, Ft: m.CFt },
     clText,

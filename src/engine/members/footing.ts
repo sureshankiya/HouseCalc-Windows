@@ -132,14 +132,17 @@ export interface FootingResult extends MemberResultBase {
     hEff: number;
     d?: number;
     cantilever: number;
+    /** pad: direction of the governing cantilever, and whether its bars lie in the inner layer of the two */
+    along?: "B" | "L";
+    inner?: boolean;
     Mu: number;
     phiMn: number;
     flex?: FlexureResult;
     As?: number;
     AsMin?: number;
     sMax?: number;
-    oneWay: { Vu: number; phiVn: number; at: number };
-    twoWay?: { Vu: number; phiVn: number; bo: number; vc?: number };
+    oneWay: { Vu: number; phiVn: number; at: number; along?: "B" | "L" };
+    twoWay?: { Vu: number; phiVn: number; bo: number; vc?: number; d: number };
     /** negative moment at the face under uplift (top tension) */
     top?: {
       combo: string;
@@ -399,47 +402,84 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
   const Lin = L * 12;
   const c1 = f.stem ? f.stem.width : f.c1;
   const c2 = strip ? Lin : (f.c2 ?? f.c1);
-  const cant = Math.max(0, (Bin - c1) / 2); // in, from the face
+  // cantilevers from the face, in, and the width that carries them (strip footing: 12 in.; pad: both directions, the
+  // bars of the longer one in the outer layer)
+  const dirs: Array<{ along?: "B" | "L"; c: number; w: number; inner?: boolean }> = strip
+    ? [{ c: Math.max(0, (Bin - c1) / 2), w: Lin }]
+    : [
+        { along: "B" as const, c: Math.max(0, (Bin - c1) / 2), w: Lin },
+        { along: "L" as const, c: Math.max(0, (Lin - c2) / 2), w: Bin },
+      ]
+        .sort((p, q) => q.c - p.c)
+        .map((x, k) => ({ ...x, inner: k === 1 }));
+  const wMax = Math.max(...dirs.map((x) => x.w));
+  const worst = <T extends { Mu: number; phiMn: number }>(all: T[]) =>
+    all.reduce((p, q) => (q.Mu / q.phiMn > p.Mu / p.phiMn ? q : p));
   const quIn = qu / 144; // psi
-  // flexure per strip of width Lin (strip footing: 12 in.)
-  const Mu = (quIn * Lin * cant * cant) / 2; // lb-in
+  /** flexure of the governing direction under a pressure q, psi, lb-in: reinforced with the bars, or plain */
+  const bend = (q: number, bars?: FootingRebar) =>
+    worst<(typeof dirs)[number] & { Mu: number; phiMn: number; d?: number; As?: number; flex?: FlexureResult }>(
+      dirs.map((x) => {
+        const Mu = (q * x.w * x.c * x.c) / 2;
+        if (!bars) return { ...x, Mu, phiMn: plainFlexure(f.fc, (x.w * (f.h - 2) ** 2) / 6) };
+        const rb = bar(bars.size);
+        const d = f.h - f.cover - rb.d / 2 - (x.inner ? rb.d : 0);
+        const As = strip ? (rb.A * 12) / (bars.spacing ?? 12) : rb.A * (bars.count ?? 2);
+        const flex = flexure(As, x.w, d, f.fc, f.fy);
+        return { ...x, Mu, phiMn: flex.phiMn, d, As, flex };
+      }),
+    );
+  const fl = bend(quIn, f.rebar);
+  const { c: cant, Mu, along, inner } = fl;
   let concrete: FootingResult["concrete"];
   if (plain) {
-    const Sm = (Lin * hEff * hEff) / 6;
-    const phiMn = plainFlexure(fc, Sm);
-    const at = hEff;
-    const Vu = Math.max(0, quIn * Lin * (cant - at));
-    const phiVn = plainOneWayShear(fc, Lin, hEff);
-    concrete = { plain, hEff, cantilever: cant, Mu, phiMn, oneWay: { Vu, phiVn, at } };
+    const oneWay = dirs
+      .map((x) => ({
+        along: x.along,
+        Vu: Math.max(0, quIn * x.w * (x.c - hEff)),
+        phiVn: plainOneWayShear(fc, x.w, hEff),
+        at: hEff,
+      }))
+      .reduce((p, q) => (q.Vu / q.phiVn > p.Vu / p.phiVn ? q : p));
+    concrete = { plain, hEff, cantilever: cant, along, Mu, phiMn: fl.phiMn, oneWay };
     if (!strip) {
       const bo = 2 * (c1 + hEff) + 2 * (c2 + hEff);
       const Vu2 = Math.max(0, quGov.Pu - quIn * (c1 + hEff) * (c2 + hEff));
       const beta = Math.max(c1, c2) / Math.min(c1, c2);
-      concrete.twoWay = { Vu: Vu2, phiVn: plainTwoWayShear(fc, bo, hEff, beta), bo };
+      concrete.twoWay = { Vu: Vu2, phiVn: plainTwoWayShear(fc, bo, hEff, beta), bo, d: hEff };
     }
   } else {
     const rb = bar(f.rebar!.size);
-    const d = f.h - f.cover - rb.d / 2;
-    const As = strip ? (rb.A * 12) / (f.rebar!.spacing ?? 12) : rb.A * (f.rebar!.count ?? 2);
-    const flex = flexure(As, Lin, d, fc, f.fy);
-    const AsMin = 0.0018 * Lin * f.h;
-    const spacing = strip ? (f.rebar!.spacing ?? 12) : (Lin - 2 * f.cover) / Math.max(1, (f.rebar!.count ?? 2) - 1);
+    const outer = f.h - f.cover - rb.d / 2;
+    const As = fl.As!;
+    const AsMin = 0.0018 * wMax * f.h;
+    const spacing = strip ? (f.rebar!.spacing ?? 12) : (wMax - 2 * f.cover) / Math.max(1, (f.rebar!.count ?? 2) - 1);
     const sMax = Math.min(3 * f.h, 18);
-    const at = d;
-    const Vu = Math.max(0, quIn * Lin * (cant - at));
-    const ow = oneWayShear(Lin, d, As, fc);
+    const oneWay = dirs
+      .map((x) => {
+        const at = outer - (x.inner ? rb.d : 0);
+        return {
+          along: x.along,
+          Vu: Math.max(0, quIn * x.w * (x.c - at)),
+          phiVn: oneWayShear(x.w, at, As, fc).phiVc,
+          at,
+        };
+      })
+      .reduce((p, q) => (q.Vu / q.phiVn > p.Vu / p.phiVn ? q : p));
     concrete = {
       plain,
       hEff,
-      d,
+      d: fl.d,
       cantilever: cant,
+      along,
+      inner,
       Mu,
-      phiMn: flex.phiMn,
-      flex,
+      phiMn: fl.phiMn,
+      flex: fl.flex,
       As,
       AsMin,
       sMax,
-      oneWay: { Vu, phiVn: ow.phiVc, at },
+      oneWay,
     };
     checks.push({
       name: "Minimum reinforcement A_s,min = 0.0018 A_g (ACI 318 7.6.1.1)",
@@ -464,11 +504,12 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
       unit: "in",
     });
     if (!strip) {
+      const d = outer - rb.d / 2; // average of the two layers (22.6.2.1)
       const bo = 2 * (c1 + d) + 2 * (c2 + d);
       const Vu2 = Math.max(0, quGov.Pu - quIn * (c1 + d) * (c2 + d));
       const beta = Math.max(c1, c2) / Math.min(c1, c2);
       const tw = twoWayShearStress(fc, d, bo, beta);
-      concrete.twoWay = { Vu: Vu2, phiVn: 0.75 * tw.vc * bo * d, bo, vc: tw.vc };
+      concrete.twoWay = { Vu: Vu2, phiVn: 0.75 * tw.vc * bo * d, bo, vc: tw.vc, d };
     }
   }
   // negative moment under uplift: the footing hangs from the column, loaded by its own and the soil's weight
@@ -481,28 +522,18 @@ export function designFooting(ctx: DesignContext, f: FootingInput): FootingResul
     });
   if (upU.length) {
     const g = upU.reduce((a, b) => (b.q > a.q ? b : a));
-    const MuTop = ((g.q / 144) * Lin * cant * cant) / 2; // lb-in
-    const top = f.rebarTop;
-    if (top) {
-      const rb = bar(top.size);
-      const dTop = f.h - f.cover - rb.d / 2;
-      const AsTop = strip ? (rb.A * 12) / (top.spacing ?? 12) : rb.A * (top.count ?? 2);
-      const fl = flexure(AsTop, Lin, dTop, fc, f.fy);
-      concrete.top = {
-        combo: g.combo.label,
-        Tu: g.Tu,
-        cap: g.cap,
-        q: g.q,
-        Mu: MuTop,
-        phiMn: fl.phiMn,
-        plain: false,
-        d: dTop,
-        As: AsTop,
-      };
-    } else {
-      const phiMn = plainFlexure(fc, (Lin * hEff * hEff) / 6);
-      concrete.top = { combo: g.combo.label, Tu: g.Tu, cap: g.cap, q: g.q, Mu: MuTop, phiMn, plain: true };
-    }
+    const t = bend(g.q / 144, f.rebarTop);
+    concrete.top = {
+      combo: g.combo.label,
+      Tu: g.Tu,
+      cap: g.cap,
+      q: g.q,
+      Mu: t.Mu,
+      phiMn: t.phiMn,
+      plain: !f.rebarTop,
+      d: t.d,
+      As: t.As,
+    };
   }
   if (f.rebarTop && concrete.As !== undefined) {
     // R24.4.3.2: the minimum steel may be shared between the two faces

@@ -5,6 +5,7 @@
  * so walls and members in front hide what is behind them.
  */
 
+import { maxOf, minOf } from "@/lib/extent";
 import type React from "react";
 import type { Project } from "@/engine/project";
 import { combineCases, vectorOf, type FrameCombo, type LateralCase } from "@/lib/frameLateral";
@@ -85,10 +86,10 @@ const MARK = 9; // member marks on the 3D model figures
 function Iso({ prims, height = 370, sort = false }: { prims: Prim[]; height?: number; sort?: boolean }) {
   const all = prims.flatMap((p) => p.pts.map(proj));
   if (!all.length) return null;
-  const x0 = Math.min(...all.map((p) => p[0]));
-  const x1 = Math.max(...all.map((p) => p[0]));
-  const y0 = Math.min(...all.map((p) => p[1]));
-  const y1 = Math.max(...all.map((p) => p[1]));
+  const x0 = minOf(all.map((p) => p[0]));
+  const x1 = maxOf(all.map((p) => p[0]));
+  const y0 = minOf(all.map((p) => p[1]));
+  const y1 = maxOf(all.map((p) => p[1]));
   const pad = 18;
   const s = Math.min((W - 2 * pad) / (x1 - x0 || 1), (height - 2 * pad) / (y1 - y0 || 1));
   const H = Math.min(height, (y1 - y0) * s + 2 * pad);
@@ -600,7 +601,10 @@ const beamsOf = (r: FrameResult) =>
 export function PressureFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true });
   const strips = r.soil?.strips ?? [];
-  const qRef = Math.max(1, ...strips.flatMap((s) => s.q));
+  const qRef = maxOf(
+    strips.flatMap((s) => s.q),
+    1,
+  );
   const k = (0.14 * Math.max(1, ...strips.map((s) => s.L))) / qRef;
   for (const s of strips) {
     const o = r.model.objs.find((x) => x.key === s.key)!;
@@ -621,7 +625,7 @@ export function PressureFigure({ r }: { r: FrameResult }) {
 export function MomentFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true });
   const all = beamsOf(r).flatMap(({ e }) => [...e.Mmax, ...e.Mmin].map(Math.abs));
-  const Mref = Math.max(1, ...all);
+  const Mref = maxOf(all, 1);
   const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
   const k = (0.18 * span) / Mref; // ft per lb-ft: the largest moment drawn at 18% of the longest beam
   for (const { o, e } of beamsOf(r)) {
@@ -658,7 +662,7 @@ export function MomentFigure({ r }: { r: FrameResult }) {
 export function ShearFigure({ r }: { r: FrameResult }) {
   const prims: Prim[] = frameLines(r, { light: true });
   const all = beamsOf(r).flatMap(({ e }) => [...e.Vmax, ...e.Vmin].map(Math.abs));
-  const Vref = Math.max(1, ...all);
+  const Vref = maxOf(all, 1);
   const span = Math.max(...r.model.objs.map((o) => (o.role === "beam" ? o.L : 0)), 1);
   const k = (0.15 * span) / Vref; // ft per lb: the largest shear drawn at 15% of the longest beam
   for (const { o, e } of beamsOf(r)) {

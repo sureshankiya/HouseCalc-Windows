@@ -172,13 +172,13 @@ export function designBasePlate(i: BasePlateInput, F: BasePlateForces): BasePlat
     : Math.min((1.3 * Fnt - ((omR * Fnt) / Fnv) * fv) / omR, Fnt / omR);
   const fvCap = lrfd ? phiR * Fnv : Fnv / omR;
   const rodRatio = Math.max(FntPrime > 0 ? ft / FntPrime : Infinity, fv / fvCap);
-  // weld all round (rectangular HSS / W outline approximated by the column perimeter)
+  // weld all round, as a line on the column outline (round: circle of diameter D)
   const w = i.weld.w;
-  const Aw = hss ? 2 * (d + bf) : 2 * bf + 2 * (d - 2 * i.col.tf);
-  const Sw = hss ? d * bf + (d * d) / 3 : bf * d + (d * d) / 3;
+  const Aw = round ? Math.PI * d : hss ? 2 * (d + bf) : 2 * bf + 2 * (d - 2 * i.col.tf);
+  const Sw = round ? (Math.PI * d * d) / 4 : hss ? d * bf + (d * d) / 3 : bf * d + (d * d) / 3;
   const Pn = Math.max(0, -P); // weld tension only from uplift; compression bears
   const fn = Pn / Aw + Math.abs(F.M) / Sw;
-  const fvw = F.V / (hss ? 2 * d : 2 * (d - 2 * i.col.tf));
+  const fvw = F.V / (round ? (Math.PI * d) / 2 : hss ? 2 * d : 2 * (d - 2 * i.col.tf));
   const fr = Math.sqrt(fn * fn + fvw * fvw);
   const RnW = 0.6 * i.weld.FEXX * 0.707 * w;
   const capW = lrfd ? 0.75 * RnW : RnW / 2.0;

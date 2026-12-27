@@ -38,11 +38,15 @@ import {
   X,
   type LucideIcon,
   Ruler,
+  Play,
+  History,
+  ScrollText,
 } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
+import { LivePackage, SheetView } from "@/components/report/ReportPackage";
 import { hillsideHouseProject } from "@/lib/hillsideHouse";
+import { rccBuildingProject } from "@/lib/rccBuilding";
 import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
 import {
   buildPackage,
@@ -75,15 +79,28 @@ import { useModelTools } from "@/components/model/modelTools";
 import { ImportDialog } from "@/components/editors/ImportDialog";
 import { NewProjectDialog } from "@/components/editors/NewProjectDialog";
 import { exchangeFile, type ExchangeFormat } from "@/lib/etabs";
-import { analyseFrame } from "@/lib/frameModel";
+import type { AnalysisRun } from "@/lib/analysisRun";
+import { analyseFrame, keepFrame } from "@/lib/frameModel";
+import { dropUnsaved, keepUnsaved, newKey, unsavedProjects } from "@/lib/recovery";
 import { buildModel3D } from "@/lib/model3d";
 import { levelRows } from "@/lib/modelEdit";
 import { removeMember } from "@/lib/modelEdit";
 import { MarkdownExportDialog, MarkdownImportDialog } from "@/components/editors/MarkdownDialog";
-import { prepareDownloads, saveFile, saveMessage } from "@/lib/download";
+import { openFromFile, prepareDownloads, saveFile, saveMessage, saveToFile, type FileHandle } from "@/lib/download";
 import { reportHtml } from "@/lib/reportHtml";
 import { jobFileName, reportFileName } from "@/lib/exportLayout";
-import { CheckCommand, Command, RibbonGroup, RibbonTabs, SmallCommand, Stack } from "@/components/shell/Ribbon";
+import {
+  CheckCommand,
+  Command,
+  FileMenu,
+  RibbonGroup,
+  RibbonTabs,
+  SmallCommand,
+  Stack,
+} from "@/components/shell/Ribbon";
+import { AnalysisWindow, MessageList, OutputWindow } from "@/components/shell/AnalysisWindow";
+import { CrashGuard } from "@/components/shell/CrashGuard";
+import { RecoveryManager, StartWindow } from "@/components/shell/StartWindows";
 import { MemberHeader, ResultsTable, StatusBar } from "@/components/shell/Docks";
 import { getCycle } from "@/engine/core/codes";
 import {
@@ -95,10 +112,9 @@ import {
   eastLincolnTrussProject,
   deckExampleProject,
   fileNameFor,
-  loadLocal,
   newMemberSpec,
   parseProject,
-  saveLocal,
+  newProject,
   serializeProject,
   type MemberSpec,
   type Project,
@@ -168,6 +184,13 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
     text: "Hillside house loaded (3D model of the house, the garage and terrace, and the workshop).",
   },
   {
+    label: "Concrete building",
+    title: "One-story reinforced concrete building, beams and columns cast together, for comparison with STAAD.Pro",
+    make: rccBuildingProject,
+    model: true,
+    text: "Concrete building loaded (3D model of the slab, beams, columns and pads).",
+  },
+  {
     label: "Truss check",
     title: "130 East Lincoln 45 ft truss, designed in HouseCalc",
     make: eastLincolnTrussProject,
@@ -182,7 +205,15 @@ const EXAMPLES: { label: string; title: string; make: () => Project; model?: boo
 ];
 
 function Index() {
-  const [project, setRawProject] = useState<Project>(() => exampleProject());
+  return (
+    <CrashGuard>
+      <Workbench />
+    </CrashGuard>
+  );
+}
+
+function Workbench() {
+  const [project, setRawProject] = useState<Project>(() => newProject(""));
   /** undo / redo: project states before each change; a burst of changes within 600 ms is one step */
   const hist = useRef<{ past: Project[]; future: Project[]; t: number; cur: Project }>({
     past: [],
@@ -200,21 +231,21 @@ function Index() {
     setHistTick((n) => n + 1);
     setOpenNo((n) => n + 1);
   };
-  const [loaded, setLoaded] = useState(false);
-  const [activeId, setActiveId] = useState<string | undefined>(() => exampleProject().members[0]?.id);
+  const [activeId, setActiveId] = useState<string>();
   const [mode, setMode] = useState<Mode>("model");
   const [sheetKey, setSheetKey] = useState<string>("cover");
-  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | undefined>({
-    tone: "info",
-    text: "Example house loaded — use New or Open to start your own project.",
-  });
+  const [message, setMessage] = useState<{ tone: "info" | "error"; text: string }>();
   const [ribbon, setRibbon] = useState<RibbonTab>("home");
   const tools = useModelTools(project);
-  const [dialog, setDialog] = useState<"new" | "importModel">();
+  const [dialog, setDialog] = useState<
+    "start" | "recovery" | "new" | "importModel" | "analysis" | "output" | undefined
+  >();
+  /** the last analysis run and the project it was of */
+  const [ran, setRan] = useState<{ p: Project; run: AnalysisRun }>();
   const [panel, setPanel] = useState<Panel>("members");
   /** docks shown: navigator, properties, results (narrow windows start with the view alone) */
   const [docks, setDocks] = useState({ left: true, right: true, bottom: false });
-  const [bottomTab, setBottomTab] = useState<"results" | "validation">("results");
+  const [bottomTab, setBottomTab] = useState<"results" | "validation" | "messages">("results");
   const toggle = (k: keyof typeof docks) => setDocks((d) => ({ ...d, [k]: !d[k] }));
   useEffect(() => {
     if (window.innerWidth < 1024) setDocks({ left: false, right: false, bottom: false });
@@ -224,8 +255,13 @@ function Index() {
     setDocks((d) => ({ ...d, left: true }));
   };
   const fileRef = useRef<HTMLInputElement>(null);
-  /** the project as last saved or opened; undefined: restored from the browser, maybe never saved */
+  /** the project as last saved or opened; undefined: in no file yet (recovered, imported) */
   const saved = useRef<Project | undefined>(project);
+  /** its file on the disk, where the program can write to it again */
+  const handle = useRef<FileHandle>(undefined);
+  /** where its unsaved work is kept for the Recovery Manager */
+  const unsavedKey = useRef("");
+  const [unsaved, setUnsaved] = useState(0);
   const [mdDialog, setMdDialog] = useState<"import" | "export">();
   const [exporting, setExporting] = useState<"pdf" | "docx">();
   const [mdInitial, setMdInitial] = useState<{ text: string; name: string }>();
@@ -234,24 +270,49 @@ function Index() {
     void prepareDownloads();
   }, []);
 
-  // restore the autosaved project after mount (browser storage is not available during SSR)
+  // nothing is opened by itself: unsaved work of the last time is offered first
   useEffect(() => {
-    const last = loadLocal();
-    if (last) {
-      setProject(last);
-      saved.current = undefined;
-      setActiveId(last.members[0]?.id);
-      setMessage({ tone: "info", text: "Restored your last project from this browser." });
-    }
-    setLoaded(true);
+    unsavedKey.current = newKey();
+    const n = unsavedProjects().length;
+    setUnsaved(n);
+    setDialog(n ? "recovery" : "start");
   }, []);
+  // changes that are in no file are kept for the Recovery Manager
+  const keep = useRef(() => {});
+  keep.current = () => {
+    const p = hist.current.cur;
+    if (!unsavedKey.current) return;
+    if (p === saved.current) dropUnsaved(unsavedKey.current);
+    else if (!keepUnsaved(unsavedKey.current, p))
+      setMessage({
+        tone: "error",
+        text: "This project cannot be kept for recovery (the storage is full): save it to a file.",
+      });
+  };
   useEffect(() => {
-    if (!loaded) return;
-    const t = setTimeout(() => saveLocal(project), 400);
+    const t = setTimeout(() => keep.current(), 600);
     return () => clearTimeout(t);
-  }, [project, loaded]);
+  }, [project]);
+  useEffect(() => {
+    const leave = (e: BeforeUnloadEvent) => {
+      if (hist.current.cur === saved.current) return;
+      keep.current();
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", leave);
+    return () => window.removeEventListener("beforeunload", leave);
+  }, []);
+  // what went well needs no answer
+  useEffect(() => {
+    if (message?.tone !== "info") return;
+    const t = setTimeout(() => setMessage(undefined), 9000);
+    return () => clearTimeout(t);
+  }, [message]);
 
   const deferred = useDeferredValue(project);
+  /** a project was opened and its results are not there yet: those on the screen are the previous project's */
+  const opening = useDeferredValue(openNo) !== openNo;
+  const busy = opening || deferred !== project;
   const design = useMemo(() => designProject(deferred), [deferred]);
   /** title block of the drawing sheets */
   const pi = deferred.info;
@@ -311,15 +372,20 @@ function Index() {
     setHistTick((n) => n + 1);
   };
   // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) outside text fields, where the field's own undo applies
-  const keys = useRef({ undo, redo });
-  keys.current = { undo, redo };
+  const keys = useRef<Record<"undo" | "redo" | "save" | "open" | "new" | "run", () => void>>(undefined);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const go = e.key === "F5" ? "run" : ({ s: "save", o: "open", n: "new" } as const)[e.key.toLowerCase()];
+      if (go && (go === "run" || ((e.ctrlKey || e.metaKey) && !e.altKey))) {
+        e.preventDefault();
+        if (!document.querySelector("[role=dialog]")) keys.current![go]();
+        return;
+      }
       const t = e.target as HTMLElement | null;
       if (!(e.ctrlKey || e.metaKey) || t?.closest("input, textarea, select, [contenteditable=true]")) return;
       const k = e.key.toLowerCase();
-      if (k === "z" && !e.shiftKey) keys.current.undo();
-      else if (k === "y" || (k === "z" && e.shiftKey)) keys.current.redo();
+      if (k === "z" && !e.shiftKey) keys.current!.undo();
+      else if (k === "y" || (k === "z" && e.shiftKey)) keys.current!.redo();
       else return;
       e.preventDefault();
     };
@@ -341,8 +407,12 @@ function Index() {
   /** a different project: back to its cover, first member open; false when the open one is kept */
   const load = (p: Project, text: string, first: string | null = p.members[0]?.id ?? null): boolean => {
     if (!mayReplace()) return false;
+    dropUnsaved(unsavedKey.current);
+    unsavedKey.current = newKey();
+    handle.current = undefined;
     setProject(p);
     saved.current = p;
+    setRan(undefined);
     tools.setEdState((x) => ({ ...x, tool: "select", sel: undefined, more: [] }));
     setActiveId(first ?? undefined);
     setSheetKey("cover");
@@ -377,7 +447,7 @@ function Index() {
   const updateMember = (m: MemberSpec) =>
     set((p) => ({ ...p, members: p.members.map((x) => (x.id === m.id ? m : x)) }));
 
-  function openFile(f: File) {
+  function openFile(f: File, h?: FileHandle) {
     f.text().then((text) => {
       const r = parseProject(text);
       if (!r.ok) {
@@ -385,6 +455,8 @@ function Index() {
         return;
       }
       if (!load(r.project, "")) return;
+      handle.current = h;
+      setDialog(undefined);
       setMessage(
         r.warnings.length
           ? {
@@ -396,13 +468,37 @@ function Index() {
     });
   }
 
-  function saveProject() {
-    const name = fileNameFor(project);
-    saveFile(name, serializeProject(project), "application/json").then((o) => {
-      if (o === "saved" || o === "zipped") saved.current = project;
-      setMessage(saveMessage(name, o));
-    });
+  async function chooseFile() {
+    const r = await openFromFile();
+    if (r === false) fileRef.current?.click();
+    else if (r) openFile(r.file, r.handle);
   }
+
+  /** false: not saved */
+  async function saveProject(as = false) {
+    const name = fileNameFor(project);
+    const r = await saveToFile(as ? undefined : handle.current, name, serializeProject(project));
+    if (r.outcome === "saved" || r.outcome === "zipped") {
+      saved.current = project;
+      handle.current = r.handle;
+      dropUnsaved(unsavedKey.current);
+      setHistTick((n) => n + 1);
+    }
+    setMessage(saveMessage(r.handle?.name ?? name, r.outcome));
+    return saved.current === project;
+  }
+  // "Save" of the desktop program's question when the window is closed
+  (globalThis as { saveHouseCalc?: () => Promise<boolean> }).saveHouseCalc = saveProject;
+
+  const openSample = (x: (typeof EXAMPLES)[number]) => {
+    setMessage({ tone: "info", text: `Building ${x.label}…` });
+    // the message first: a drawn house takes a few seconds
+    setTimeout(() => {
+      if (!load(x.make(), x.text, x.model ? null : undefined)) return;
+      setDialog(undefined);
+      if (x.model) setMode("model");
+    }, 30);
+  };
 
   function printBlocked(): boolean {
     const errors = [...design.outcomes.values()].filter((o) => o.error);
@@ -512,24 +608,28 @@ function Index() {
     if (printBlocked() || exporting) return;
     const name = reportFileName(deferred, kind);
     setExporting(kind);
-    setMessage({ tone: "info", text: `Preparing ${name} (${reportEntries.length} sheets)…` });
+    setMessage({ tone: "info", text: `Preparing ${name}…` });
     try {
-      const data =
+      const { data, pages } =
         kind === "pdf"
           ? await (await import("@/lib/pdfExport")).reportPdf(deferred, design, reportEntries)
-          : await (await import("@/lib/docxExport")).reportDocx(deferred, design, reportEntries);
+          : {
+              data: await (await import("@/lib/docxExport")).reportDocx(deferred, design, reportEntries),
+              pages: undefined,
+            };
       const mime =
         kind === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       const o = await saveFile(name, data, mime);
+      const saved = saveMessage(name, o);
       setMessage(
         o === "unavailable"
           ? {
               tone: "error",
               text: `This view cannot save files — open HouseCalc from a regular web host to export ${name}.`,
             }
-          : o === "saved"
-            ? withOpen(saveMessage(name, o))
-            : saveMessage(name, o),
+          : o === "saved" || typeof o === "object"
+            ? withOpen({ ...saved, text: pages ? `${saved.text.replace(/\.$/, "")} (${pages} pages).` : saved.text })
+            : saved,
       );
     } catch (e) {
       setMessage({ tone: "error", text: `Could not export ${name}: ${e instanceof Error ? e.message : String(e)}` });
@@ -556,10 +656,7 @@ function Index() {
   const views: [Mode, string][] = [
     ["model", "3D model"],
     ["sheet", "Calculation sheet"],
-    [
-      "package",
-      `${{ full: "Full package", typical: "Typical package", summary: "Summary report" }[format]} (${reportEntries.length})`,
-    ],
+    ["package", `${{ full: "Full package", typical: "Typical package", summary: "Summary report" }[format]}`],
     ["plans", "Drawings"],
   ];
   const panelCommand = (k: Panel, icon: LucideIcon, label: string, Button = Command) => (
@@ -571,76 +668,137 @@ function Index() {
       onClick={() => openPanel(k)}
     />
   );
+  const runCommands = (
+    <>
+      <Command
+        icon={Play}
+        label="Run analysis"
+        title="Design and check every member, solve the 3D frame and write the output file (F5)"
+        disabled={!project.members.length}
+        onClick={() => setDialog("analysis")}
+      />
+      <Command
+        icon={ScrollText}
+        label="Output file"
+        title={ran ? "The output file of the last analysis" : "Run the analysis first"}
+        disabled={!ran}
+        onClick={() => setDialog("output")}
+      />
+    </>
+  );
   const duplicate = (m: MemberSpec) => {
     const c = duplicateMember(project, m);
     set((p) => ({ ...p, members: [...p.members, c] }));
     selectMember(c.id);
   };
-  const quick = "rounded p-1 hover:bg-white/15 disabled:opacity-35 disabled:hover:bg-transparent";
-  const dockBtn = (on: boolean) =>
-    `rounded p-1 ${on ? "bg-primary/12 text-primary" : "text-muted-foreground hover:bg-muted"}`;
+  const showBottom = (k: typeof bottomTab) => {
+    setBottomTab(k);
+    setDocks((d) => ({ ...d, bottom: true }));
+  };
+  keys.current = {
+    undo,
+    redo,
+    save: () => void saveProject(),
+    open: () => void chooseFile(),
+    new: () => setDialog("new"),
+    run: () => setDialog("analysis"),
+  };
+  const changed = project !== saved.current;
+  const title = `${project.info.name || "Untitled"}${changed ? "*" : ""}`;
+  useEffect(() => {
+    document.title = `${title} - HouseCalc`;
+  }, [title]);
+  const EXPORTS = [
+    ["std", "Export to STAAD.Pro", "STAAD.Pro input file (.std)"],
+    ["e2k", "Export to ETABS", "ETABS text file (.e2k)"],
+    ["s2k", "Export to SAP2000", "SAP2000 text file (.s2k)"],
+  ] as const;
+  const quick = "app-no-drag px-1.5 hover:bg-black/10 disabled:opacity-35 disabled:hover:bg-transparent";
+  const dockBtn = (on: boolean) => `p-1 ${on ? "bg-[#cfe3fa] text-primary" : "text-muted-foreground hover:bg-white"}`;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground print:block print:h-auto print:overflow-visible print:bg-white">
       <header className="no-print shrink-0">
-        <div className="flex h-9 items-center gap-3 bg-[#16243a] px-3 text-slate-100">
-          <Box className="h-4 w-4 text-sky-400" aria-hidden />
-          <h1 className="text-sm font-semibold tracking-tight">HouseCalc</h1>
-          <span className="flex items-center gap-0.5 border-l border-white/20 pl-2">
-            <button
-              type="button"
-              className={quick}
-              onClick={saveProject}
-              title="Save project file"
-              aria-label="Save project file"
-            >
-              <Save className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              className={quick}
-              disabled={!hist.current.past.length}
-              onClick={undo}
-              title="Undo (Ctrl+Z)"
-              aria-label="Undo"
-            >
-              <Undo2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              className={quick}
-              disabled={!hist.current.future.length}
-              onClick={redo}
-              title="Redo (Ctrl+Y)"
-              aria-label="Redo"
-            >
-              <Redo2 className="h-4 w-4" />
-            </button>
+        {/* the title bar of the window: in the desktop program it is drawn here, beside the window's own buttons */}
+        <div className="title-bar flex h-8 items-stretch bg-[#e4e7eb]">
+          <span className="flex items-center gap-1.5 pl-2.5 pr-2">
+            <Box className="h-4 w-4 fill-[#d9e6f5] text-[#1f4e87]" aria-hidden />
+            <h1 className="sr-only">HouseCalc</h1>
           </span>
-          <span className="min-w-0 flex-1 truncate text-center text-xs text-slate-300">
-            {[project.info.name, project.info.address].filter(Boolean).join(" — ") || "Untitled project"}
+          {(
+            [
+              [FilePlus2, "New (Ctrl+N)", () => setDialog("new"), false],
+              [FolderOpen, "Open (Ctrl+O)", () => void chooseFile(), false],
+              [Save, "Save project file", () => void saveProject(), false],
+              [Undo2, "Undo", undo, !hist.current.past.length],
+              [Redo2, "Redo", redo, !hist.current.future.length],
+              [Play, "Run analysis (F5)", () => setDialog("analysis"), !project.members.length],
+            ] as const
+          ).map(([Icon, label, onClick, disabled]) => (
+            <button
+              key={label}
+              type="button"
+              className={quick}
+              title={
+                { Undo: "Undo (Ctrl+Z)", Redo: "Redo (Ctrl+Y)", "Save project file": "Save (Ctrl+S)" }[
+                  label as string
+                ] ?? label
+              }
+              aria-label={label}
+              disabled={disabled}
+              onClick={onClick}
+            >
+              <Icon className="h-4 w-4" strokeWidth={1.6} aria-hidden />
+            </button>
+          ))}
+          <span className="flex min-w-0 flex-1 items-center justify-center px-3 text-xs">
+            <span className="truncate">{title} - HouseCalc</span>
           </span>
-          <span className="hidden text-[11px] text-slate-400 md:inline">Structural analysis &amp; design</span>
         </div>
-        <RibbonTabs
-          tabs={[
-            ["home", "Home"],
-            ["model", "Model"],
-            ["loads", "Loads & criteria"],
-            ["analysis", "Analysis & design"],
-            ["report", "Report"],
-            ["drawings", "Drawings"],
-          ]}
-          tab={ribbon}
-          onTab={(k) => {
-            setRibbon(k);
-            tools.setEditing(k === "model");
-            if (k === "model") setMode("model");
-            if (k === "report") setMode("package");
-            if (k === "drawings") setMode("plans");
-          }}
-        />
-        <div className="flex h-[86px] items-stretch overflow-x-auto border-b border-border bg-card py-1.5">
+        <div className="flex h-7 items-stretch bg-[#e4e7eb]">
+          <FileMenu
+            entries={[
+              { icon: FilePlus2, label: "New project…", keys: "Ctrl+N", onClick: () => setDialog("new") },
+              { icon: FolderOpen, label: "Open…", keys: "Ctrl+O", onClick: () => void chooseFile() },
+              { icon: Save, label: "Save", keys: "Ctrl+S", onClick: () => void saveProject() },
+              { icon: Save, label: "Save as…", onClick: () => void saveProject(true) },
+              { icon: History, label: "Recovery Manager…", onClick: () => setDialog("recovery") },
+              { heading: "Exchange" },
+              { icon: Import, label: "Import STAAD.Pro or ETABS…", onClick: () => setDialog("importModel") },
+              ...EXPORTS.map(([k, label]) => ({ icon: FileUp, label: `${label}…`, onClick: () => exportModel(k) })),
+              { icon: FileInput, label: "Fill from input sheet (.md)…", onClick: () => setMdDialog("import") },
+              { icon: FileOutput, label: "Export input sheet (.md)…", onClick: () => setMdDialog("export") },
+              { heading: "Report" },
+              { icon: FileDown, label: "Export PDF…", onClick: () => void exportReport("pdf") },
+              { icon: Printer, label: "Print…", onClick: handlePrint },
+              { heading: "Sample projects" },
+              ...EXAMPLES.map((x) => ({ icon: Building2, label: x.label, onClick: () => openSample(x) })),
+            ]}
+          />
+          <RibbonTabs
+            tabs={[
+              ["home", "Home"],
+              ["model", "Model"],
+              ["loads", "Loads & criteria"],
+              ["analysis", "Analysis & design"],
+              ["report", "Report"],
+              ["drawings", "Drawings"],
+            ]}
+            tab={ribbon}
+            onTab={(k) => {
+              setRibbon(k);
+              tools.setEditing(k === "model");
+              if (k === "model") setMode("model");
+              if (k === "report") setMode("package");
+              if (k === "drawings") setMode("plans");
+            }}
+          />
+        </div>
+        {/* wider than a small window: the wheel moves it sideways */}
+        <div
+          className="flex h-[84px] items-stretch overflow-x-auto overflow-y-hidden border-b border-[#b9c1cb] bg-card py-1 [scrollbar-width:none]"
+          onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}
+        >
           {ribbon === "home" ? (
             <>
               <RibbonGroup name="Project">
@@ -650,8 +808,8 @@ function Index() {
                   title="New project: name, grid and stories, with your office defaults"
                   onClick={() => setDialog("new")}
                 />
-                <Command icon={FolderOpen} label="Open…" onClick={() => fileRef.current?.click()} />
-                <Command icon={Save} label="Save" onClick={saveProject} />
+                <Command icon={FolderOpen} label="Open…" onClick={() => void chooseFile()} />
+                <Command icon={Save} label="Save" onClick={() => void saveProject()} />
               </RibbonGroup>
               <RibbonGroup name="STAAD.Pro · ETABS · SAP2000">
                 <Command
@@ -661,13 +819,7 @@ function Index() {
                   onClick={() => setDialog("importModel")}
                 />
                 <Stack>
-                  {(
-                    [
-                      ["std", "Export to STAAD.Pro", "STAAD.Pro input file (.std)"],
-                      ["e2k", "Export to ETABS", "ETABS text file (.e2k)"],
-                      ["s2k", "Export to SAP2000", "SAP2000 text file (.s2k)"],
-                    ] as const
-                  ).map(([k, label, title]) => (
+                  {EXPORTS.map(([k, label, title]) => (
                     <SmallCommand
                       key={k}
                       icon={FileUp}
@@ -696,29 +848,7 @@ function Index() {
                   onClick={() => setMdDialog("export")}
                 />
               </RibbonGroup>
-              <RibbonGroup name="Sample projects">
-                {[EXAMPLES.slice(0, 3), EXAMPLES.slice(3, 6), EXAMPLES.slice(6)].map((col, i) => (
-                  <Stack key={i}>
-                    {col.map((x) => (
-                      <SmallCommand
-                        key={x.label}
-                        icon={Building2}
-                        label={x.label}
-                        title={x.title}
-                        onClick={() => {
-                          setMessage({ tone: "info", text: `Building ${x.label}…` });
-                          // the message first: a drawn house takes a few seconds
-                          setTimeout(() => {
-                            const p = x.make();
-                            load(p, x.text, x.model ? null : undefined);
-                            if (x.model) setMode("model");
-                          }, 30);
-                        }}
-                      />
-                    ))}
-                  </Stack>
-                ))}
-              </RibbonGroup>
+              <RibbonGroup name="Analysis">{runCommands}</RibbonGroup>
               <RibbonGroup name="Settings">
                 {panelCommand("project", ClipboardList, "Project info")}
                 {panelCommand("office", Briefcase, "Office defaults")}
@@ -759,26 +889,21 @@ function Index() {
             </>
           ) : ribbon === "analysis" ? (
             <>
+              <RibbonGroup name="Analysis">{runCommands}</RibbonGroup>
               <RibbonGroup name="Results">
                 <Command
                   icon={Table2}
                   label="Member results"
                   title="Every member with D/C, moment and shear under its governing combination, and deflection"
                   on={docks.bottom && bottomTab === "results"}
-                  onClick={() => {
-                    setBottomTab("results");
-                    setDocks((d) => ({ ...d, bottom: true }));
-                  }}
+                  onClick={() => showBottom("results")}
                 />
                 <Command
                   icon={ShieldCheck}
                   label={`Validation (${validation.length})`}
                   title="Failing checks, errors and items to verify"
                   on={docks.bottom && bottomTab === "validation"}
-                  onClick={() => {
-                    setBottomTab("validation");
-                    setDocks((d) => ({ ...d, bottom: true }));
-                  }}
+                  onClick={() => showBottom("validation")}
                 />
                 <Command
                   icon={Box}
@@ -943,7 +1068,7 @@ function Index() {
         {message ? (
           <div
             role="status"
-            className={`flex items-center gap-2 border-b px-3 py-1 text-xs ${message.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-border bg-sky-50 text-slate-700"}`}
+            className={`flex items-center gap-2 border-b px-3 py-1 text-xs ${message.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-border bg-[#fffbe6] text-slate-800"}`}
           >
             <span className="flex-1">{message.text}</span>
             <button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => setMessage(undefined)}>
@@ -963,6 +1088,69 @@ function Index() {
           }}
         />
       </header>
+      {dialog === "start" ? (
+        <StartWindow
+          samples={EXAMPLES.map((x) => ({ label: x.label, title: x.title, open: () => openSample(x) }))}
+          unsaved={unsaved}
+          onNew={() => setDialog("new")}
+          onOpen={() => void chooseFile()}
+          onImport={() => setDialog("importModel")}
+          onRecovery={() => setDialog("recovery")}
+          onClose={() => setDialog(undefined)}
+        />
+      ) : null}
+      {dialog === "recovery" ? (
+        <RecoveryManager
+          current={unsavedKey.current}
+          onRecover={(u, text) => {
+            const r = parseProject(text);
+            if (!r.ok)
+              return `This version cannot open it: ${r.errors.join("; ")}. Save it to a file, so that nothing is lost.`;
+            if (!load(r.project, `${u.name} recovered. Save it to a file to keep it.`)) return undefined;
+            // it stays where it was kept until it is saved
+            unsavedKey.current = u.key;
+            saved.current = undefined;
+            setDialog(undefined);
+            return undefined;
+          }}
+          onMessage={setMessage}
+          onClose={() => {
+            setUnsaved(unsavedProjects().filter((u) => u.key !== unsavedKey.current).length);
+            // at the start, then how to begin
+            setDialog(openNo || project !== saved.current ? undefined : "start");
+          }}
+        />
+      ) : null}
+      {dialog === "analysis" ? (
+        <AnalysisWindow
+          project={project}
+          onDone={(run) => {
+            // the frame is solved: the 3D view and the report take it
+            if (run.frame && deferred === project) keepFrame(project, design, run.frame);
+            setRan({ p: project, run });
+          }}
+          onClose={() => setDialog(undefined)}
+          onSelect={(id) => {
+            setDialog(undefined);
+            showBottom("messages");
+            selectMember(id);
+          }}
+          onOutput={() => setDialog("output")}
+          onResults={() => {
+            setDialog(undefined);
+            showBottom("results");
+          }}
+        />
+      ) : null}
+      {dialog === "output" && ran ? (
+        <OutputWindow
+          output={ran.run.output}
+          name={`${jobFileName(ran.p)}-output.txt`}
+          old={ran.p !== project}
+          onMessage={setMessage}
+          onClose={() => setDialog(undefined)}
+        />
+      ) : null}
       {dialog === "new" ? (
         <NewProjectDialog
           onClose={() => setDialog(undefined)}
@@ -1005,7 +1193,12 @@ function Index() {
       ) : null}
       {mdDialog === "export" ? <MarkdownExportDialog project={project} onClose={() => setMdDialog(undefined)} /> : null}
 
-      <div className="relative flex min-h-0 flex-1 print:block">
+      <div className={`relative flex min-h-0 flex-1 print:block ${busy ? "updating" : ""}`} aria-busy={busy}>
+        {opening ? (
+          <div role="status" className="absolute inset-0 z-40 flex items-center justify-center bg-background text-sm">
+            Opening {project.info.name || "the project"}: analyzing {project.members.length} members…
+          </div>
+        ) : null}
         {docks.left ? (
           <aside className="no-print flex w-[320px] shrink-0 flex-col border-r border-border bg-card max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:z-30 max-lg:shadow-xl">
             <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border bg-muted px-2">
@@ -1086,7 +1279,7 @@ function Index() {
         ) : null}
 
         <div className="flex min-w-0 flex-1 flex-col print:block">
-          <div className="no-print flex h-8 shrink-0 items-stretch gap-1 border-b border-border bg-muted px-1">
+          <div className="no-print flex min-h-8 shrink-0 flex-wrap items-stretch gap-1 border-b border-border bg-muted px-1">
             <button
               type="button"
               className={`${dockBtn(docks.left)} self-center`}
@@ -1102,7 +1295,7 @@ function Index() {
                 key={k}
                 type="button"
                 aria-pressed={mode === k}
-                className={`whitespace-nowrap border-b-2 px-3 text-xs ${mode === k ? "border-primary bg-card font-semibold" : "border-transparent hover:bg-card/60"}`}
+                className={`h-8 whitespace-nowrap border-b-2 px-3 text-xs ${mode === k ? "border-primary bg-card font-semibold" : "border-transparent hover:bg-card/60"}`}
                 onClick={() => setMode(k)}
               >
                 {name}
@@ -1154,38 +1347,40 @@ function Index() {
             className={`min-h-0 flex-1 print:overflow-visible ${mode === "model" || mode === "plans" ? "" : "overflow-auto bg-[#dfe3e9] p-6 print:bg-white print:p-0"}`}
           >
             <div className={`report-preview ${mode === "model" || mode === "plans" ? "h-full" : ""}`}>
-              {mode === "model" ? (
-                <ModelView
-                  key={openNo}
-                  project={deferred}
-                  design={design}
-                  activeId={activeId}
-                  onSelect={(id) => {
-                    setActiveId(id);
-                    setSheetKey(`m-${id}`);
-                  }}
-                  onProperties={() => setDocks((d) => ({ ...d, right: true }))}
-                  onProject={set}
-                  tools={tools}
-                  onEditing={(on) => {
-                    tools.setEditing(on);
-                    if (on) setRibbon("model");
-                  }}
-                />
-              ) : mode === "plans" ? (
-                <PlanSheets
-                  project={deferred}
-                  design={design}
-                  info={info}
-                  onProject={set}
-                  entries={entries}
-                  onExport={(kind) => void exportSet("set", kind)}
-                />
-              ) : mode === "package" ? (
-                <ReportPackage project={deferred} design={design} entries={reportEntries} />
-              ) : entry ? (
-                <SheetView project={deferred} design={design} entries={entries} entry={entry} />
-              ) : null}
+              <CrashGuard on={[deferred, mode, sheetKey]}>
+                {mode === "model" ? (
+                  <ModelView
+                    key={openNo}
+                    project={deferred}
+                    design={design}
+                    activeId={activeId}
+                    onSelect={(id) => {
+                      setActiveId(id);
+                      setSheetKey(`m-${id}`);
+                    }}
+                    onProperties={() => setDocks((d) => ({ ...d, right: true }))}
+                    onProject={set}
+                    tools={tools}
+                    onEditing={(on) => {
+                      tools.setEditing(on);
+                      if (on) setRibbon("model");
+                    }}
+                  />
+                ) : mode === "plans" ? (
+                  <PlanSheets
+                    project={deferred}
+                    design={design}
+                    info={info}
+                    onProject={set}
+                    entries={entries}
+                    onExport={(kind) => void exportSet("set", kind)}
+                  />
+                ) : mode === "package" ? (
+                  <LivePackage project={deferred} design={design} entries={reportEntries} />
+                ) : entry ? (
+                  <SheetView project={deferred} design={design} entries={entries} entry={entry} />
+                ) : null}
+              </CrashGuard>
             </div>
           </main>
           {docks.bottom ? (
@@ -1195,6 +1390,14 @@ function Index() {
                   [
                     ["results", "Member results"],
                     ["validation", `Validation (${validation.length})`],
+                    ...(ran
+                      ? [
+                          [
+                            "messages",
+                            `Analysis messages (${ran.run.messages.length})${ran.p === project ? "" : ", before the last changes"}`,
+                          ] as const,
+                        ]
+                      : []),
                   ] as const
                 ).map(([k, name]) => (
                   <button
@@ -1217,7 +1420,9 @@ function Index() {
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-auto">
-                {bottomTab === "results" ? (
+                {bottomTab === "messages" && ran ? (
+                  <MessageList messages={ran.run.messages} onSelect={selectMember} />
+                ) : bottomTab !== "validation" ? (
                   <ResultsTable design={design} activeId={activeId} onSelect={selectMember} />
                 ) : (
                   <ValidationPanel items={validation} onSelect={selectMember} />
@@ -1254,7 +1459,7 @@ function Index() {
           </aside>
         ) : null}
       </div>
-      <StatusBar design={design} cycle={cycle} busy={deferred !== project} />
+      <StatusBar design={design} cycle={cycle} busy={busy} />
     </div>
   );
 }

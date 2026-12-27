@@ -585,7 +585,7 @@ export const shearWallSpecSchema = z.object({
     .optional(),
   /** force transfer around one opening (FTAO) */
   opening: z.object({ L1: pos, Lo: pos, L2: pos, ha: pos, hb: nonneg, strapId: z.string().optional() }).optional(),
-  /** perforated shear wall (SDPWS 4.3.3.5): full-height segments with the openings between them */
+  /** perforated shear wall (SDPWS 4.3.2.3): full-height segments with the openings between them */
   perforated: z
     .object({ segments: z.array(pos).min(2), openings: z.array(z.object({ width: pos, height: pos })).min(1) })
     .optional(),
@@ -1943,6 +1943,8 @@ export const projectSchema = z.object({
   frameReport: z.boolean().optional(),
   /** 3D frame: footings on soil springs (absent: rigid supports) */
   footingSprings: z.boolean().optional(),
+  /** 3D frame: concrete beams and columns cast together (absent: beams pinned on the columns) */
+  rigidConcrete: z.boolean().optional(),
   /** print the 3D structural model sheet (absent / true: when the project has members placed on plan) */
   modelReport: z.boolean().optional(),
   /** print the building lateral analysis (3D rigid-diaphragm model: modal, drift, P-delta) in the package */

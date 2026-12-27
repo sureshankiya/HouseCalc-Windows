@@ -824,7 +824,7 @@ function stronger(p: Project, id: string): string {
  * footing under two shear walls of a line
  */
 function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>): Project {
-  for (let pass = 0; pass < 16; pass++) {
+  for (let pass = 0; pass < 24; pass++) {
     const d = designProject(p);
     let changed = false;
     p = {
@@ -929,6 +929,7 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
           // a built-up end post one ply wider keeps the wall's stud size
           else if (fails(/^End post/) && m.endPost.plies < 5)
             next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };
+          else if (fails(/^End post/) && m.stud.grade === "No.2") next = { ...m, stud: { ...m.stud, grade: "No.1" } };
           else if (fails(/^Sill anchor/) && sp) next = { ...m, sill: { ...m.sill, spacing: sp } };
           else if (fails(/shear|drift|deflection/i) && !fails(/^Sill anchor/))
             next = en

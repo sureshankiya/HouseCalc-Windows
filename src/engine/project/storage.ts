@@ -1,5 +1,5 @@
 /**
- * Save / open project files (JSON) and per-browser autosave. Opening a file
+ * Save / open project files (JSON) and per-browser office settings. Opening a file
  * validates it against the schema and reports the first problems found.
  * Browser storage is a convenience only: it can be unavailable, so every
  * access is guarded and the app works without it.
@@ -10,7 +10,6 @@ import { z } from "zod";
 import { projectSchema, type Project } from "./schema";
 
 export const FILE_EXT = ".housecalc.json";
-const AUTOSAVE_KEY = "housecalc:autosave:v1";
 
 /** The file records the engine / data-library versions and fingerprints it was saved with. */
 export function serializeProject(p: Project): string {
@@ -38,26 +37,6 @@ export function parseProject(text: string): ParseOutcome {
 export function fileNameFor(p: Project): string {
   const base = (p.info.jobRef || p.info.name || "project").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
   return `${base || "project"}${FILE_EXT}`;
-}
-
-export function saveLocal(p: Project): boolean {
-  try {
-    window.localStorage.setItem(AUTOSAVE_KEY, serializeProject(p));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function loadLocal(): Project | undefined {
-  try {
-    const text = window.localStorage.getItem(AUTOSAVE_KEY);
-    if (!text) return undefined;
-    const r = parseProject(text);
-    return r.ok ? r.project : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /* ---------------------------------------------------------------- office defaults and jurisdiction presets */

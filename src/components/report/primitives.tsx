@@ -36,6 +36,8 @@ export const RefsContext = createContext<(s: string) => string>((s) => s);
 export const CoversContext = createContext("");
 /** page numbers are being laid out (PDF): the contents list has a page column, filled once the pages are known */
 export const PagedContext = createContext(false);
+/** drawn in the program's window, not for print or a file: what takes long may come a little later */
+export const LiveContext = createContext(false);
 /** member notes by result id and the note box colour (project settings) */
 export const NotesContext = createContext<{ byId: Record<string, string>; color: string }>({ byId: {}, color: "#000" });
 
@@ -136,7 +138,7 @@ export interface TitleFields {
 
 export function TitleBlock({ f }: { f: TitleFields }) {
   const final = useFinal();
-  const cell = (label: string, value: string, colSpan = 1) => (
+  const cell = (label: string, value: React.ReactNode, colSpan = 1) => (
     <td className="border border-black px-2 py-[2px] align-top" colSpan={colSpan}>
       <div className="text-[7pt] leading-tight text-black">{label}</div>
       <div className="text-[9pt] font-bold leading-tight text-black">{value || "\u00a0"}</div>
@@ -172,7 +174,11 @@ export function TitleBlock({ f }: { f: TitleFields }) {
         </tr>
         <tr>
           {cell("Section", f.section, 4)}
-          {cell(final ? "Sheet no." : "Sheet no./rev.", final ? f.sheet : `${f.sheet} / ${f.revision}`, 2)}
+          {cell(
+            final ? "Sheet no." : "Sheet no./rev.",
+            <span data-sheet-no={f.sheet}>{final ? f.sheet : `${f.sheet} / ${f.revision}`}</span>,
+            2,
+          )}
         </tr>
         <tr>
           {cell("Calc. by", f.preparedBy)}

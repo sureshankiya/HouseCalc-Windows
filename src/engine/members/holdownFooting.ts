@@ -266,7 +266,8 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
   let phiMn: number;
   let d: number | undefined;
   const plain = !f.longitudinal || f.longitudinal.top === 0;
-  if (plain) phiMn = plainFlexure(f.fc, (f.B * 12 * f.h ** 2) / 6) / 12;
+  if (plain)
+    phiMn = plainFlexure(f.fc, (f.B * 12 * (f.h - 2) ** 2) / 6) / 12; // 2 in. less, cast on soil (14.5.1.7)
   else {
     const b = bar(f.longitudinal!.size);
     d = f.h - f.cover - b.d / 2;

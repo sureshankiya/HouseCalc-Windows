@@ -5,23 +5,24 @@
  *
  * Checks:
  *  - unit shear vs v_s / 2.0 (seismic) and v_w / 2.0 (wind), aspect-ratio factor
- *    1.25 − 0.125 h/b_s for WSP walls with h/b_s > 2 (SDPWS-2021 4.3.3.2); two-sided walls:
- *    same material added, dissimilar materials max(2 × smaller, larger) (4.3.3.2)
- *  - aspect ratio limit (Table 4.3.4)
+ *    1.25 − 0.125 h/b_s for WSP walls with h/b_s > 2 (SDPWS-2021 4.3.3.2), or 2 b_s / h where the line
+ *    force is shared by capacity between different walls (4.3.5.5.1 exception 1); two-sided walls:
+ *    same material added, dissimilar materials max(2 × smaller, larger) (4.3.5.4)
+ *  - framing of a lower specific gravity, 10d nails with a hold-down on the end post (Table 4.3A footnotes 3, 10)
+ *  - aspect ratio limit (Table 4.3.3)
  *  - chord forces: overturning T and C for every ASCE 7 §2.4 lateral combination;
  *    end-post tension (NDS 3.8, net area) and compression with C_P (NDS 3.7)
  *  - hold-down device (catalogue allowable tension) incl. uplift from a wall stacked above
  *  - hold-down anchor in concrete, strength level (ACI 318-19 Ch. 17), seismic Ω0 option
  *  - sill anchor bolts: NDS 12.3 bolt in the sill, ACI 318 breakout parallel to the edge
- *  - FTAO walls (one opening, SDPWS 4.3.5.2, rational analysis by the Diekmann method):
+ *  - FTAO walls (one opening, SDPWS 4.3.2.2, rational analysis by the Diekmann method):
  *    pier unit shear v_p = V / (L1 + L2); hold-down H = V h / L; unit shear above and below the
  *    opening v_ab = H / (h_a + h_b); strap force at the opening corners F = (v_p − v) L_i;
  *    pier aspect h_o / L_i ≤ 3.5 and L_i ≥ 2 ft; aspect factor on the piers
- *  - perforated shear walls (SDPWS-2021 4.3.3.5): C_o = r / (3 − 2r) × L_tot / ΣL_i,
- *    r = 1 / (1 + A_o / (h ΣL_i)) (Eq. 4.3-5, 4.3-6); v_max = V / (C_o ΣL_i) (Eq. 4.3-9) on the
- *    aspect-adjusted segment lengths; chord T = C = V h / (C_o ΣL_i) (Eq. 4.3-8); uplift between
- *    hold-downs t = v_max (4.3.6.4.2.2); nominal shear limits (4.3.5.3); deflection with v_max and
- *    b = ΣL_i divided by C_o (4.3.2.2)
+ *  - perforated shear walls (SDPWS-2021 4.3.2.3): C_o = A_wall / (3 A_o + A_fhs) ≤ 1 (Eq. 4.3-6);
+ *    v_max = V / (C_o Σb_i) (Eq. 4.3-9) and chords T = C = V h / (C_o Σb_i) (Eq. 4.3-8), Σb_i with the
+ *    segments over 2:1 multiplied by 2 b_i / h (4.3.3.4); uplift between hold-downs t = v_max
+ *    (4.3.6.4.2.1); nominal shear limit (4.3.2.3(4)); deflection with v_max and b = Σb_i (4.3.4.2)
  *  - seismic drift: SDPWS Eq. 4.3-1 δ_sw at strength level, δ_x = C_d δ_xe / I_e (ASCE 7
  *    Eq. 12.8-15) vs Δ_a (Table 12.12-1); wind deflection at a service factor
  */
@@ -39,7 +40,7 @@ import {
 } from "../design/anchors";
 import { designColumn, type ColumnResult } from "../design/column";
 import { governingCheck, resolveWood, type Check, type ResolvedWood } from "../design/wood";
-import { aspectFactor, panel1532Shear, sideValues, type SheathingRow } from "../data/sdpws";
+import { aspectFactor, gravityFactor, panel1532Shear, sideValues, type SheathingRow } from "../data/sdpws";
 import { type HardwareItem } from "../data/hardware";
 import type { Grade, Species } from "../data/sawn";
 import { SPECIFIC_GRAVITY } from "../data/sawn";
@@ -152,24 +153,25 @@ export interface ShearWallInput {
 }
 
 export interface PswResult {
-  segments: Array<{ L: number; aspect: number; Car: number }>;
+  /** f: 2 L / h over 2:1 (4.3.3.4) */
+  segments: Array<{ L: number; aspect: number; f: number }>;
   openings: Array<{ width: number; height: number }>;
   sumL: number;
   sumLadj: number;
   Ao: number;
-  r: number;
   Co: number;
-  /** nominal unit shear limit per 4.3.5.3, plf (seismic / wind) */
-  limit: { s: number; w: number };
+  /** limit of the nominal unit shear v_n, one or two sides, plf (4.3.2.3(4)) */
+  limit: number;
   /** uplift between hold-downs t = v_max, ASD plf */
   t: { s: number; w: number };
 }
 
-/** SDPWS-2021 Eq. 4.3-5 / 4.3-6: opening adjustment factor C_o. */
-export function perforatedCo(Ltot: number, h: number, sumL: number, Ao: number): { r: number; Co: number } {
-  const r = 1 / (1 + Ao / (h * sumL));
-  return { r, Co: (r / (3 - 2 * r)) * (Ltot / sumL) };
-}
+/** SDPWS-2021 Eq. 4.3-6: opening adjustment factor C_o = A_wall / (3 A_o + A_fhs) ≤ 1, on the actual lengths. */
+export const perforatedCo = (Ltot: number, h: number, sumL: number, Ao: number) =>
+  Math.min(1, (Ltot * h) / (3 * Ao + h * sumL));
+
+/** Factor 2 b / h on walls over 2:1 (4.3.3.4 perforated wall segments; 4.3.5.5.1 exception 1 walls sharing a line). */
+const twoBoverH = (hOverB: number) => (hOverB > 2 ? 2 / hOverB : 1);
 
 export interface FtaoResult {
   L1: number;
@@ -205,6 +207,11 @@ export interface ShearWallDemand {
   driftFactor: number;
   seismicSDC: string;
   /**
+   * the other walls of the line: "equal" the same as this one, "similar" of other lengths or nailing, "mixed" of
+   * another material or prefabricated; none: the only wall
+   */
+  mates?: "equal" | "similar" | "mixed";
+  /**
    * a wall at an angle to X and Y (degrees from X): the lines it works along, its share of each, the cosine between
    * them and the force along the wall from each, lb; `spring`: the force a rigid diaphragm gives it
    */
@@ -234,7 +241,16 @@ export interface ShearWallResult extends MemberResultBase {
   kind: "shearWall";
   input: ShearWallInput;
   demand: ShearWallDemand;
-  sides: Array<{ row: SheathingRow; vs: number; vw: number; Ga: number; spacing: number; override: boolean }>;
+  sides: Array<{
+    row: SheathingRow;
+    vs: number;
+    vw: number;
+    Ga: number;
+    spacing: number;
+    override: boolean;
+    /** reductions already in v_s and v_w (Table 4.3A footnotes 3, 10) */
+    factors: Array<{ f: number; why: string }>;
+  }>;
   vsc: number;
   vwc: number;
   /** wind: WSP + gypsum wallboard on opposite faces combined additively (SDPWS-2021 4.3.5.4.2 exception) */
@@ -317,9 +333,9 @@ function combineSides(sides: Array<{ row: SheathingRow; vs: number; vw: number; 
     return { vsc: a.vs, vwc: a.vw, Gac: a.Ga, windSum: false, asdS: allow(a), rule: "single" as const };
   }
   const [a, b] = sides;
-  const Gac = a.Ga + b.Ga;
   const same = a.row.key === b.row.key && a.vs === b.vs;
-  if (same)
+  if (same) {
+    const Gac = a.Ga + b.Ga;
     return {
       vsc: a.vs + b.vs,
       vwc: a.vw + b.vw,
@@ -328,12 +344,18 @@ function combineSides(sides: Array<{ row: SheathingRow; vs: number; vw: number; 
       asdS: (a.vs + b.vs) / seismicAsdDivisor(a.row),
       rule: "same" as const,
     };
-  if (a.row.family === b.row.family && a.row.table === b.row.table) {
+  }
+  if (a.row.family === b.row.family && isParticleboard(a.row) === isParticleboard(b.row)) {
+    const Gac = a.Ga + b.Ga;
     const vsc = Math.min(a.vs / a.Ga, b.vs / b.Ga) * Gac;
     const vwc = Math.min(a.vw / a.Ga, b.vw / b.Ga) * Gac;
     return { vsc, vwc, Gac, windSum: false, asdS: vsc / seismicAsdDivisor(a.row), rule: "kmin" as const };
   }
-  const wspGwb = (x: SheathingRow, y: SheathingRow) => x.table === "4.3A" && y.key.startsWith("GWB");
+  const wspGwb = (x: SheathingRow, y: SheathingRow) =>
+    x.family === "wsp" && !isParticleboard(x) && y.key.startsWith("GWB");
+  // stiffness that goes with the capacity used: twice the weaker side or the stronger side (v_w = v_n)
+  const [weak, strong] = a.vw <= b.vw ? [a, b] : [b, a];
+  const Gac = 2 * weak.vw >= strong.vw ? 2 * weak.Ga : strong.Ga;
   const windSum = wspGwb(a.row, b.row) || wspGwb(b.row, a.row);
   const aS = allow(a);
   const bS = allow(b);
@@ -347,12 +369,39 @@ function combineSides(sides: Array<{ row: SheathingRow; vs: number; vw: number; 
   };
 }
 
-/** Capacity weight used to share a wall line between its walls: allowable seismic capacity of the segment, lb. */
-export function shearWallWeight(s: Pick<ShearWallInput, "sides" | "b" | "h" | "opening" | "perforated">): number {
-  const sides = s.sides.map((x) => {
-    const v = sideValues(x.key, x.spacing);
-    return { ...v, vs: x.vsOverride ?? v.vs, vw: x.vsOverride ? Math.round((1.4 * x.vsOverride) / 5) * 5 : v.vw };
+const isParticleboard = (row: SheathingRow) => row.key.startsWith("PB");
+
+/** Nominal values of the sheathed sides, adjusted by the footnotes of Table 4.3A unless entered by the user. */
+function wallSides(s: Pick<ShearWallInput, "sides" | "stud" | "holdownId">) {
+  return s.sides.map((x) => {
+    const table = sideValues(x.key, x.spacing);
+    const { row } = table;
+    const alt = x.panel1532 ? panel1532Shear(x.key, x.spacing) : undefined;
+    if (x.panel1532 && !alt)
+      throw new Error(`${row.label}: no 15/32 in. row with the same nailing (SDPWS Table 4.3A footnote 2)`);
+    if (alt && s.stud.spacing > 16 && !x.key.endsWith("-across"))
+      throw new Error(`${row.label}: 15/32 in. values need studs at 16 in. o.c. or less, or panels across studs`);
+    if (row.maxStud && s.stud.spacing > row.maxStud)
+      throw new Error(`${row.label}: the values need studs at ${row.maxStud} in. o.c. or less (SDPWS Table 4.3C)`);
+    const G = SPECIFIC_GRAVITY[s.stud.species];
+    const factors: Array<{ f: number; why: string }> = [];
+    if (row.family === "wsp" && x.vsOverride === undefined) {
+      if (gravityFactor(G) < 1) factors.push({ f: gravityFactor(G), why: `${s.stud.species} framing, G = ${G}` });
+      if (!isParticleboard(row) && row.nail === "10d common" && s.holdownId)
+        factors.push({ f: 0.92, why: "10d common nails, hold-down on the inside face of the end post" });
+    }
+    const f = factors.reduce((a, y) => a * y.f, 1);
+    const vs = x.vsOverride ?? alt?.vs ?? table.vs;
+    const vw = row.family === "wsp" ? Math.round((1.4 * vs) / 5) * 5 : vs;
+    return { row, table, alt, factors, vs: vs * f, vw: vw * f, Ga: x.GaOverride ?? table.Ga, spacing: x.spacing, x };
   });
+}
+
+/** Capacity weight used to share a wall line between its walls: allowable seismic capacity of the segment, lb. */
+export function shearWallWeight(
+  s: Pick<ShearWallInput, "sides" | "stud" | "holdownId" | "b" | "h" | "opening" | "perforated">,
+): number {
+  const sides = wallSides(s);
   const { asdS } = combineSides(sides);
   const fam = sides.some((x) => x.row.family === "gypsum") ? "gypsum" : "wsp";
   if (s.opening) {
@@ -363,15 +412,15 @@ export function shearWallWeight(s: Pick<ShearWallInput, "sides" | "b" | "h" | "o
   if (s.perforated) {
     const { segments, openings } = s.perforated;
     const sumL = segments.reduce((a, L) => a + L, 0);
-    const { Co } = perforatedCo(
+    const Co = perforatedCo(
       s.b,
       s.h,
       sumL,
       openings.reduce((a, o) => a + o.width * o.height, 0),
     );
-    return asdS * Co * segments.reduce((a, L) => a + L * aspectFactor(fam, s.h / L), 0);
+    return asdS * Co * segments.reduce((a, L) => a + L * twoBoverH(s.h / L), 0);
   }
-  return asdS * aspectFactor(fam, s.h / s.b) * s.b;
+  return asdS * twoBoverH(s.h / s.b) * s.b;
 }
 
 export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: ShearWallDemand): ShearWallResult {
@@ -380,42 +429,32 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   if (s.sides.length > 2) throw new Error("A wall has at most two sheathed sides");
   const assumptions: AssumptionEntry[] = [];
   const flags: string[] = [];
-  const sides = s.sides.map((x) => {
-    const v0 = sideValues(x.key, x.spacing);
-    let v = v0;
-    if (x.panel1532) {
-      const alt = panel1532Shear(x.key, x.spacing);
-      if (!alt) throw new Error(`${v0.row.label}: no 15/32 in. row with the same nailing (SDPWS Table 4.3A footnote)`);
-      if (s.stud.spacing > 16 && !x.key.endsWith("-across"))
-        throw new Error(`${v0.row.label}: 15/32 in. values need studs at 16 in. o.c. or less, or panels across studs`);
-      v = { ...v0, vs: alt.vs, vw: Math.round((1.4 * alt.vs) / 5) * 5 };
+  const sides = wallSides(s).map(({ row, table: v, alt, factors, x, ...values }) => {
+    if (alt)
       assumptions.push(
         fromDefault(
-          `Sheathing values — ${v0.row.label}`,
-          `15/32 in. panel shear v_s = ${fmt(alt.vs, 0)} plf (studs ${fmt(s.stud.spacing, 0)} in. o.c.); G_a of the ${v0.row.label}`,
-          "SDPWS Table 4.3A footnote — confirm in the adopted edition",
-          true,
+          `Sheathing values — ${row.label}`,
+          `15/32 in. panel shear v_s = ${fmt(alt.vs, 0)} plf (studs ${fmt(s.stud.spacing, 0)} in. o.c.); G_a of the ${row.label}`,
+          "SDPWS-2021 Table 4.3A footnote 2",
         ),
       );
-    }
     const override = x.vsOverride !== undefined || x.GaOverride !== undefined;
     if (override)
       assumptions.push(
         fromOverride(
-          `Sheathing values — ${v.row.label}`,
+          `Sheathing values — ${row.label}`,
           `v_s = ${fmt(x.vsOverride ?? v.vs, 0)} plf, G_a = ${fmt(x.GaOverride ?? v.Ga, 1)} kips/in`,
-          `SDPWS Table ${v.row.table}: v_s = ${fmt(v.vs, 0)} plf, G_a = ${fmt(v.Ga, 1)}`,
+          `SDPWS Table ${row.table}: v_s = ${fmt(v.vs, 0)} plf, G_a = ${fmt(v.Ga, 1)}`,
         ),
       );
-    const vs = x.vsOverride ?? v.vs;
-    const vw = v.row.family === "wsp" ? Math.round((1.4 * vs) / 5) * 5 : vs;
-    return { row: v.row, vs, vw, Ga: x.GaOverride ?? v.Ga, spacing: x.spacing, override };
+    return { ...values, row, factors, override };
   });
   const { vsc, vwc, Gac, windSum, asdS, rule: comboRule } = combineSides(sides);
   const family = sides.some((x) => x.row.family === "gypsum") ? "gypsum" : "wsp";
   let aspect = s.h / s.b;
   let maxAspect = Math.min(...sides.map((x) => x.row.maxAspect));
-  let Car = aspectFactor(family, aspect);
+  const byCapacity = aspect > 2 && (dem.mates === "similar" || dem.mates === "mixed");
+  let Car = byCapacity ? twoBoverH(aspect) : aspectFactor(family, aspect);
   let vS = (0.7 * dem.Eh) / s.b;
   let vW = (0.6 * dem.W) / s.b;
   let ftao: FtaoResult | undefined;
@@ -436,13 +475,13 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const vab = { s: H.s / (o.ha + o.hb), w: H.w / (o.ha + o.hb) };
     const Lmax = Math.max(o.L1, o.L2);
     const F = { s: (vp.s - v.s) * Lmax, w: (vp.w - v.w) * Lmax };
-    aspect = ho / Lmin;
+    const pierAspect = ho / Lmin;
+    aspect = Math.max(pierAspect, aspect);
     maxAspect = Math.min(3.5, maxAspect);
-    Car = aspectFactor(family, aspect);
+    Car = aspectFactor(family, pierAspect);
     vS = Math.max(vp.s, vab.s);
     vW = Math.max(vp.w, vab.w);
-    ftao = { L1: o.L1, L2: o.L2, Lo: o.Lo, ho, ha: o.ha, hb: o.hb, pierAspect: aspect, v, vp, H, vab, F };
-    if (Lmin < 2) flags.push(`FTAO pier ${fmt(Lmin, 2)} ft is shorter than 2 ft (SDPWS 4.3.5.2)`);
+    ftao = { L1: o.L1, L2: o.L2, Lo: o.Lo, ho, ha: o.ha, hb: o.hb, pierAspect, v, vp, H, vab, F };
     if (o.strapId) {
       const item = ctx.hardware?.find((x) => x.id === o.strapId);
       if (!item) throw new Error(`FTAO strap ${o.strapId} not in the project hardware list`);
@@ -456,7 +495,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       fromDefault(
         "FTAO method",
         "Force transfer around the opening by the Diekmann rational method (equal unit shear in the panels above and below the opening, pier shear by length, straps at head and sill continuous over the piers); the deflection uses Eq. 4.3-1 over the full wall with the larger of v_p and v_ab — VERIFY method with the EOR",
-        "SDPWS 4.3.5.2 (principles of mechanics)",
+        "SDPWS 4.3.2.2 (rational analysis)",
         true,
       ),
     );
@@ -467,8 +506,10 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const { segments, openings } = s.perforated;
     if (segments.length < 2 || openings.length !== segments.length - 1)
       throw new Error(
-        "Perforated shear wall: a full-height segment at each end, with one opening between each pair of segments (SDPWS 4.3.5.3)",
+        "Perforated shear wall: a full-height segment at each end, with one opening between each pair of segments (SDPWS 4.3.2.3)",
       );
+    if (!sides.some((x) => x.row.family === "wsp" && !isParticleboard(x.row)) || s.h > 20)
+      throw new Error("Perforated shear wall: wood structural panels and a height of 20 ft at most (SDPWS 4.3.2.3)");
     const sumL = segments.reduce((a, L) => a + L, 0);
     const sumO = openings.reduce((a, o) => a + o.width, 0);
     if (Math.abs(sumL + sumO - s.b) > 0.01)
@@ -478,34 +519,32 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     if (openings.some((o) => o.height > s.h))
       throw new Error("Perforated shear wall: an opening is taller than the wall");
     const Ao = openings.reduce((a, o) => a + o.width * o.height, 0);
-    const { r, Co } = perforatedCo(s.b, s.h, sumL, Ao);
-    const segs = segments.map((L) => ({ L, aspect: s.h / L, Car: aspectFactor(family, s.h / L) }));
-    const sumLadj = segs.reduce((a, x) => a + x.L * x.Car, 0);
+    const Co = perforatedCo(s.b, s.h, sumL, Ao);
+    const segs = segments.map((L) => ({ L, aspect: s.h / L, f: twoBoverH(s.h / L) }));
+    const sumLadj = segs.reduce((a, x) => a + x.L * x.f, 0);
     aspect = Math.max(...segs.map((x) => x.aspect));
     Car = 1;
     vS = (0.7 * dem.Eh) / (Co * sumLadj);
     vW = (0.6 * dem.W) / (Co * sumLadj);
-    const nSides = sides.length;
     psw = {
       segments: segs,
       openings,
       sumL,
       sumLadj,
       Ao,
-      r,
       Co,
-      limit: { s: 1740 * nSides, w: 2435 * nSides },
+      limit: 2435,
       t: { s: vS, w: vW },
     };
     assumptions.push(
       fromDefault(
         "Perforated shear wall",
-        "Segments with h / b_s > 2 enter ΣL_i at b_s × C_ar (SDPWS-2021 4.3.4.3); chord forces from Eq. 4.3-8 with the end-post tributary dead load; deflection per 4.3.2.2",
-        "SDPWS-2021 4.3.3.5, 4.3.5.3",
+        "Segments over 2:1 enter Σb_i at b_i × 2 b_i / h (4.3.3.4); chord forces from Eq. 4.3-8 with the end-post tributary dead load; deflection per 4.3.4.2",
+        "SDPWS-2021 4.3.2.3, 4.3.5.6",
       ),
     );
     flags.push(
-      `Perforated shear wall: hold-downs at each end; top plate continuous over the openings; bottom plate of each full-height segment anchored for uplift t = v_max (${fmt(Math.max(vS, vW), 0)} plf ASD) and shear (SDPWS 4.3.6.4.2.2)`,
+      `Perforated shear wall: hold-downs at each end; top plate continuous over the openings; bottom plate of each full-height segment anchored for uplift t = v_max (${fmt(Math.max(vS, vW), 0)} plf ASD) and shear (SDPWS 4.3.6.4.2.1)`,
     );
   }
   const vAllowS = asdS * Car;
@@ -585,7 +624,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       (c.factors.D ?? 0) * g.D + (c.factors.L ?? 0) * g.L + (c.factors.Lr ?? 0) * g.Lr + (c.factors.S ?? 0) * g.S;
     const wD = (c.factors.D ?? 0) * g.D;
     const above = kind === "seismic" ? (c.factors.E ?? 0) * up.E : (c.factors.W ?? 0) * up.W;
-    const ot = (psw ? (V * s.h) / (psw.Co * psw.sumL) : (V * s.h) / arm) + above;
+    const ot = (psw ? (V * s.h) / (psw.Co * psw.sumLadj) : (V * s.h) / arm) + above;
     const T = !psw && s.overturning === "full" ? ot - (wD * s.b * s.b) / 2 / arm : ot - wD * tribEnd;
     const C = ot + wG * tribEnd;
     return { combo: c.label, kind, V, wG, T, C };
@@ -630,21 +669,54 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     });
   if (psw)
     checks.push({
-      name: "Perforated wall: nominal unit shear v_s ≤ 1,740 plf per sheathed side (SDPWS 4.3.5.3)",
+      name: "Perforated wall: nominal unit shear v_n ≤ 2,435 plf (SDPWS 4.3.2.3)",
       category: "detailing",
-      demand: vsc,
-      capacity: psw.limit.s,
-      ratio: vsc / psw.limit.s,
-      pass: vsc <= psw.limit.s,
+      demand: vwc,
+      capacity: psw.limit,
+      ratio: vwc / psw.limit,
+      pass: vwc <= psw.limit,
       combo: "—",
       CD: 1,
       unit: "plf",
     });
+  if (ftao) {
+    const Lmin = Math.min(ftao.L1, ftao.L2);
+    checks.push({
+      name: "Shortest wall pier ≥ 2 ft (SDPWS 4.3.2.2)",
+      category: "detailing",
+      demand: 2,
+      capacity: Lmin,
+      ratio: 2 / Lmin,
+      pass: Lmin >= 2,
+      combo: "—",
+      CD: 1,
+      unit: "ft",
+    });
+  }
+  // materials that may not resist seismic forces in this SDC (4.3.7.3, 4.3.7.5)
+  const barred = sides.filter((x) =>
+    (isParticleboard(x.row) ? /[DEF]/ : x.row.family === "gypsum" ? /[EF]/ : /^$/).test(dem.seismicSDC),
+  );
+  if (barred.length && dem.Eh > 0) {
+    const text = `${barred[0].row.label}: not permitted for seismic forces in SDC ${dem.seismicSDC} (SDPWS ${isParticleboard(barred[0].row) ? "4.3.7.3" : "4.3.7.5"})`;
+    if (barred.length < sides.length) flags.push(text);
+    else
+      checks.push({
+        name: text,
+        demand: 0.7 * dem.Eh,
+        capacity: 0,
+        ratio: Infinity,
+        pass: false,
+        combo: "0.7E",
+        CD: 1.6,
+        unit: "lb",
+      });
+  }
   checks.push({
     name: ftao
-      ? "Pier aspect ratio h_o / L_pier (SDPWS 4.3.5.2)"
+      ? "Aspect ratio h_o / L_pier and h / b (SDPWS-2021 4.3.3.3)"
       : psw
-        ? "Segment aspect ratio h / L_i, largest (SDPWS-2021 Table 4.3.4)"
+        ? "Segment aspect ratio h / L_i, largest (SDPWS-2021 Table 4.3.3)"
         : "Aspect ratio h/b_s (SDPWS-2021 Table 4.3.3)",
     category: "detailing",
     demand: aspect,
@@ -915,7 +987,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       // uplift between hold-downs t = v_max at the bottom plate, strength level (ρQ_E / 0.7 or W / 0.6)
       const Nu = Math.max(psw.t.s / 0.7, psw.t.w / 0.6) * (s.sill.spacing / 12);
       checks.push({
-        name: `Sill anchor — uplift t = v_max between hold-downs, concrete ${t.governs} (SDPWS 4.3.6.4.2.2; ACI 318-19 17.6)`,
+        name: `Sill anchor — uplift t = v_max between hold-downs, concrete ${t.governs} (SDPWS 4.3.6.4.2.1; ACI 318-19 17.6)`,
         demand: Nu,
         capacity: t.phiNn,
         ratio: Nu / t.phiNn,
@@ -974,8 +1046,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     assumptions.push(
       fromDefault("Anchor stiffness", `k_a = ${fmt(ka, 0)} lb/in`, s.ka ? "entered" : "default (Tedds default)", !s.ka),
     );
-  // perforated: v = v_max, b = ΣL_i, result / C_o (SDPWS 4.3.2.2)
-  const bD = psw ? psw.sumL : s.b;
+  // perforated: v = v_max, b = Σb_i (SDPWS 4.3.4.2)
+  const bD = psw ? psw.sumLadj : s.b;
   const coD = psw ? psw.Co : 1;
   const vd = dem.QE / (coD * bD);
   const wDd = (0.6 - 0.2 * dem.SDS) * g.D;
@@ -987,10 +1059,10 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   );
   // rod: elongation at T_δ plus the device and shrinkage (SDPWS Δ_a)
   const da = rod ? (Td * dem.hsx * 12) / (rod.At * 29_000_000) + rod.delta.device + rod.delta.shrink : Td / ka;
-  const bend = (8 * vd * s.h ** 3) / (E * A * bD) / coD;
+  const bend = (8 * vd * s.h ** 3) / (E * A * bD);
   const vdShear = ftao ? Math.max(dem.QE / (ftao.L1 + ftao.L2), (dem.QE * s.h) / s.b / (ftao.ha + ftao.hb)) : vd;
-  const shear = (vdShear * s.h) / (1000 * Gac) / coD;
-  const slip = (s.h * da) / bD / coD;
+  const shear = (vdShear * s.h) / (1000 * Gac);
+  const slip = (s.h * da) / bD;
   const dxe = bend + shear + slip;
   const dx = (dem.Cd * dxe) / dem.Ie;
   const allow = dem.driftFactor * dem.hsx * 12;
@@ -1012,7 +1084,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       ? s.windService.factor * up.W + (s.windService.factor * dem.W * s.h - (0.6 * g.D * s.b * s.b) / 2) / arm
       : s.windService.factor * up.W + vwd * s.h - 0.6 * g.D * tribEnd,
   );
-  const dw = ((8 * vwd * s.h ** 3) / (E * A * bD) + (vwd * s.h) / (1000 * Gac) + (s.h * (Tw0 / ka)) / bD) / coD;
+  const dw = (8 * vwd * s.h ** 3) / (E * A * bD) + (vwd * s.h) / (1000 * Gac) + (s.h * (Tw0 / ka)) / bD;
   const allowW = (s.h * 12) / s.windService.limitN;
   checks.push({
     name: `Wind deflection (${fmt(s.windService.factor, 2)}W) ≤ h/${fmt(s.windService.limitN, 0)}`,
@@ -1026,9 +1098,25 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     unit: "in",
   });
 
-  if (sides.some((x) => x.spacing <= 2))
+  const panels = sides.filter((x) => x.row.family === "wsp");
+  const wide = [
+    panels.some((x) => x.spacing <= 2) && "edge nails at 2 in. o.c.",
+    panels.some((x) => x.row.nail === "10d common" && x.spacing <= 3) && "10d nails at 3 in. o.c. or less",
+    panels.some((x) => !isParticleboard(x.row) && x.vw > 980) &&
+      /[DEF]/.test(dem.seismicSDC) &&
+      `v_n over 980 plf in SDC ${dem.seismicSDC}`,
+  ].filter(Boolean);
+  if (wide.length)
     flags.push(
-      "Edge nailing at 2 in. o.c.: 3x nominal framing at adjoining panel edges and staggered nails (SDPWS Table 4.3A footnotes)",
+      `3x nominal framing, or two 2x fastened together, at adjoining panel edges with the edge nails staggered: ${wide.join("; ")} (SDPWS 4.3.7.1, 4.3.6.1.1)`,
+    );
+  if (panels.length === 2 && panels.some((x) => x.spacing < 6))
+    flags.push(
+      "Panels on both faces: offset the panel joints to fall on different framing members, or 3x framing with staggered nails at the joints (SDPWS Table 4.3A footnote 6)",
+    );
+  if (dem.mates === "mixed")
+    flags.push(
+      `${dem.lineName} has walls of different materials: SDPWS 4.3.5.5 shares the force of a line between walls of the same sheathing material only`,
     );
   flags.push(
     `Blocked panels; edge nailing at all panel edges, ${sides.map((x) => `${x.row.nail} @ ${x.spacing} in. edge / 12 in. field`).join("; ")}`,
@@ -1045,8 +1133,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   assumptions.push(
     fromDefault(
       "Distribution",
-      `${dem.lineName}: line force shared between its walls in proportion to their allowable capacity (equal construction → by length)`,
-      "flexible diaphragm, tributary",
+      `${dem.lineName}: line force shared between its walls in proportion to their allowable capacity (equal construction → by length); walls over 2:1 at 2 b / h`,
+      "SDPWS-2021 4.3.5.5.1 exception 1",
     ),
     fromDefault(
       "Overturning",
@@ -1066,7 +1154,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     title: ftao
       ? "Wood shear wall — force transfer around opening"
       : psw
-        ? "Wood shear wall — perforated (SDPWS 4.3.3.5)"
+        ? "Wood shear wall — perforated (SDPWS 4.3.2.3)"
         : "Wood shear wall",
     callout: `${fmtFtIn(s.b)} × ${fmtFtIn(s.h)}: ${sideText}${hdItem ? `; ${hdItem.model}` : ""}`,
     pass: checks.every((c) => c.pass),

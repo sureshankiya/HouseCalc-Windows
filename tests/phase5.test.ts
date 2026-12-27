@@ -100,14 +100,14 @@ describe("SDPWS fixes from the portfolio validation", () => {
     expect(sideValues("PB-5/8-10d", 4)).toMatchObject({ vs: 610, vw: 855, Ga: 23 });
   });
 
-  it("3/8 and 7/16 in. panels may take the 15/32 in. shear (Table 4.3A footnote), opt-in and flagged", () => {
+  it("3/8 and 7/16 in. panels may take the 15/32 in. shear (Table 4.3A footnote 2), opt-in and stated", () => {
     expect(panel1532Shear("SI-7/16-8d", 4)).toEqual({ vs: 860, key: "SI-15/32-8d" });
     expect(panel1532Shear("SH-3/8-6d", 4)).toBeUndefined(); // no 15/32 in. row with 6d nails
     const r = designShearWall(ctx, wall([{ key: "SI-7/16-8d", spacing: 4, panel1532: true }]), dem);
     expect(r.vsc).toBe(860);
     expect(r.vwc).toBe(1205);
     expect(r.Gac).toBe(21); // stiffness of the 7/16 in. panel
-    expect(r.assumptions.some((a) => a.verify && /15\/32/.test(a.value))).toBe(true);
+    expect(r.assumptions.some((a) => /15\/32/.test(a.value))).toBe(true);
     expect(() => designShearWall(ctx, wall([{ key: "SI-7/16-8d", spacing: 4, panel1532: true }], 24), dem)).toThrow(
       /16 in/,
     );

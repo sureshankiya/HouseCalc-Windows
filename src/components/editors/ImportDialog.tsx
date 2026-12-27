@@ -1,14 +1,15 @@
 /**
  * Import a STAAD.Pro or ETABS model as HouseCalc members (src/lib/importModel.ts): choose the file, check
- * its load cases and sections, see what will be made and what is left out, then create the project.
+ * its load cases and sections, import it with its progress shown, then open the project it makes. The work is done in
+ * the background, so that the window keeps answering and a big model can be stopped.
  */
 
-import { useDeferredValue, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { LOAD_TYPES, type LoadType } from "@/engine/core/loads";
 import { applyOfficeDefaults, loadOffice, newProject, type Project } from "@/engine/project";
-import { isEtabs, parseEtabs } from "@/lib/etabs";
-import { importFrame, staadFrame, type FrameFile, type ImportOptions } from "@/lib/importModel";
-import { parseStaad } from "@/lib/interop";
+import { Background } from "@/lib/background";
+import type { FrameFile, importFrame, ImportOptions } from "@/lib/importModel";
+import { ProgressLog, useProgress } from "../shell/AnalysisWindow";
 import { btn, primary, Shell } from "./MarkdownDialog";
 
 const TYPE: Record<LoadType, string> = {
@@ -25,39 +26,61 @@ const pick = "rounded border border-border bg-card px-2 py-1 text-xs";
 
 const start = (f: FrameFile): ImportOptions => ({
   types: f.cases.map((c) => c.type),
-  as: f.sections.map((s) => (s.material === "wood" ? "wood" : s.material === "concrete" ? "skip" : "steel")),
+  as: f.sections.map((s) => (s.material === "other" ? "steel" : s.material)),
   marks: "typical",
 });
+
+type Made = ReturnType<typeof importFrame>;
 
 export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: string) => void; onClose: () => void }) {
   const [file, setFile] = useState<{ name: string; f?: FrameFile; error?: string }>();
   const [opt, setOpt] = useState<ImportOptions>();
+  /** what is being done; undefined: waiting for the user */
+  const [busy, setBusy] = useState<"read" | "import">();
+  const [made, setMade] = useState<{ r?: Made; error?: string }>();
+  const { lines, say, reset } = useProgress();
+  const [bg] = useState(() => new Background());
+  useEffect(() => () => bg.stop(), [bg]);
   const f = file?.f;
+  const r = made?.r;
+  const change = (o: ImportOptions) => {
+    setOpt(o);
+    setMade(undefined);
+  };
 
   const read = async (x: File) => {
+    reset();
+    setMade(undefined);
+    setFile({ name: x.name });
+    setBusy("read");
     try {
-      const text = await x.text();
-      const m = isEtabs(text) ? parseEtabs(text) : staadFrame(parseStaad(text));
+      say(`Reading ${x.name}`);
+      const m = await bg.run("read", { text: await x.text() }, say);
+      say(`${m.program} model: ${m.joints.length} joints, ${m.bars.length} members, ${m.cases.length} load cases`);
       setFile({ name: x.name, f: m });
       setOpt(start(m));
     } catch (e) {
-      setFile({ name: x.name, error: e instanceof Error ? e.message : String(e) });
+      setFile({ name: x.name, error: (e as Error).message });
     }
+    setBusy(undefined);
   };
 
-  // big models take a second or two: keep the choices responsive while the preview follows
-  const given = useDeferredValue(opt);
-  const made = useMemo(() => {
-    if (!f || !given || given.as.length !== f.sections.length || given.types.length !== f.cases.length)
-      return undefined;
+  const make = async () => {
+    if (!f || !opt) return;
+    reset();
+    setMade(undefined);
+    setBusy("import");
     try {
       const p = applyOfficeDefaults(newProject(f.title), loadOffice());
-      return { r: importFrame({ ...p, info: { ...p.info, name: f.title } }, f, given) };
+      const r = await bg.run("import", { p: { ...p, info: { ...p.info, name: f.title } }, f, o: opt }, say);
+      say(`Import finished: ${r.count.beams + r.count.columns + r.count.walls} members in ${r.count.marks} marks`);
+      setMade({ r });
     } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
+      setMade({ error: (e as Error).message });
     }
-  }, [f, given]);
-  const r = made?.r;
+    setBusy(undefined);
+  };
+
   const uses = useMemo(() => {
     const n = new Map<number, number>();
     for (const b of f?.bars ?? []) n.set(b.sec, (n.get(b.sec) ?? 0) + 1);
@@ -82,7 +105,7 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
         </label>
         {file ? <b>{file.name}</b> : null}
       </div>
-      {!f ? (
+      {!file ? (
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
           <li>
             <b>STAAD.Pro</b>: the model file itself (.std).
@@ -95,15 +118,12 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
       ) : null}
       {file?.error ? (
         <p role="alert" className="text-sm font-semibold text-red-700">
-          Could not read {file.name}: {file.error}
+          {file.error === "Stopped" ? "Stopped." : `Could not read ${file.name}: ${file.error}`}
         </p>
       ) : null}
+      {file ? <ProgressLog lines={lines} running={!!busy} /> : null}
       {f && opt ? (
         <>
-          <p className="text-sm">
-            {f.program} model “{f.title}”: {f.joints.length} joints, {f.bars.length} members
-            {f.walls.length ? `, ${f.walls.length} wall panels` : ""}, {f.cases.length} load cases.
-          </p>
           <div className="grid gap-4 md:grid-cols-[2fr_3fr]">
             <div>
               <h3 className="mb-1 text-sm font-semibold">Load cases</h3>
@@ -124,7 +144,7 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
                           className={pick}
                           value={opt.types[i] ?? ""}
                           onChange={(e) =>
-                            setOpt({
+                            change({
                               ...opt,
                               types: opt.types.map((t, k) => (k === i ? (e.target.value as LoadType) || undefined : t)),
                             })
@@ -167,7 +187,7 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
                           className={pick}
                           value={opt.as[i]}
                           onChange={(e) =>
-                            setOpt({
+                            change({
                               ...opt,
                               as: opt.as.map((t, k) => (k === i ? (e.target.value as (typeof opt.as)[number]) : t)),
                             })
@@ -175,6 +195,7 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
                         >
                           <option value="wood">Wood</option>
                           <option value="steel">Steel</option>
+                          <option value="concrete">Concrete</option>
                           <option value="skip">Leave out</option>
                         </select>
                       </td>
@@ -197,7 +218,7 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
                   type="radio"
                   name="marks"
                   checked={opt.marks === k}
-                  onChange={() => setOpt({ ...opt, marks: k })}
+                  onChange={() => change({ ...opt, marks: k })}
                 />
                 {label}
               </label>
@@ -205,11 +226,11 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
           </fieldset>
           {made?.error ? (
             <p role="alert" className="text-sm font-semibold text-red-700">
-              {made.error}
+              {made.error === "Stopped" ? "Import stopped." : made.error}
             </p>
           ) : null}
           {r ? (
-            <div className="space-y-1 rounded-md bg-muted p-3 text-sm">
+            <div className="max-h-60 space-y-1 overflow-auto border border-border bg-white p-3 text-xs">
               <p className="font-semibold">
                 New project: {r.count.beams} beams, {r.count.columns} columns
                 {r.count.walls ? `, ${r.count.walls} walls` : ""} in {r.count.marks} marks
@@ -221,27 +242,37 @@ export function ImportDialog({ onDone, onClose }: { onDone: (p: Project, text: s
               </ul>
             </div>
           ) : null}
-          <div className="flex justify-end gap-2">
-            <button type="button" className={btn} onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className={primary}
-              disabled={!r || given !== opt}
-              onClick={() =>
-                r &&
-                onDone(
-                  r.project,
-                  `${file!.name} imported: ${r.count.beams} beams and ${r.count.columns} columns. Save the project to keep it.`,
-                )
-              }
-            >
-              Create project
-            </button>
-          </div>
         </>
       ) : null}
+      <div className="flex justify-end gap-2">
+        {busy ? (
+          <button type="button" className={btn} onClick={() => bg.stop()}>
+            Abort
+          </button>
+        ) : (
+          <button type="button" className={btn} onClick={onClose}>
+            Cancel
+          </button>
+        )}
+        {r ? (
+          <button
+            type="button"
+            className={primary}
+            onClick={() =>
+              onDone(
+                r.project,
+                `${file!.name} imported: ${r.count.beams} beams and ${r.count.columns} columns. Save the project to keep it.`,
+              )
+            }
+          >
+            Open model
+          </button>
+        ) : f ? (
+          <button type="button" className={primary} disabled={!!busy} onClick={() => void make()}>
+            Import
+          </button>
+        ) : null}
+      </div>
     </Shell>
   );
 }

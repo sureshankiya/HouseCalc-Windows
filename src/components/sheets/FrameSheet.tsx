@@ -4,7 +4,7 @@
  * support reactions, and the final result for each member with the frame's forces.
  */
 
-import { Fragment, useMemo } from "react";
+import { Fragment, useContext, useMemo } from "react";
 import { fmt } from "@/engine/core/fmt";
 import type { ProjectDesign } from "@/engine/project";
 import {
@@ -15,7 +15,9 @@ import {
   type LateralCase,
   type LateralTable,
 } from "@/lib/frameLateral";
-import { analyseFrame, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
+import { useFrame } from "@/lib/background";
+import { analyseFrame, statics, type FrameResult, type FrameSupport, type MemberCompare } from "@/lib/frameModel";
+import { castFailures, castRatios, castTables } from "@/lib/frameConcrete";
 import { soilNotes, soilTables, stripWorst, type StripResult } from "@/lib/frameSoil";
 import {
   AnalyticalFigure,
@@ -31,7 +33,18 @@ import {
   ReactionFigure,
   ShearFigure,
 } from "./FrameFigures";
-import { B, DataTable, Flag, SectionHead, Sheet, SheetTitle, Status, TextRow, TR } from "../report/primitives";
+import {
+  B,
+  DataTable,
+  Flag,
+  LiveContext,
+  SectionHead,
+  Sheet,
+  SheetTitle,
+  Status,
+  TextRow,
+  TR,
+} from "../report/primitives";
 import { Plot } from "../report/diagrams";
 import { DC } from "../report/diagramColors";
 import { DesignBasis, f0, f2, footers, titleFields, type SheetMeta } from "./common";
@@ -115,13 +128,16 @@ function StripDiagrams({ s }: { s: StripResult }) {
 export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign }) {
   const ft = footers(m);
   const p = m.project;
+  const live = useContext(LiveContext);
+  const later = useFrame(p, design, live);
   const run = useMemo((): { r?: FrameResult; error?: string } => {
+    if (live) return { r: later.frame, error: later.error };
     try {
       return { r: analyseFrame(p, design) };
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     }
-  }, [p, design]);
+  }, [p, design, live, later.frame, later.error]);
   const r = run.r;
   const head = (
     <SheetTitle
@@ -140,7 +156,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-frame">
         {head}
         <TextRow>
-          <Flag>Frame analysis could not be run: {run.error}</Flag>
+          {later.busy ? "Solving the 3D frame…" : <Flag>Frame analysis could not be run: {run.error}</Flag>}
         </TextRow>
       </Sheet>
     );
@@ -167,33 +183,16 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   }
 
   // applied load and reactions by case (equilibrium)
-  const caseRows = md.cases.map((c, i) => {
-    let applied = 0;
-    let gross = 1; // the up and down forces of a wind or seismic case add to zero
-    for (const l of c.loads) {
-      const P = l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
-      applied += P;
-      gross += Math.abs(P);
-    }
-    const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
-    const direct = [...md.direct.values()].reduce((s, v) => s + v[c.id as "D"], 0);
-    return [
-      c.id,
-      f0(applied),
-      f0(direct),
-      f0(R),
-      f0(Math.abs(R - applied) < 0.5 ? 0 : R - applied),
-      Math.abs(R - applied) <= 1e-6 * gross ? (
-        <Status key="x" pass>
-          OK
-        </Status>
-      ) : (
-        <Status key="x" pass={false}>
-          CHECK
-        </Status>
-      ),
-    ];
-  });
+  const caseRows = statics(r).map(({ id, applied, direct, R, ok }) => [
+    id,
+    f0(applied),
+    f0(direct),
+    f0(R),
+    f0(Math.abs(R - applied) < 0.5 ? 0 : R - applied),
+    <Status key="x" pass={ok}>
+      {ok ? "OK" : "CHECK"}
+    </Status>,
+  ]);
 
   // member forces (frame, ASD envelope)
   const beamRows = objs("beam").map((o) => {
@@ -207,7 +206,10 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
   const postRows = r.compare.filter((c) => c.quantity.startsWith("P axial")).map((c) => [loc(c), f0(c.frame), c.combo]);
 
   // final: each designed member with the frame's forces (D/C scaled from its governing check)
-  const finals = [...new Set(r.compare.filter((c) => c.kind !== "footing").map((c) => c.memberId))].flatMap((id) => {
+  // concrete cast together has its own checks with the frame moments
+  const own = r.concrete ? castRatios(r.concrete) : new Map<string, number>();
+  const singles = r.compare.filter((c) => c.kind !== "footing" && !own.has(c.memberId));
+  const finals = [...new Set(singles.map((c) => c.memberId))].flatMap((id) => {
     const res = design.outcomes.get(id)?.result;
     if (!res) return [];
     const rows = r.compare.filter((c) => c.memberId === id);
@@ -376,8 +378,9 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         <TextRow key={n}>{n}</TextRow>
       ))}
       <TextRow>
-        Beams continuous along their design span with pinned ends; posts and columns pinned; walls as stud piers at ≤ 4
-        ft{md.soil ? " (≤ 2 ft on a footing)" : ""} and at every bearing under a top-plate chain (the header over
+        Beams continuous along their design span with pinned ends; posts and columns pinned
+        {r.concrete ? " (concrete cast together: rigid joints)" : ""}; walls as stud piers at ≤ 4 ft
+        {md.soil ? " (≤ 2 ft on a footing)" : ""} and at every bearing under a top-plate chain (the header over
         openings); footings {md.soil ? "on soil springs" : "as pinned supports"}. A header drawn as its own member in a
         wall bears on the jamb studs at its elevation, with cripples from the top plates down to it; the wall's own load
         over the header goes to the jambs. A ridge beam above a wall's top plate bears on a post in the gable-end
@@ -596,7 +599,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
           </>
         }
       >
-        <RatioFigure r={r} dc={new Map(finals.map((f) => [f.id, f.dc]))} />
+        <RatioFigure r={r} dc={new Map([...finals.map((f) => [f.id, f.dc] as const), ...own])} />
       </Figure>
       {r.lateral ? (
         <>
@@ -615,6 +618,13 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
             </Figure>
           ))}
           <CheckTables tables={tables} />
+        </>
+      ) : null}
+
+      {r.concrete ? (
+        <>
+          <SectionHead title="Concrete beams and columns cast together" />
+          <CheckTables tables={castTables(r.concrete)} />
         </>
       ) : null}
 
@@ -639,7 +649,7 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
       ) : null}
 
       <SectionHead title="Conclusion" />
-      <TR desc="Members checked with frame forces" expr={`${finals.length}`} />
+      <TR desc="Members checked with frame forces" expr={`${finals.length + own.size}`} />
       <TR
         desc="Members over capacity with frame forces"
         expr={
@@ -651,6 +661,19 @@ export function FrameSheet({ m, design }: { m: SheetMeta; design: ProjectDesign 
         }
         pass={!fails.length}
       />
+      {r.concrete ? (
+        <TR
+          desc="Concrete beams and columns cast together, over capacity"
+          expr={
+            castFailures(r.concrete).length ? (
+              <Status pass={false}>{castFailures(r.concrete).map(loc).join(", ")}</Status>
+            ) : (
+              <B>None</B>
+            )
+          }
+          pass={!castFailures(r.concrete).length}
+        />
+      ) : null}
       {r.lateral ? (
         <TR
           desc="Shear walls, beams, posts and pads over capacity with wind and seismic"

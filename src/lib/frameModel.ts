@@ -4,7 +4,8 @@
  *
  *  - beams and steel beams: frame members along their design span, split at every bearing and at
  *    every point something lands on them; continuous over interior supports, pinned at their ends;
- *  - posts and steel columns: pinned-pinned members from base to the member they carry;
+ *  - posts and steel columns: pinned-pinned members from base to the member they carry; concrete beams and columns
+ *    are joined rigidly where the project says that they are cast together (rigidConcrete, frameConcrete.ts);
  *  - bearing / shear / masonry / CFS walls: a pier (pinned stud group) at each station (ends, ≤ 4 ft,
  *    every bearing point) under a top-plate chain (the header over an opening), standing on what is
  *    below (connected node to node); a header drawn as its own beam in a wall sits on the jamb piers at its
@@ -74,6 +75,8 @@ import {
   type SoilSpring,
   type StripResult,
 } from "./frameSoil";
+import { CAST_NOTES, castResult, rcGroups, type CastResult } from "./frameConcrete";
+import type { RcDesign } from "./interop";
 import { BEAMS, POSTS, WALLS } from "./kinds";
 import {
   designSeg,
@@ -177,6 +180,8 @@ export interface FrameModel {
   shear: PlacedShear[];
   /** footings on soil springs */
   soil?: FrameSoil;
+  /** joints of concrete beams cast with a concrete column: the column's section, in along X and Y, by node */
+  cast?: Map<number, { b: number; h: number }>;
   notes: string[];
 }
 
@@ -548,6 +553,8 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** sliding supports of the sloped beams */
   const uprights: { beam: Obj; top: string; bottom: string }[] = [];
   const slides = new Set<string>();
+  /** concrete beam bearings on concrete columns, cast together */
+  const cast: { beam: Obj; column: Obj; at: string }[] = [];
   const padNode = (i: Inst): string => {
     const k = `${keyOf(i)}|pad`;
     if (!parent.has(k)) {
@@ -619,7 +626,20 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
       continue;
     }
     parent.set(find(k), find(rk));
+    if (p.rigidConcrete && st.obj.inst.m.kind === "concreteBeam" && r.inst.m.kind === "concreteColumn")
+      cast.push({ beam: st.obj, column: r, at: k });
   }
+  // the joint is at mid-depth of the deepest beam
+  for (const { beam, at } of cast) {
+    const c = coord.get(find(at))!;
+    const deepest = cast
+      .filter((q) => find(q.at) === find(at))
+      .reduce((a, q) => (q.beam.a[2] < a.a[2] ? q.beam : a), beam);
+    coord.set(find(at), [c[0], c[1], deepest.a[2]]);
+  }
+  const joints = new Set(cast.map((q) => find(q.at)));
+  const isCast = (o: Obj, s: number) =>
+    (o.inst.m.kind === "concreteBeam" || o.inst.m.kind === "concreteColumn") && joints.has(find(node(o, s)));
   for (const { a, s, b, t } of meet) join(node(a, nearest(a.stations, s)), node(b, nearest(b.stations, t)));
   for (const { pad, o, s } of padOn) join(padNode(pad), node(o, nearest(o.stations, s)));
   for (const { top, bottom } of uprights) coord.set(find(top), add3(coord.get(find(bottom))!, [0, 0, UPRIGHT]));
@@ -680,7 +700,9 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** the standard piece of a beam or post, for the exports */
   const pieceOf = (m: MemberSpec) => {
     if (m.kind === "steelBeam" || m.kind === "steelColumn") return { steel: m.shape };
-    if (m.kind === "concreteBeam" || m.kind === "concreteColumn") return { b: m.b, d: m.h };
+    if (m.kind === "concreteBeam") return { b: m.b, d: m.h };
+    // a column's local y is along X, its b
+    if (m.kind === "concreteColumn") return { b: m.h, d: m.b };
     if (m.kind !== "beam" && m.kind !== "post") return {};
     const s = woodSection(m.material);
     return { b: s.b, d: s.d };
@@ -692,22 +714,27 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
   /** cracked concrete section, b x h in */
   const cracked = (b: number, h: number, k: number) => {
     const g = rect(concreteE(p.criteria.concrete.fc), b, h, concreteE(p.criteria.concrete.fc) / 2.4);
-    return { ...g, Iz: k * g.Iz, Iy: k * g.Iy, J: k * g.J };
+    const As = (5 / 6) * b * h;
+    return { ...g, Iz: k * g.Iz, Iy: k * g.Iy, J: k * g.J, ...(p.rigidConcrete ? { Ay: As, Az: As } : {}) };
   };
   // o.els is aligned with the stations (-1: two stations on one node, no element); pinned chain ends
   const release = (o: Obj) => {
-    const ok = o.els.filter((e) => e >= 0);
+    const ok = o.els.flatMap((e, i) => (e >= 0 ? [{ e, i }] : []));
     if (!ok.length) return;
-    els[ok[0]].relI = BENDING;
-    els[ok[ok.length - 1]].relJ = BENDING;
+    const last = ok[ok.length - 1];
+    if (!isCast(o, o.stations[ok[0].i])) els[ok[0].e].relI = BENDING;
+    if (!isCast(o, o.stations[last.i + 1])) els[last.e].relJ = BENDING;
   };
   for (const o of objs.values()) {
     const m = o.inst.m;
     if (o.role === "beam") {
       let sec;
       if (m.kind === "steelBeam") sec = steel(m.shape);
-      else if (m.kind === "concreteBeam") sec = cracked(m.b, m.h, CRACKED.beam);
-      else if (m.kind === "beam") {
+      else if (m.kind === "concreteBeam") {
+        sec = cracked(m.b, m.h, CRACKED.beam);
+        // the twist of a beam cast with its columns only follows the joints: no torsional stiffness (1 % left)
+        if (p.rigidConcrete) sec.J *= 0.01;
+      } else if (m.kind === "beam") {
         const s = woodSection(m.material);
         const EI = analysisOf(design.outcomes.get(m.id)?.result)?.analysis.EI;
         const base = rect(E_WOOD, s.b, s.d);
@@ -746,12 +773,20 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
                 return rect(E_WOOD, s.b, s.d);
               })()
             : m.kind === "concreteColumn"
-              ? cracked(m.b, m.h, CRACKED.column)
+              ? cracked(m.h, m.b, CRACKED.column)
               : undefined;
       if (!sec) continue;
-      o.els.push(
-        push(o, idx(node(o, 0)), idx(node(o, o.L)), { ...sec, relI: BENDING, relJ: BENDING }, "post", 0, pieceOf(m)),
-      );
+      // a cast column stands on its footing without a hinge: the support itself turns
+      const turns =
+        p.rigidConcrete &&
+        !springs &&
+        m.kind === "concreteColumn" &&
+        seats.some((t) => t.obj === o && t.hit && !t.hit.covered && isFooting(t.hit.recv));
+      const rel = {
+        ...(isCast(o, 0) || turns ? {} : { relI: BENDING }),
+        ...(isCast(o, o.L) ? {} : { relJ: BENDING }),
+      };
+      o.els.push(push(o, idx(node(o, 0)), idx(node(o, o.L)), { ...sec, ...rel }, "post", 0, pieceOf(m)));
     } else {
       const st = o.stations;
       const studs =
@@ -1059,16 +1094,25 @@ export function buildFrame(p: Project, design: ProjectDesign, own = designProjec
           `Concrete members have cracked sections: ${CRACKED.beam} Ig for beams, ${CRACKED.column.toFixed(2)} Ig for columns (ACI 318-19 Table 6.6.3.1.1(a)).`,
         ]
       : []),
+    ...(cast.length ? CAST_NOTES : []),
     ...(soil && pads.some((i) => spec(i).extra.length)
       ? ["Loads entered on a pad are in its own design, not in the frame."]
       : []),
-    "No pattern loading in the frame (the member designs pattern L and Lr per ASCE 7 §4.3.3, S per §7.5).",
+    `No pattern loading in the frame${cast.length ? ", only in the checks of concrete cast together" : ""} (the member designs pattern L and Lr per ASCE 7 §4.3.3, S per §7.5).`,
   );
   const cases: FrameCase[] = CASE_IDS.filter((t) => loads.get(t)!.length && (t !== DOWN_CASE || pushes)).map((t) => ({
     id: t,
     loads: loads.get(t)!,
   }));
-  return { nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, soil, notes };
+  const at = new Map(
+    cast.flatMap(({ at, column: { inst } }): [number, { b: number; h: number }][] =>
+      inst.m.kind === "concreteColumn" ? [[idx(at), { b: inst.m.b, h: inst.m.h }]] : [],
+    ),
+  );
+  return {
+    ...{ nodes, els, info, cases, objs: [...objs.values()], supports: out, direct, shear, soil, notes },
+    ...(at.size ? { cast: at } : {}),
+  };
 }
 
 // ===================================== results =====================================
@@ -1095,6 +1139,11 @@ export interface FrameResult {
   /** what each support takes by case, lb, up +; on springs, what stands on the footing there */
   reactions: { support: FrameSupport; v: CaseVector }[];
   soil?: SoilResult;
+  /** concrete beams and columns cast together, with the frame moments */
+  concrete?: CastResult;
+  rcDesign?: RcDesign[];
+  /** the strength combinations, where a check of the frame takes them */
+  strength?: FrameCombo[];
   /** ASD combinations of all cases, wind and seismic each way */
   combos: FrameCombo[];
   /** the gravity ones of them (D, L, Lr, S): compared with the member designs */
@@ -1134,6 +1183,22 @@ function envelope(byType: CaseVector[], combos: FrameCombo[]) {
       if (x < min) [min, cMin] = [x, c.label];
     }
   return { max, min, cMax, cMin };
+}
+
+/** equilibrium of each load case, lb: the vertical loads on the frame, straight on the footings, and the reactions */
+export function statics(r: FrameResult): { id: string; applied: number; direct: number; R: number; ok: boolean }[] {
+  return r.model.cases.map((c, i) => {
+    let applied = 0;
+    let gross = 1; // the up and down forces of a wind or seismic case add to zero
+    for (const l of c.loads) {
+      const P = l.kind === "node" ? -l.F[2] : l.kind === "point" ? l.P : ((l.w1 + l.w2) / 2) * (l.x2 - l.x1);
+      applied += P;
+      gross += Math.abs(P);
+    }
+    const R = r.sol.cases[i].R.reduce((s, v) => s + v[2], 0);
+    const direct = [...r.model.direct.values()].reduce((s, v) => s + v[c.id as "D"], 0);
+    return { id: c.id, applied, direct, R, ok: Math.abs(R - applied) <= 1e-6 * gross };
+  });
 }
 
 /** the frame's results for one load case, one combination, or the envelope of the ASD combinations */
@@ -1282,9 +1347,31 @@ function standsOn(model: FrameModel, sol: FrameSolution, s: FrameSupport, i: num
   return P;
 }
 
-export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
+const done = new WeakMap<ProjectDesign, { p: Project; r: FrameResult }>();
+/** a frame solved elsewhere (in the background): analyseFrame gives it back for the same project and design */
+export const keepFrame = (p: Project, design: ProjectDesign, r: FrameResult) => void done.set(design, { p, r });
+
+export const solvedFrame = (p: Project, design: ProjectDesign): FrameResult | undefined => {
+  const known = done.get(design);
+  return known?.p === p ? known.r : undefined;
+};
+
+/** solved once for a project and its design; say: what it is doing */
+export function analyseFrame(p: Project, design: ProjectDesign, say: (text: string) => void = () => {}): FrameResult {
+  const known = solvedFrame(p, design);
+  if (known) return known;
+  const r = solve(p, design, say);
+  keepFrame(p, design, r);
+  return r;
+}
+
+function solve(p: Project, design: ProjectDesign, say: (text: string) => void): FrameResult {
   const t0 = performance.now();
+  say("Forming the 3D frame from the drawn members");
   const model = buildFrame(p, design);
+  say(
+    `Assembling and solving the stiffness matrix: ${model.nodes.length} joints, ${model.els.length} members, ${model.cases.length} load cases`,
+  );
   // the joints are held sideways, so a level beam whose ends rest at different heights would strut between them and
   // lift or load what it frames into: it carries by bending alone
   const level = new Set(
@@ -1297,14 +1384,15 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const ids = model.cases.map((c) => c.id);
   const ix = new Map(ids.map((c, i) => [c as CaseId, i]));
   let combos = frameCombos(design.ctx, ids, both);
-  let strength: FrameCombo[] = [];
+  let strength = model.soil || model.cast ? frameCombos(design.ctx, ids, both, "LRFD") : [];
   if (model.soil) {
     const n = combos.length;
-    const lift = liftOff(sol, model.soil, ix, [...combos, ...frameCombos(design.ctx, ids, both, "LRFD")]);
+    const lift = liftOff(sol, model.soil, ix, [...combos, ...strength]);
     [combos, strength] = [lift.combos.slice(0, n), lift.combos.slice(n)];
     for (const c of lift.cases) ix.set(c.id as CaseId, sol.cases.push(c) - 1);
   }
   const gravity = combos.filter((c) => !isLateral(c));
+  say("Calculating member forces and joint displacements");
   // one set of stations per element for every case (load edges of all cases), so the cases combine
   const cutsOf = (k: number) =>
     model.cases.flatMap((c) =>
@@ -1315,13 +1403,14 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
   const forces = els.map((e, k) => {
     const cuts = cutsOf(k);
     // an element of a footing is short: its ends and middle
-    const n = model.info[k].role === "footing" ? 2 : 12;
+    const n = model.info[k].role === "footing" ? 2 : 24;
     return sol.cases.map((c, i) => elementForces(e, k, sol, c, model.cases[i]?.loads ?? [], n, cuts));
   });
   // station value by type → vector
   const atType = (k: number, j: number, f: (ef: ElementForces, j: number) => number) =>
     vectorOf(ix, (i) => f(forces[k][i], j));
 
+  say(`Combining the load cases: ${combos.length} combinations`);
   const elements = new Map<string, ElementResult>();
   const compare: MemberCompare[] = [];
   for (const o of model.objs) {
@@ -1447,8 +1536,27 @@ export function analyseFrame(p: Project, design: ProjectDesign): FrameResult {
       frame: f.asd,
       combo: f.combo,
     });
-  const r: FrameResult = { model, sol, ix, reactions, combos, gravity, forces, elements, footings, compare, ms: 0 };
+  const { respond: _, ...solved } = sol;
+  const r: FrameResult = {
+    model,
+    sol: solved,
+    ix,
+    reactions,
+    combos,
+    gravity,
+    forces,
+    elements,
+    footings,
+    compare,
+    ms: 0,
+  };
+  if (strength.length) r.strength = strength;
   if (model.soil) r.soil = soilResult(p, model, sol, ix, forces, combos, strength);
+  if (model.cast) {
+    say("Checking the concrete beams and columns with the frame moments");
+    r.concrete = castResult(design, model, els, sol, ix, strength);
+    r.rcDesign = rcGroups(p, model);
+  }
   r.lateral = frameLateral(p, design, r);
   r.ms = performance.now() - t0;
   return r;

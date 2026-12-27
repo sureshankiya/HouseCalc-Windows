@@ -14,7 +14,15 @@
 type DownloadsNs = { save(r: { filename: string; data: string | Blob }): Promise<{ status: string }> };
 type ClaudeWindow = Window & { claude?: { use?: (name: string) => Promise<unknown> } };
 
-export type SaveOutcome = "saved" | "zipped" | "copied" | "declined" | "unavailable" | "error";
+export type SaveOutcome =
+  | "saved"
+  | "zipped"
+  | "copied"
+  | "declined"
+  | "unavailable"
+  | "error"
+  /** saved under the path chosen in the save window (desktop program) */
+  | { path: string };
 
 const inViewer = () => typeof window !== "undefined" && typeof (window as ClaudeWindow).claude?.use === "function";
 
@@ -70,6 +78,7 @@ export async function saveFile(filename: string, data: string | Blob | Uint8Arra
     // binary files cannot go through the clipboard
     return typeof data === "string" && (await copyText(data)) ? "copied" : "unavailable";
   }
+  const told = savedPath();
   const url = URL.createObjectURL(blobOf());
   const a = document.createElement("a");
   a.href = url;
@@ -77,12 +86,75 @@ export async function saveFile(filename: string, data: string | Blob | Uint8Arra
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return "saved";
+  // the desktop program reads it after the save window is answered
+  void Promise.resolve(told).then(() => setTimeout(() => URL.revokeObjectURL(url), 1000));
+  return (await told) ?? "saved";
+}
+
+/** desktop program: what became of the next file, told by electron/main.cjs once the save window is answered */
+function savedPath(): Promise<SaveOutcome> | undefined {
+  if (!/ Electron\//.test(navigator.userAgent)) return undefined;
+  return new Promise((resolve) =>
+    window.addEventListener(
+      "housecalc-saved",
+      (e) => {
+        const { path, state } = (e as CustomEvent<{ path: string; state: string }>).detail;
+        resolve(state === "completed" ? { path } : state === "cancelled" ? "declined" : "error");
+      },
+      { once: true },
+    ),
+  );
+}
+
+/** a file on the disk that the program may write again */
+export interface FileHandle {
+  name: string;
+  getFile(): Promise<File>;
+  createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void> }>;
+}
+type Pickers = Window & {
+  showSaveFilePicker?: (o: object) => Promise<FileHandle>;
+  showOpenFilePicker?: (o: object) => Promise<FileHandle[]>;
+};
+const PROJECT = [{ description: "HouseCalc project", accept: { "application/json": [".json"] } }];
+const cancelled = (e: unknown) => (e as { name?: string })?.name === "AbortError";
+
+/** to the file it came from (handle), else to the one chosen in the save window; a download where there is none */
+export async function saveToFile(
+  handle: FileHandle | undefined,
+  name: string,
+  text: string,
+): Promise<{ outcome: SaveOutcome; handle?: FileHandle }> {
+  const pick = (window as Pickers).showSaveFilePicker;
+  if (inViewer() || (!handle && !pick)) return { outcome: await saveFile(name, text, "application/json") };
+  try {
+    const to = handle ?? (await pick!.call(window, { suggestedName: name, types: PROJECT }));
+    const file = await to.createWritable();
+    await file.write(text);
+    await file.close();
+    return { outcome: "saved", handle: to };
+  } catch (e) {
+    if (cancelled(e)) return { outcome: "declined" };
+    // the file was moved, or the program may not write there: choose again
+    return handle ? saveToFile(undefined, name, text) : { outcome: await saveFile(name, text, "application/json") };
+  }
+}
+
+/** the open window of the system; undefined: cancelled; false: not available here */
+export async function openFromFile(): Promise<{ file: File; handle: FileHandle } | undefined | false> {
+  const pick = (window as Pickers).showOpenFilePicker;
+  if (inViewer() || !pick) return false;
+  try {
+    const [handle] = await pick.call(window, { types: PROJECT });
+    return { file: await handle.getFile(), handle };
+  } catch (e) {
+    return cancelled(e) ? undefined : false;
+  }
 }
 
 /** Text for the message bar after a save attempt. */
 export function saveMessage(filename: string, outcome: SaveOutcome): { tone: "info" | "error"; text: string } {
+  if (typeof outcome === "object") return { tone: "info", text: `Saved ${outcome.path}.` };
   switch (outcome) {
     case "saved":
       return { tone: "info", text: `Saved ${filename}.` };

@@ -1022,13 +1022,16 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           </>
         }
       />
-      <TR desc="Cantilever from the face" expr={<>c{eq(`${f2(c.cantilever)} in`)}</>} />
+      <TR
+        desc={`Cantilever from the face${c.along ? `, along ${c.along} (governs)` : ""}`}
+        expr={<>c{eq(`${f2(c.cantilever)} in`)}</>}
+      />
       <SubHead title="Flexure" />
       <TR
         desc={`Ultimate moment at the face${per}`}
         expr={
           <>
-            M<sub>u</sub> = q<sub>u</sub> × c² / 2{strip ? "" : " × L"}
+            M<sub>u</sub> = q<sub>u</sub> × c² / 2{strip ? "" : c.along === "L" ? " × B" : " × L"}
             {eq(`${f1(c.Mu / 12)} lb-ft`)}
           </>
         }
@@ -1051,7 +1054,10 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
             desc="Reinforcement and effective depth"
             expr={
               <>
-                A<sub>s</sub> = {f3(c.As!)} in²{per}; d = h − cover − d<sub>b</sub>/2{eq(`${f3(c.d!)} in`)}
+                A<sub>s</sub> = {f3(c.As!)} in²{per}; d = h − cover − {c.inner ? "1.5 d" : "d"}
+                <sub>b</sub>
+                {c.inner ? " (inner layer)" : "/2"}
+                {eq(`${f3(c.d!)} in`)}
               </>
             }
           />
@@ -1101,7 +1107,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
             desc={c.top.plain ? "Plain section, top tension (ACI 318 14.5.2.1a)" : "Top bars (ACI 318 22.2)"}
             expr={
               <>
-                M<sub>u</sub> = q c² / 2{strip ? "" : " × L"} = {f1(c.top.Mu / 12)} lb-ft ≤ φM<sub>n</sub> ={" "}
+                M<sub>u</sub> = q c² / 2{strip ? "" : " × width"} = {f1(c.top.Mu / 12)} lb-ft ≤ φM<sub>n</sub> ={" "}
                 {f1(c.top.phiMn / 12)} lb-ft
                 {c.top.plain ? "" : ` (A_s = ${f3(c.top.As!)} in², d = ${f2(c.top.d!)} in)`}
               </>
@@ -1112,7 +1118,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
       ) : null}
       <SubHead title="One-way shear" />
       <TR
-        desc={`At ${c.plain ? "h" : "d"} = ${f2(c.oneWay.at)} in from the face`}
+        desc={`At ${c.plain ? "h" : "d"} = ${f2(c.oneWay.at)} in from the face${c.oneWay.along ? `, along ${c.oneWay.along}` : ""}`}
         expr={
           <>
             V<sub>u</sub> = {f0(c.oneWay.Vu)} lb ≤ φV<sub>{c.plain ? "n" : "c"}</sub> = {f0(c.oneWay.phiVn)} lb{" "}
@@ -1125,7 +1131,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
         <>
           <SubHead title="Two-way (punching) shear" />
           <TR
-            desc={`Critical perimeter at ${c.plain ? "h" : "d"} / 2`}
+            desc={`Critical perimeter at ${c.plain ? "h" : "d"} / 2, ${c.plain ? "h" : "average d of both layers"} = ${f2(c.twoWay.d)} in`}
             expr={
               <>
                 b<sub>o</sub> = {f1(c.twoWay.bo)} in; V<sub>u</sub> = {f0(c.twoWay.Vu)} lb ≤ φV = {f0(c.twoWay.phiVn)}{" "}
@@ -1190,7 +1196,7 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
   const p = r.psw!;
   return (
     <>
-      <SectionHead title="Perforated shear wall — SDPWS-2021 4.3.3.5 (ASD)" />
+      <SectionHead title="Perforated shear wall — SDPWS-2021 4.3.2.3 (ASD)" />
       <TR
         desc="Geometry"
         expr={
@@ -1202,26 +1208,17 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
       />
       <DataTable
         caption="Full-height segments"
-        head={["Segment", "L_i (ft)", "h / L_i", "C_ar", "L_i C_ar (ft)"]}
+        head={["Segment", "L_i (ft)", "h / L_i", "2 L_i / h ≤ 1", "b_i (ft)"]}
         align={["left", "right", "right", "right", "right"]}
         small
-        rows={p.segments.map((x, i) => [`${i + 1}`, f2(x.L), f3(x.aspect), f3(x.Car), f2(x.L * x.Car)])}
+        rows={p.segments.map((x, i) => [`${i + 1}`, f2(x.L), f3(x.aspect), f3(x.f), f2(x.L * x.f)])}
       />
       <TR
-        desc="Sheathing area ratio — Eq. 4.3-6"
+        desc="Shear capacity adjustment factor — Eq. 4.3-6"
         expr={
           <>
-            r = 1 / (1 + A<sub>o</sub> / (h ΣL<sub>i</sub>)) = 1 / (1 + {f1(p.Ao)} / ({f2(s.h)} × {f2(p.sumL)})) ={" "}
-            {f3(p.r)}
-          </>
-        }
-      />
-      <TR
-        desc="Shear capacity adjustment factor — Eq. 4.3-5"
-        expr={
-          <>
-            C<sub>o</sub> = r / (3 − 2r) × L<sub>tot</sub> / ΣL<sub>i</sub> = {f3(p.r)} / (3 − 2 × {f3(p.r)}) ×{" "}
-            {f2(s.b)} / {f2(p.sumL)} = {f3(p.Co)}
+            C<sub>o</sub> = A<sub>wall</sub> / (3 A<sub>o</sub> + A<sub>fhs</sub>) = {f1(s.b * s.h)} / (3 × {f1(p.Ao)} +{" "}
+            {f1(p.sumL * s.h)}) = {f3(p.Co)} ≤ 1.0
           </>
         }
       />
@@ -1229,8 +1226,8 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
         desc="Unit shear, seismic — Eq. 4.3-9"
         expr={
           <>
-            v<sub>max</sub> = 0.7 E<sub>h</sub> / (C<sub>o</sub> ΣL<sub>i</sub>C<sub>ar</sub>) = 0.7 × {f0(d.Eh)} / (
-            {f3(p.Co)} × {f2(p.sumLadj)}) = {f1(r.vS)} plf ≤ v<sub>s,ASD</sub> = {f1(r.vAllowS)} plf
+            v<sub>max</sub> = 0.7 E<sub>h</sub> / (C<sub>o</sub> Σb<sub>i</sub>) = 0.7 × {f0(d.Eh)} / ({f3(p.Co)} ×{" "}
+            {f2(p.sumLadj)}) = {f1(r.vS)} plf ≤ v<sub>s,ASD</sub> = {f1(r.vAllowS)} plf
           </>
         }
         pass={r.vS <= r.vAllowS}
@@ -1239,31 +1236,31 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
         desc="Unit shear, wind — Eq. 4.3-9"
         expr={
           <>
-            v<sub>max</sub> = 0.6 W / (C<sub>o</sub> ΣL<sub>i</sub>C<sub>ar</sub>) = 0.6 × {f0(d.W)} / ({f3(p.Co)} ×{" "}
-            {f2(p.sumLadj)}) = {f1(r.vW)} plf ≤ v<sub>wc</sub> / 2 = {f1(r.vAllowW)} plf
+            v<sub>max</sub> = 0.6 W / (C<sub>o</sub> Σb<sub>i</sub>) = 0.6 × {f0(d.W)} / ({f3(p.Co)} × {f2(p.sumLadj)})
+            = {f1(r.vW)} plf ≤ v<sub>wc</sub> / 2 = {f1(r.vAllowW)} plf
           </>
         }
         pass={r.vW <= r.vAllowW}
       />
       <TR
-        desc="Nominal unit shear limit — 4.3.5.3"
+        desc="Nominal unit shear limit — 4.3.2.3(4)"
         expr={
           <>
-            v<sub>sc</sub> = {f0(r.vsc)} plf ≤ {f0(p.limit.s)} plf
+            v<sub>n</sub> = {f0(r.vwc)} plf ≤ {f0(p.limit)} plf
           </>
         }
-        pass={r.vsc <= p.limit.s}
+        pass={r.vwc <= p.limit}
       />
       <TR
         desc="Chord / hold-down force — Eq. 4.3-8"
         expr={
           <>
-            T = C = V h / (C<sub>o</sub> ΣL<sub>i</sub>), less the end-post tributary dead load (chord table below)
+            T = C = V h / (C<sub>o</sub> Σb<sub>i</sub>), less the end-post tributary dead load (chord table below)
           </>
         }
       />
       <TR
-        desc="Uplift between hold-downs — 4.3.6.4.2.2"
+        desc="Uplift between hold-downs — 4.3.6.4.2.1"
         expr={
           <>
             t = v<sub>max</sub> = {f1(p.t.s)} plf (0.7E); {f1(p.t.w)} plf (0.6W) — bottom plate of each full-height
@@ -1280,6 +1277,8 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
   const d = r.demand;
   const col = r.compression.col;
   const F = d.stacked ? " + F_u" : "";
+  // over 2:1 in a line shared by capacity
+  const shared = !r.psw && !r.ftao && r.aspect > 2 && (d.mates === "similar" || d.mates === "mixed");
   const spec = m.project.members.find((x): x is ShearWallSpec => x.id === r.id && x.kind === "shearWall");
   const host =
     spec && !spec.links.length && !Object.values(spec.top).some((v) => v > 0)
@@ -1294,9 +1293,9 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
         <>
           In accordance with {m.cycle.sdpws}, ANSI/AWC {m.cycle.nds} (ASD) and the{" "}
           {r.ftao
-            ? "force-transfer-around-openings method (SDPWS 4.3.5.2)"
+            ? "force-transfer-around-openings method (SDPWS 4.3.2.2)"
             : r.psw
-              ? "perforated shear wall method (SDPWS 4.3.3.5)"
+              ? "perforated shear wall method (SDPWS 4.3.2.3)"
               : "segmented shear wall method"}{" "}
           — member {index} of {total}: {r.mark}
         </>
@@ -1420,6 +1419,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
             <>
               SDPWS Table {x.row.table}: v<sub>s</sub> = {f0(x.vs)} plf; v<sub>w</sub> = {f0(x.vw)} plf; G<sub>a</sub> ={" "}
               {f1(x.Ga)} kips/in
+              {x.factors.map((y) => `; × ${f2(y.f)} (${y.why})`).join("")}
               {x.override ? <Flag> (entered — VERIFY)</Flag> : null}
             </>
           }
@@ -1430,25 +1430,27 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
         expr={
           <>
             v<sub>sc</sub> = {f0(r.vsc)} plf; v<sub>wc</sub> = {f0(r.vwc)} plf
-            {r.windSum ? " (wind: wood structural panel + gypsum wallboard, additive — 4.3.3.2.1 exception)" : ""}; G
+            {r.windSum ? " (wind: wood structural panel + gypsum wallboard, additive — 4.3.5.4.2 exception)" : ""}; G
             <sub>ac</sub> = {f1(r.Gac)} kips/in
           </>
         }
       />
       <TR
-        desc="Aspect ratio factor (SDPWS-2021 4.3.3.2)"
+        desc={`Aspect ratio factor (SDPWS-2021 ${shared ? "4.3.5.5.1, wall sharing its line" : "4.3.3.2"})`}
         expr={
           <>
             {rich(
               r.psw
-                ? "applied to each full-height segment (perforated wall table below)"
+                ? "in the segment lengths (perforated wall table below)"
                 : r.ftao
-                  ? r.aspect <= 2
+                  ? r.ftao.pierAspect <= 2
                     ? "pier h_o / L ≤ 2: 1.00"
                     : `1.25 − 0.125 h_o / L = ${f3(r.Car)}`
                   : r.aspect <= 2
                     ? "h / b_s ≤ 2: 1.00"
-                    : `1.25 − 0.125 h / b_s = ${f3(r.Car)}`,
+                    : shared
+                      ? `2 b_s / h = ${f3(r.Car)}`
+                      : `1.25 − 0.125 h / b_s = ${f3(r.Car)}`,
             )}
           </>
         }
@@ -1467,7 +1469,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
         <PerforatedBlock r={r} />
       ) : r.ftao ? (
         <>
-          <SectionHead title="Force transfer around opening — SDPWS 4.3.5.2 (Diekmann rational analysis, ASD)" />
+          <SectionHead title="Force transfer around opening — SDPWS 4.3.2.2 (Diekmann rational analysis, ASD)" />
           <TR
             desc="Geometry"
             expr={
@@ -1569,7 +1571,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           <>
             {rich(
               r.psw
-                ? `T = V h / (C_o ΣL_i) − w_D s / 2${F} (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o ΣL_i = ${f3(r.psw.Co * r.psw.sumL)} ft; C = V h / (C_o ΣL_i) + w s / 2${F}`
+                ? `T = V h / (C_o Σb_i) − w_D s / 2${F} (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o Σb_i = ${f3(r.psw.Co * r.psw.sumLadj)} ft; C = V h / (C_o Σb_i) + w s / 2${F}`
                 : s.overturning === "full"
                   ? `T = (V h − w_D b² / 2) / a${F}, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`
                   : `T = V h / b − w_D s / 2${F} (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`,
@@ -1810,8 +1812,8 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           <>
             {r.psw ? (
               <>
-                v<sub>max</sub> = Q<sub>E</sub> / (C<sub>o</sub> ΣL<sub>i</sub>), b = ΣL<sub>i</sub> = {f2(r.psw.sumL)}{" "}
-                ft
+                v<sub>max</sub> = Q<sub>E</sub> / (C<sub>o</sub> Σb<sub>i</sub>), b = Σb<sub>i</sub> ={" "}
+                {f2(r.psw.sumLadj)} ft
               </>
             ) : (
               <>
@@ -1835,14 +1837,8 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
         desc="Shear wall deflection"
         expr={
           <>
-            δ<sub>sw</sub> = [8 v h³/(E A b) + v h/(1000 G<sub>a</sub>) + h Δ<sub>a</sub>/b]
-            {r.psw ? (
-              <>
-                {" "}
-                / C<sub>o</sub> (SDPWS 4.3.2.2)
-              </>
-            ) : null}{" "}
-            = {fmt(r.drift.bend, 4)} + {fmt(r.drift.shear, 4)} + {fmt(r.drift.slip, 4)}
+            δ<sub>sw</sub> = 8 v h³/(E A b) + v h/(1000 G<sub>a</sub>) + h Δ<sub>a</sub>/b = {fmt(r.drift.bend, 4)} +{" "}
+            {fmt(r.drift.shear, 4)} + {fmt(r.drift.slip, 4)}
             {eq(`${fmt(r.drift.dxe, 4)} in`)}
           </>
         }
