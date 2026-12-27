@@ -8,7 +8,7 @@
  *  - Each diaphragm segment spans between adjacent wall lines (simple span) or cantilevers
  *    past the end lines: R = wL/2 (wL), M = wL²/8 (wL²/2)
  *  - Unit shear v = R / D (D = diaphragm depth parallel to the load) vs v_s / 2.0, v_w / 2.0
- *    (SDPWS Table 4.2A, 4.2.3); aspect ratio L / D (Table 4.2.4)
+ *    (SDPWS-2021 Tables 4.2A, 4.2C); aspect ratio L / D (Table 4.2.2)
  *  - Chord force T = M / D on the double top plate: tension on one ply at the splice (NDS 3.8),
  *    splice by nails (NDS 12.3, C_D = 1.6) or a strap (catalogue allowable)
  *  - Collectors along each wall line: F(x) = v_d x − v_w × (shear-wall length left of x),
@@ -20,6 +20,7 @@
 import { fmt } from "../core/fmt";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
 import { diaphragmMaxAspect, diaphragmValues, type DiaphragmEdge } from "../data/diaphragm";
+import { gravityFactor } from "../data/sdpws";
 import { SPECIFIC_GRAVITY, type Grade, type Species } from "../data/sawn";
 import { nailDef, nailSingleShear } from "../design/dowel";
 import { governingCheck, resolveWood, type Check } from "../design/wood";
@@ -109,7 +110,8 @@ export interface DiaphragmResult extends MemberResultBase {
   kind: "diaphragm";
   input: DiaphragmInput;
   demand: DiaphragmDemand;
-  values: { vs: number; vw: number; text: string; row: import("../data/diaphragm").DiaphragmRow };
+  /** nominal shears with the specific gravity factor sg */
+  values: { vs: number; vw: number; sg: number; text: string; row: import("../data/diaphragm").DiaphragmRow };
   vAllowS: number;
   vAllowW: number;
   wE: number;
@@ -135,7 +137,10 @@ export function designDiaphragm(ctx: DesignContext, d: DiaphragmInput, dem: Diap
   const nds = ndsOf(ctx);
   if (dem.lines.length < 1) throw new Error("Diaphragm: no wall lines in this story and direction");
   const lines = [...dem.lines].sort((a, b) => a.pos - b.pos);
-  const values = diaphragmValues(d.sheathing, d.blocked, d.edge, d.unblockedCase);
+  const table = diaphragmValues(d.sheathing, d.blocked, d.edge, d.unblockedCase);
+  // Table 4.2A footnote 2: framing of a lower specific gravity than DF-L and SP, taken as the species of the plates
+  const sg = gravityFactor(SPECIFIC_GRAVITY[d.chord.species]);
+  const values = { ...table, vs: table.vs * sg, vw: table.vw * sg, sg };
   const vAllowS = values.vs / 2;
   const vAllowW = values.vw / 2;
   const wE = dem.Fpx / dem.Dspan;
@@ -201,7 +206,7 @@ export function designDiaphragm(ctx: DesignContext, d: DiaphragmInput, dem: Diap
   const checks: Check[] = [];
   const gs = segments.reduce((a, s) => (s.vE > a.vE ? s : a), segments[0]);
   checks.push({
-    name: "Diaphragm unit shear, seismic 0.7F_px (SDPWS-2021 Table 4.2A, v_s / 2.0)",
+    name: "Diaphragm unit shear, seismic 0.7F_px (SDPWS-2021 Table 4.2A / 4.2C, v_n / 2.8)",
     demand: 0.7 * gs.vE,
     capacity: vAllowS,
     ratio: (0.7 * gs.vE) / vAllowS,
@@ -212,7 +217,7 @@ export function designDiaphragm(ctx: DesignContext, d: DiaphragmInput, dem: Diap
   });
   const gw = segments.reduce((a, s) => (s.vW > a.vW ? s : a), segments[0]);
   checks.push({
-    name: "Diaphragm unit shear, wind 0.6W (SDPWS-2021 Table 4.2A, v_w / 2.0)",
+    name: "Diaphragm unit shear, wind 0.6W (SDPWS-2021 Table 4.2A / 4.2C, v_n / 2.0)",
     demand: 0.6 * gw.vW,
     capacity: vAllowW,
     ratio: (0.6 * gw.vW) / vAllowW,
@@ -224,7 +229,7 @@ export function designDiaphragm(ctx: DesignContext, d: DiaphragmInput, dem: Diap
   const maxAspect = diaphragmMaxAspect(d.blocked);
   const ga = segments.reduce((a, s) => (s.aspect > a.aspect ? s : a), segments[0]);
   checks.push({
-    name: `Diaphragm aspect ratio L/W (SDPWS max. diaphragm aspect ratio) — ${ga.label}`,
+    name: `Diaphragm aspect ratio L/W (SDPWS-2021 Table 4.2.2) — ${ga.label}`,
     category: "detailing",
     demand: ga.aspect,
     capacity: maxAspect,

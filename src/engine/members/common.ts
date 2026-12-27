@@ -21,7 +21,14 @@ import {
   type RoofWind,
   type RoofWindAt,
 } from "../loads/wind";
-import { snowDrift, snowLoads, type Asce7Edition, type DriftCase, type SnowResult } from "../loads/snow";
+import {
+  snowDrift,
+  snowLoads,
+  type Asce7Edition,
+  type DriftCase,
+  type RiskCategory,
+  type SnowResult,
+} from "../loads/snow";
 
 /** Site snow parameters; slope and eave-to-ridge distance come from each member. */
 export interface SiteSnow {
@@ -32,6 +39,8 @@ export interface SiteSnow {
   slippery: boolean;
   /** ASCE 7-22 winter wind parameter W2 (drifts) */
   W2?: number;
+  /** Risk Category (ASCE 7-22 minimum snow load) */
+  RC?: RiskCategory;
   /** source of p_g (ASCE Hazard Tool, value, date) */
   pgSource?: string;
 }
@@ -163,6 +172,7 @@ export function resolveSnow(ctx: DesignContext, rise: number, W: number, gable: 
     W,
     gable,
     W2: ctx.snow.W2,
+    RC: ctx.snow.RC,
     pgSource: ctx.snow.pgSource,
   });
 }
@@ -285,6 +295,7 @@ export function extraToBeamLoads(
         pg: ctx.snow.pg,
         ps,
         W2: ctx.snow.W2,
+        Is: ctx.snow.Is,
         case: d.case,
         luUpper: d.luUpper,
         luLower: d.luLower,

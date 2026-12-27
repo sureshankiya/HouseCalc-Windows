@@ -135,9 +135,8 @@ function distLeftOf(ld: BeamLoad, x: number): { F: number; Mx: number } {
   if (l <= EPS) return { F: 0, Mx: 0 };
   const wEnd = x2 - x1 <= EPS ? w1 : w1 + ((w2 - w1) * (end - x1)) / (x2 - x1);
   const F = ((w1 + wEnd) / 2) * l;
-  // centroid of a trapezoid measured from x1
-  const c = Math.abs(w1 + wEnd) < EPS ? l / 2 : (l * (w1 + 2 * wEnd)) / (3 * (w1 + wEnd));
-  return { F, Mx: F * (x - (x1 + c)) };
+  // by integration, so that a load whose two halves cancel (F = 0) keeps its couple
+  return { F, Mx: F * (x - end) + (l * l * (2 * w1 + wEnd)) / 6 };
 }
 
 /** Shear (lb) and moment (lb-ft) at x from statics; side 'L' excludes point forces exactly at x. */
@@ -177,6 +176,30 @@ export function staticsAt(
 interface Mesh {
   nodes: number[];
   supportNode: number[];
+}
+
+/**
+ * Load positions within 0.001 ft of a support, an end or another load moved onto it: beam elements that short (their
+ * stiffness goes with 1 / h³) would spoil the accuracy of the solution by round-off.
+ */
+function aligned(total: number, supports: number[], loads: BeamLoad[]): BeamLoad[] {
+  const SAME = 1e-3;
+  const keys = [...supports, 0, total];
+  const at = (v: number) => {
+    const k = keys.find((q) => Math.abs(q - v) < SAME);
+    if (k === undefined) keys.push(v);
+    return k ?? v;
+  };
+  return loads.map((l) => {
+    if (l.kind === "point") return { ...l, x: at(l.x ?? 0) };
+    const [x1, x2] = [l.x1 ?? 0, l.x2 ?? 0];
+    const [w1, w2] = [l.w1 ?? 0, l.kind === "udl" ? (l.w1 ?? 0) : (l.w2 ?? l.w1 ?? 0)];
+    const [a, b] = [at(x1), at(x2)];
+    // shorter than that itself: its resultant
+    if (b - a < EPS && x2 > x1)
+      return { type: l.type, label: l.label, kind: "point", x: a, P: ((w1 + w2) / 2) * (x2 - x1) };
+    return { ...l, x1: a, x2: b };
+  });
 }
 
 function buildMesh(total: number, supports: number[], loads: BeamLoad[], perSegment = 48): Mesh {
@@ -277,7 +300,7 @@ class BandedSystem {
 export function analyseBeam(
   geometry: BeamGeometry,
   EI: number,
-  loads: BeamLoad[],
+  given: BeamLoad[],
   patternTypes: LoadType[] = ["L", "Lr", "S"],
 ): BeamAnalysis {
   const g: Required<BeamGeometry> = {
@@ -293,6 +316,7 @@ export function analyseBeam(
   if (!(EI > 0)) throw new Error("EI must be greater than zero");
   const supports = supportPositions(g);
   const total = memberLength(g);
+  const loads = aligned(total, supports, given);
   const mesh = buildMesh(total, supports, loads);
   const { nodes, supportNode } = mesh;
   const nn = nodes.length;
@@ -397,7 +421,8 @@ export function analyseBeam(
     for (const x of nodes) {
       const l = staticsAt(x, supports, R, set, "L", Mr);
       const r = staticsAt(x, supports, R, set, "R", Mr);
-      M.push(r.M);
+      // at a fixed right end the moment in the beam is the one left of the support
+      M.push(g.fixedRight && x === nodes[nn - 1] ? l.M : r.M);
       VL.push(l.V);
       VR.push(r.V);
     }

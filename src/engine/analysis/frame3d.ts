@@ -495,12 +495,12 @@ export function elementForces(
   const x = [...cuts].sort((a, b) => a - b);
   const [fi] = cs.end[k];
   // resultant (force, moment arm) of loads left of s, local components; distributed in lb/in → lb/ft ×12
-  const left = (s: number) => {
+  const left = (s: number, at = false) => {
     const F: Vec3 = [0, 0, 0];
     const M: Vec3 = [0, 0, 0]; // Σ F·(s − ξ) for y and z
     for (const l of ls) {
       if (l.point) {
-        if (l.x1 < s - 1e-9 || (s >= L - 1e-9 && l.x1 <= L))
+        if (l.x1 < s - 1e-9 || (at && l.x1 <= s + 1e-9) || (s >= L - 1e-9 && l.x1 <= L))
           for (let c = 0; c < 3; c++) {
             F[c] += l.w1[c];
             M[c] += l.w1[c] * (s - l.x1);
@@ -515,9 +515,8 @@ export function elementForces(
         const wa = wAt(c, a);
         const wb = wAt(c, b);
         const f = ((wa + wb) / 2) * (b - a);
-        const cen = Math.abs(wa + wb) < 1e-12 ? (b - a) / 2 : ((b - a) * (wa + 2 * wb)) / (3 * (wa + wb));
         F[c] += f;
-        M[c] += f * (s - (a + cen));
+        M[c] += f * (s - b) + ((b - a) ** 2 * (2 * wa + wb)) / 6;
       }
     }
     return { F, M };
@@ -532,20 +531,33 @@ export function elementForces(
     out.Mz.push(-fi[5] + s * fi[1] + M[1]);
     out.My.push(-fi[4] - s * fi[2] - M[2]);
   }
-  // deflection: v'' = Mz / EIz, w'' = −My / EIy (lb-in, in), fitted to the end translations
+  // deflection: v'' = Mz / EIz, w'' = −My / EIy (lb-in, in), fitted to the end translations. The moment between two
+  // stations is the cubic with its end values and slopes (the shears), so the integration is exact for linear loads
   const di = toLocal(lam, [...cs.d[e.i], ...cs.d[e.j]]);
-  const integ = (curv: number[]) => {
-    const slope = [0];
+  const integ = (M: number[], V: number[], c: number, EI: number) => {
+    let slope = 0;
     const v = [0];
     for (let i = 1; i < x.length; i++) {
       const h = (x[i] - x[i - 1]) * FT;
-      slope.push(slope[i - 1] + ((curv[i - 1] + curv[i]) / 2) * h);
-      v.push(v[i - 1] + ((slope[i - 1] + slope[i]) / 2) * h);
+      const [k0, k1] = [(M[i - 1] * FT) / EI, (M[i] * FT) / EI];
+      // the shear just right of the first station: with a point load at it
+      const [q0, q1] = [(V[i - 1] + left(x[i - 1], true).F[c] - left(x[i - 1]).F[c]) / EI, V[i] / EI];
+      v.push(v[i - 1] + slope * h + (h * h * (7 * k0 + 3 * k1)) / 20 + (h ** 3 * (3 * q0 - 2 * q1)) / 60);
+      slope += (h * (k0 + k1)) / 2 + (h * h * (q0 - q1)) / 12;
     }
     return v;
   };
   const fit = (v: number[], a: number, b: number) => v.map((vi, i) => vi + a + (b - a - v[v.length - 1]) * (x[i] / L));
-  out.dy = fit(integ(out.Mz.map((m) => (m * FT) / (e.E * e.Iz))), di[1], di[7]);
-  out.dz = fit(integ(out.My.map((m) => (-m * FT) / (e.E * e.Iy))), di[2], di[8]);
+  out.dy = fit(integ(out.Mz, out.Vy, 1, e.E * e.Iz), di[1], di[7]);
+  out.dz = fit(
+    integ(
+      out.My.map((m) => -m),
+      out.Vz,
+      2,
+      e.E * e.Iy,
+    ),
+    di[2],
+    di[8],
+  );
   return out;
 }

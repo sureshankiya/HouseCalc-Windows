@@ -1271,7 +1271,7 @@ function Workbench() {
         ) : null}
 
         <div className="flex min-w-0 flex-1 flex-col print:block">
-          <div className="no-print flex h-8 shrink-0 items-stretch gap-1 border-b border-border bg-muted px-1">
+          <div className="no-print flex min-h-8 shrink-0 flex-wrap items-stretch gap-1 border-b border-border bg-muted px-1">
             <button
               type="button"
               className={`${dockBtn(docks.left)} self-center`}
@@ -1287,7 +1287,7 @@ function Workbench() {
                 key={k}
                 type="button"
                 aria-pressed={mode === k}
-                className={`whitespace-nowrap border-b-2 px-3 text-xs ${mode === k ? "border-primary bg-card font-semibold" : "border-transparent hover:bg-card/60"}`}
+                className={`h-8 whitespace-nowrap border-b-2 px-3 text-xs ${mode === k ? "border-primary bg-card font-semibold" : "border-transparent hover:bg-card/60"}`}
                 onClick={() => setMode(k)}
               >
                 {name}

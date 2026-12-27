@@ -1,15 +1,12 @@
 /**
  * SDPWS nominal unit shear capacities and apparent shear stiffness for
- * wood-frame shear walls (SDPWS Table 4.3A wood structural panels, blocked;
- * Table 4.3B particleboard; Table 4.3C gypsum). Nominal values: ASD capacity = v / 2.0 (SDPWS-2021 4.3, Tables 4.3A–4.3C).
+ * wood-frame shear walls (SDPWS-2021 Table 4.3A wood-based panels, blocked; Table 4.3C gypsum).
  *
- * Wind capacity v_w = 1.4 v_s for wood structural panels (Table 4.3A);
- * gypsum v_w = v_s (Table 4.3C).
+ * The 2021 tables print one nominal value v_n: seismic v_n / 2.8 and wind v_n / 2.0 for ASD (4.1.4). It is kept here
+ * as v_s = v_n / 1.4 for wood-based panels (the 2015 seismic column, used with 2.0) and as v_n for gypsum.
  *
- * Status: VERIFY. Rows marked "portfolio" match the values printed on the Tedds
- * shear-wall sheets in the engineer's permit sets; the remaining cells were
- * entered from the 2015 / 2021 tables and must be confirmed against the
- * printed SDPWS of the adopted edition before issue.
+ * Every cell was compared with the tables of the edition published by AWC; rows marked "portfolio" also match the
+ * values printed on the Tedds shear-wall sheets in the engineer's permit sets.
  */
 
 export type SheathingFamily = "wsp" | "gypsum";
@@ -30,9 +27,11 @@ export interface SheathingRow {
   Ga: Partial<Record<6 | 4 | 3 | 2, number>>;
   /** maximum aspect ratio h / b_s (SDPWS-2021 Table 4.3.3; Table 4.3.4 in 2015) */
   maxAspect: number;
+  /** maximum stud spacing for the tabulated values, in (Table 4.3C) */
+  maxStud?: number;
   /** cells taken from the engineer's Tedds sheets, as "spacing" keys */
   portfolio?: Array<6 | 4 | 3 | 2>;
-  table: "4.3A" | "4.3B" | "4.3C";
+  table: "4.3A" | "4.3C";
   note?: string;
 }
 
@@ -82,7 +81,7 @@ export const SHEATHING: SheathingRow[] = [
     [510, 790, 1010, 1340],
     [16, 21, 27, 40],
     undefined,
-    "Portfolio Tedds sheets print v_s = 860 plf at 4 in. for this panel (15/32 in. values) — confirm the adopted SDPWS row",
+    "Portfolio Tedds sheets print v_s = 860 plf at 4 in. for this panel: the 15/32 in. value (footnote 2)",
   ),
   wsp(
     "SI-15/32-8d",
@@ -91,7 +90,7 @@ export const SHEATHING: SheathingRow[] = [
     1.375,
     0.46875,
     [560, 860, 1100, 1460],
-    [14, 20, 26, 38],
+    [14, 18, 24, 37],
   ),
   wsp(
     "SI-15/32-10d",
@@ -109,10 +108,10 @@ export const SHEATHING: SheathingRow[] = [
     1.25,
     0.375,
     [400, 600, 780, 1020],
-    [11, 15, 19, 26],
+    [11, 15, 20, 32],
     [6],
   ),
-  wsp("SH-3/8-8d", "3/8 in. rated sheathing OSB", "8d common", 1.375, 0.375, [440, 640, 820, 1060], [14, 20, 25, 34]),
+  wsp("SH-3/8-8d", "3/8 in. rated sheathing OSB", "8d common", 1.375, 0.375, [440, 640, 820, 1060], [17, 25, 31, 45]),
   wsp(
     "SH-7/16-8d",
     "7/16 in. rated sheathing OSB",
@@ -120,7 +119,7 @@ export const SHEATHING: SheathingRow[] = [
     1.375,
     0.4375,
     [480, 700, 900, 1170],
-    [15, 21, 26, 36],
+    [15, 22, 28, 42],
   ),
   wsp(
     "SH-7/16-8d-across",
@@ -129,7 +128,7 @@ export const SHEATHING: SheathingRow[] = [
     1.375,
     0.4375,
     [520, 760, 980, 1280],
-    [16, 22, 27, 37],
+    [15, 22, 28, 42],
     [4],
     "SDPWS Table 4.3A note: 15/32 in. values for 3/8 and 7/16 in. panels applied across studs",
   ),
@@ -140,8 +139,7 @@ export const SHEATHING: SheathingRow[] = [
     1.375,
     0.46875,
     [520, 760, 980, 1280],
-    [16, 22, 27, 37],
-    [4],
+    [13, 19, 25, 39],
   ),
   wsp(
     "SH-15/32-10d",
@@ -150,7 +148,7 @@ export const SHEATHING: SheathingRow[] = [
     1.5,
     0.46875,
     [620, 920, 1200, 1540],
-    [20, 26, 33, 46],
+    [22, 30, 37, 52],
   ),
   wsp(
     "SH-19/32-10d",
@@ -159,21 +157,21 @@ export const SHEATHING: SheathingRow[] = [
     1.5,
     0.59375,
     [680, 1020, 1330, 1740],
-    [22, 29, 36, 51],
+    [19, 26, 33, 48],
   ),
   {
     key: "PB-5/8-10d",
     family: "wsp",
     label: "5/8 in. particleboard sheathing",
     nail: "10d common",
-    penetration: 1.625,
+    penetration: 1.5,
     t: 0.625,
     vs: { 4: 610 },
     Ga: { 4: 23 },
     maxAspect: 2,
     portfolio: [4],
-    table: "4.3B",
-    note: "Particleboard (SDPWS Table 4.3B); v_w = 1.4 v_s; maximum aspect ratio 2:1 as printed on the portfolio Tedds sheets",
+    table: "4.3A",
+    note: "Particleboard: maximum aspect ratio 2:1; seismic forces in SDC A–C only (4.3.7.3)",
   },
   {
     key: "PS-3/8-8dcasing",
@@ -191,15 +189,31 @@ export const SHEATHING: SheathingRow[] = [
   {
     key: "GWB-1/2-4",
     family: "gypsum",
-    label: "1/2 in. gypsum wallboard, unblocked",
+    label: "1/2 in. gypsum wallboard, unblocked, studs at 16 in.",
+    nail: "5d cooler or 0.120 in. nail",
+    penetration: 1,
+    t: 0.5,
+    vs: { 4: 250 },
+    Ga: { 4: 6.5 },
+    maxAspect: 1.5,
+    maxStud: 16,
+    portfolio: [4],
+    table: "4.3C",
+    note: "Maximum aspect ratio 1.5:1 (unblocked)",
+  },
+  {
+    key: "GWB-1/2-4-24",
+    family: "gypsum",
+    label: "1/2 in. gypsum wallboard, unblocked, studs at 24 in.",
     nail: "5d cooler or 0.120 in. nail",
     penetration: 1,
     t: 0.5,
     vs: { 4: 220 },
-    Ga: { 4: 6.5 },
+    Ga: { 4: 6 },
     maxAspect: 1.5,
+    maxStud: 24,
     table: "4.3C",
-    note: "Unblocked, 4 in. edge spacing: 220 plf (Table 4.3C as reproduced by WoodWorks; the Blackthorne Tedds sheets print 250 plf, the blocked value). Maximum aspect ratio 1.5:1 (unblocked gypsum)",
+    note: "Maximum aspect ratio 1.5:1 (unblocked)",
   },
   {
     key: "GSH-1/2-2x8-4",
@@ -211,6 +225,7 @@ export const SHEATHING: SheathingRow[] = [
     vs: { 4: 150 },
     Ga: { 4: 4 },
     maxAspect: 1.5,
+    maxStud: 16,
     portfolio: [4],
     table: "4.3C",
   },
@@ -224,6 +239,7 @@ export const SHEATHING: SheathingRow[] = [
     vs: { 4: 350 },
     Ga: { 4: 8.5 },
     maxAspect: 2,
+    maxStud: 24,
     portfolio: [4],
     table: "4.3C",
   },
@@ -237,6 +253,7 @@ export const SHEATHING: SheathingRow[] = [
     vs: { 4: 350 },
     Ga: { 4: 8.5 },
     maxAspect: 2,
+    maxStud: 16,
     portfolio: [4],
     table: "4.3C",
   },
@@ -250,6 +267,7 @@ export const SHEATHING: SheathingRow[] = [
     vs: { 4: 400 },
     Ga: { 4: 9.5 },
     maxAspect: 2,
+    maxStud: 16,
     portfolio: [4],
     table: "4.3C",
   },
@@ -260,6 +278,9 @@ export const sheathingRow = (key: string): SheathingRow => {
   if (!r) throw new Error(`Unknown sheathing ${key}`);
   return r;
 };
+
+/** Table 4.3A footnote 3: reduction for framing of a specific gravity below DF-L and SP; gypsum has none. */
+export const gravityFactor = (G: number) => Math.min(1, 1 - (0.5 - G));
 
 export const edgeSpacings = (r: SheathingRow) => ([6, 4, 3, 2] as const).filter((s) => r.vs[s] !== undefined);
 
@@ -275,11 +296,10 @@ export function sideValues(key: string, spacing: number): { vs: number; vw: numb
 }
 
 /**
- * SDPWS Table 4.3A footnote: 3/8 in. and 7/16 in. wood structural panels on studs spaced
+ * SDPWS Table 4.3A footnote 2: 3/8 in. and 7/16 in. wood structural panels on studs spaced
  * 16 in. o.c. or less, or applied with the long dimension across studs, may use the shear
  * values of 15/32 in. panels with the same nailing. Returns the 15/32 in. v_s, or undefined
- * when the row does not qualify or no 15/32 in. row has the same nail (VERIFY the footnote
- * in the adopted edition).
+ * when the row does not qualify or no 15/32 in. row has the same nail.
  */
 export function panel1532Shear(key: string, spacing: number): { vs: number; key: string } | undefined {
   const row = sheathingRow(key);

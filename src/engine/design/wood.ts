@@ -562,8 +562,11 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
   const dFt = mat.d / 12;
   const sections: Array<{ x: number; side: "L" | "R"; support: number }> = [];
   analysis.supports.forEach((xs, i) => {
-    if (xs + dFt < total - 1e-6) sections.push({ x: xs + dFt, side: "R", support: i });
-    if (xs - dFt > 1e-6) sections.push({ x: xs - dFt, side: "L", support: i });
+    const right = (analysis.supports[i + 1] ?? total) - xs;
+    const left = xs - (analysis.supports[i - 1] ?? 0);
+    // a span or overhang not longer than d has no such section: the full shear at the support
+    if (right > 1e-6) sections.push({ x: right > dFt ? xs + dFt : xs, side: "R", support: i });
+    if (left > 1e-6) sections.push({ x: left > dFt ? xs - dFt : xs, side: "L", support: i });
   });
   const pointWithinD = (support: number, side: "L" | "R") => {
     const xs = analysis.supports[support];
@@ -802,7 +805,9 @@ export function designWoodBeam(input: WoodBeamInput): WoodBeamResult {
       }
     }
     const lb = input.bearingLengths[i] ?? input.bearingLengths[input.bearingLengths.length - 1] ?? 1.5;
-    const atEnd = xs <= 0.25 + 1e-6 || xs >= total - 0.25 - 1e-6;
+    // C_b is for a bearing not nearer than 3 in. to the end of the member (NDS 3.10.4): from its edge
+    const toEnd = Math.min(xs, total - xs) * 12 - lb / 2;
+    const atEnd = toEnd < 3 - 1e-6;
     const Cb = bearingAreaFactor(lb, atEnd);
     const FcperpPrime = mat.Fcperp * CM.Fcperp * Ct * CiPerp * Cb;
     const fcperp = R / (mat.b * lb);

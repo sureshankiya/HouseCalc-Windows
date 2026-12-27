@@ -54,7 +54,10 @@ describe("portfolio parity — Phase 2", () => {
     expect(row.fc).toBeCloseTo(533, 0); // Tedds 533 psi
     expect(row.fb).toBeCloseTo(348, 0); // Tedds 348 psi
     expect(row.FbPrime).toBeCloseTo(1080, 0); // Tedds 1080 psi
-    expect(row.interaction).toBeCloseTo(0.984, 2); // Tedds 0.984
+    const byHand = (k: number) => (row.fc / row.FcPrime) ** 2 + (row.fb * k) / (row.FbPrime * (1 - row.fc / row.FcE1));
+    expect(byHand(1)).toBeCloseTo(0.984, 2); // Tedds 0.984: a given moment, Eq. 3.9-3
+    // the moment of an eccentric load: NDS Eq. 15.4-3
+    expect(row.interaction).toBeCloseTo(byHand(1 + (0.234 * row.fc) / row.FcE1), 9);
   });
 
   it("1002 3rd St SW1 (Tedds): 24.913 ft × 9 ft, 7/16 Str I + 5/8 gypsum sheathing, W = 135 lb, E = 40 lb", () => {
@@ -100,7 +103,7 @@ describe("portfolio parity — Phase 2", () => {
     );
     expect(r.vsc).toBe(860);
     expect(r.vwc).toBe(1205);
-    expect(r.Gac).toBe(30.5);
+    expect(r.Gac).toBe(21); // Tedds adds both faces (30.5); SDPWS-2021 4.3.5.4.2: the face whose capacity is used
     expect((r.vAllowS * 24.913) / 1000).toBeCloseTo(10.713, 2); // Tedds Vs = 10.713 kips
     expect((r.vAllowW * 24.913) / 1000).toBeCloseTo(15.01, 1); // Tedds Vw = 15.01 kips
     const col = r.compression.col.governing;
@@ -112,7 +115,7 @@ describe("portfolio parity — Phase 2", () => {
     expect(col.fc).toBeCloseTo(33, 0);
     const tRow = r.chord.find((c) => c.combo === "(0.6 − 0.14 SDS)D + 0.7E")!;
     expect(tRow.T).toBeCloseTo(-64.4, 0); // Tedds T = −0.064 kips
-    expect(r.drift.dx).toBeCloseTo(0.0016, 3); // Tedds 0.002 in
+    expect(r.drift.dx).toBeCloseTo(0.0021, 3); // Tedds 0.002 in
     expect(r.drift.allow).toBeCloseTo(2.16, 2); // Tedds Δ = 2.16 in
   });
 

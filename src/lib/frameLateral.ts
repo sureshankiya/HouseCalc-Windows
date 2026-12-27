@@ -186,7 +186,7 @@ export function frameShearWalls(p: Project, design: ProjectDesign, every: Inst[]
         a: i.a,
         b: i.b,
         h: r.input.h + (depth.get(m.id) ?? 0),
-        ...(r.psw ? { arm: r.psw.Co * r.psw.sumL } : {}),
+        ...(r.psw ? { arm: r.psw.Co * r.psw.sumLadj } : {}),
         V,
       },
     ];

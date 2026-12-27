@@ -1354,7 +1354,7 @@ function solve(p: Project, design: ProjectDesign, say: (text: string) => void): 
   const forces = els.map((e, k) => {
     const cuts = cutsOf(k);
     // an element of a footing is short: its ends and middle
-    const n = model.info[k].role === "footing" ? 2 : 12;
+    const n = model.info[k].role === "footing" ? 2 : 24;
     return sol.cases.map((c, i) => elementForces(e, k, sol, c, model.cases[i]?.loads ?? [], n, cuts));
   });
   // station value by type → vector

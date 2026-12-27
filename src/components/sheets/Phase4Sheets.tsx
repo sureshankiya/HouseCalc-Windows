@@ -502,8 +502,8 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
             desc="Forces"
             expr={
               <>
-                V = {f0(r.inPlaneRes.V)} lb; M = V h = {f0(r.inPlaneRes.M / 12)} lb-ft; P = {f0(r.inPlaneRes.P)} lb;
-                M/(Vd) = {f3(r.inPlaneRes.MVd)}
+                V = {f0(r.inPlaneRes.V)} lb; M = {f0(r.inPlaneRes.M / 12)} lb-ft; P = {f0(r.inPlaneRes.P)} lb; M/(Vd) ={" "}
+                {f3(r.inPlaneRes.MVd)}
               </>
             }
           />

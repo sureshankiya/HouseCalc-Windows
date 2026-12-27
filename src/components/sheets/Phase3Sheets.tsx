@@ -898,7 +898,8 @@ export function BasePlateSheet({ m, r, index, total, received }: SheetProps<Base
         desc="Column weld (elastic line method)"
         expr={
           <>
-            f<sub>r</sub> = √(f<sub>n</sub>² + f<sub>v</sub>²) = {f3(gp.weld.fr)} kip/in ≤ {f3(gp.weld.cap)} kip/in
+            A<sub>w</sub> = {f2(gp.weld.Aw)} in; S<sub>w</sub> = {f2(gp.weld.Sw)} in²; f<sub>r</sub> = √(f<sub>n</sub>²
+            + f<sub>v</sub>²) = {f3(gp.weld.fr)} kip/in ≤ {f3(gp.weld.cap)} kip/in
           </>
         }
         pass={gp.weld.ratio <= 1}
@@ -988,8 +989,8 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
         desc="Sheathing"
         expr={
           <>
-            {r.values.text}: v<sub>s</sub> = {f0(r.values.vs)} plf, v<sub>w</sub> = {f0(r.values.vw)} plf (nominal){" "}
-            <Flag>— VERIFY Table 4.2A</Flag>
+            {r.values.text}: v<sub>s</sub> = {f0(r.values.vs)} plf, v<sub>w</sub> = {f0(r.values.vw)} plf (nominal)
+            {r.values.sg < 1 ? `, with × ${f2(r.values.sg)} for ${r.input.chord.species} framing (footnote 2)` : ""}
           </>
         }
       />

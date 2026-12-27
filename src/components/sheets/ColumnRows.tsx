@@ -176,6 +176,9 @@ export function CombinedRows({
   title: string;
 }) {
   const ok = row.interaction <= 1;
+  // the moment of an eccentric load is increased by 0.234 f_c / F_cE1
+  const more = row.fbe * 0.234 * (row.fc / row.FcE1);
+  const fbA = row.fb + more;
   return (
     <>
       <SubHead title={`${title} — combination ${row.combo.label} (C_D = ${f2(row.CD)})`} />
@@ -200,17 +203,40 @@ export function CombinedRows({
           </>
         }
       />
+      {row.fbe > 0 ? (
+        <TR
+          desc="With the eccentric part × (1 + 0.234 f_c / F_cE1) — NDS 15.4.1"
+          expr={
+            <>
+              f<sub>b</sub> + 0.234 × ({f1(row.fc)}/{f0(row.FcE1)}) × {f1(row.fbe)}
+              {eq(psi(fbA))}
+            </>
+          }
+        />
+      ) : null}
       <TR
-        desc="Combined bending and compression — Eq. 3.9-3"
+        desc={`Combined bending and compression — Eq. 3.9-3${row.fbe > 0 ? ", eccentric load per NDS 15.4.1" : ""}`}
         expr={
           <>
             (f<sub>c</sub>/F<sub>c</sub>')² + f<sub>b</sub>/[F<sub>b</sub>' (1 − f<sub>c</sub>/F<sub>cE1</sub>)] = (
-            {f1(row.fc)}/{f1(row.FcPrime)})² + {f1(row.fb)}/[{f1(row.FbPrime)} × (1 − {f1(row.fc)}/{f0(row.FcE1)})]
+            {f1(row.fc)}/{f1(row.FcPrime)})² + {f1(fbA)}/[{f1(row.FbPrime)} × (1 − {f1(row.fc)}/{f0(row.FcE1)})]
             {eq(f3(row.interaction))}
           </>
         }
         pass={ok}
       />
+      {Number.isFinite(row.FcE2) ? (
+        <TR
+          desc="Buckling out of the plane of bending — Eq. 3.9-4"
+          expr={
+            <>
+              f<sub>c</sub>/F<sub>cE2</sub> + (f<sub>b</sub>/F<sub>bE</sub>)² = {f1(row.fc)}/{f1(row.FcE2)} + ({f1(fbA)}
+              /{Number.isFinite(col.FbE) ? f0(col.FbE) : "∞"})²{eq(f3(row.stability))}
+            </>
+          }
+          pass={row.stability < 1}
+        />
+      ) : null}
       <TR
         desc="Stability limit"
         expr={

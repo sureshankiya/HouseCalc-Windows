@@ -589,12 +589,13 @@ export function designWoodTruss(ctx: DesignContext, t: WoodTrussInput): WoodTrus
       const ft = Math.max(0, F) / (M.A * t.netSection);
       const Ft = M.Ft * cs.CD * M.CFt;
       const fc = Math.max(0, -F) / M.A;
-      const Fc =
-        M.Fc *
-        cs.CD *
-        M.CFc *
-        columnStabilityFactor((0.822 * M.Emin) / ((l * 12) / M.d) ** 2, M.Fc * cs.CD * M.CFc, 0.8);
-      const ratio = fc > 0 ? (fc / Fc) ** 2 + fb / Fb : Math.max(ft / Ft + fb / Fb, (fb - ft) / Fb);
+      const Fs = M.Fc * cs.CD * M.CFc;
+      const FcE1 = (0.822 * M.Emin) / ((l * 12) / M.d) ** 2;
+      const Fc = Fs * columnStabilityFactor(FcE1, Fs, 0.8);
+      const ratio =
+        fc > 0
+          ? (fc / Fc) ** 2 + fb / (Fb * Math.max(1e-6, 1 - fc / FcE1))
+          : Math.max(ft / Ft + fb / Fb, (fb - ft) / Fb);
       if (!bcC || ratio > bcC.ratio)
         bcC = {
           member: m.name,

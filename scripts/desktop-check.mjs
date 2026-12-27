@@ -20,6 +20,12 @@ async function start() {
   const app = await _electron.launch({ executablePath: exe, args, timeout: 60000 });
   const p = await app.firstWindow();
   p.setDefaultTimeout(30000);
+  // a small laptop screen: every button must still be within reach
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    w.unmaximize();
+    w.setBounds({ x: 0, y: 0, width: 1024, height: 720 });
+  });
   p.on("pageerror", (e) => errors.push(e.message));
   // the question whether to leave is answered by the program itself
   p.on("dialog", (d) => d.accept().catch(() => {}));

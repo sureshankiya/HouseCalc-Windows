@@ -148,7 +148,7 @@ function evaluate(ctx: DesignContext, p: PostInput, material = p.material) {
     P,
     w: windPlf > 0 ? loadVector({ W: windPlf }) : undefined,
     e: p.eccentricity,
-    lu: windPlf > 0 ? H : 0,
+    lu: windPlf > 0 || p.eccentricity ? H : 0,
     combos,
     present,
   });
@@ -235,7 +235,7 @@ function checksOf(ev: ReturnType<typeof evaluate>): Check[] {
       unit: "psi",
     },
   ];
-  if (g.fb > 0)
+  if (g.fb > 0) {
     checks.push({
       name: "Combined bending and axial compression (NDS Eq. 3.9-3)",
       demand: g.interaction,
@@ -246,6 +246,17 @@ function checksOf(ev: ReturnType<typeof evaluate>): Check[] {
       CD: g.CD,
       unit: "",
     });
+    checks.push({
+      name: "Buckling out of the plane of bending (NDS Eq. 3.9-4)",
+      demand: g.stability,
+      capacity: 1,
+      ratio: g.stability,
+      pass: g.stability < 1,
+      combo: g.combo.label,
+      CD: g.CD,
+      unit: "",
+    });
+  }
   if (ev.bearingPerp)
     checks.push({
       name: `Bearing on ${ev.bearingPerp.support} (NDS 3.10.2)`,

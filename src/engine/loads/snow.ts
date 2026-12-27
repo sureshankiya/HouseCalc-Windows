@@ -3,23 +3,30 @@
  *  - Flat-roof snow load: ASCE 7-16 Eq. 7.3-1 pf = 0.7 Ce Ct Is pg; ASCE 7-22 Eq. 7.3-1 pf = 0.7 Ce Ct pg
  *    (ASCE 7-22 ground snow loads are risk-targeted, so Is is not applied).
  *  - Sloped-roof snow load: ps = Cs pf (§7.4), Cs from Fig. 7.4-1 (formula form).
- *  - Minimum snow load for low-slope roofs (§7.3.4 in 7-16, §7.3.3 in 7-22): slopes < 15°.
- *  - Rain-on-snow surcharge (§7.10): 5 psf (ASCE 7-16) / 8 psf (ASCE 7-22, strength-level snow)
- *    where 0 < pg ≤ 20 psf and slope (deg) < W / 50.
+ *  - Minimum snow load for low-slope roofs (§7.3.4 in 7-16, §7.3.3 in 7-22): slopes < 15°; pg up to 20 psf × Is
+ *    (ASCE 7-16) or p_m,max = 25 / 30 / 35 / 40 psf for Risk Category I to IV (ASCE 7-22 Table 7.3-4).
+ *  - Rain-on-snow surcharge (§7.10): 5 psf where 0 < pg ≤ 20 psf (ASCE 7-16) / 8 psf where 0 < pg ≤ p_m,max
+ *    (ASCE 7-22, strength-level snow), slope (deg) < W / 50.
  *  - Unbalanced snow on hip and gable roofs (§7.6.1): 2.38° ≤ slope ≤ 30.2°; for W ≤ 20 ft and
  *    simply supported prismatic members from ridge to eave the leeward side carries Is·pg (7-16) or
  *    pg (7-22) with the windward side unloaded. W > 20 ft: windward 0.3 ps, leeward ps plus the
  *    rectangular surcharge hd·γ/√S over 8·hd·√S/3 from the ridge, hd with lu = W (Fig. 7.6-2).
- *  - Drift height hd: ASCE 7-16 Fig. 7.6-1 hd = 0.43 lu^(1/3) (pg + 10)^(1/4) − 1.5;
+ *  - Drift height hd: ASCE 7-16 Fig. 7.6-1 hd = √Is [0.43 lu^(1/3) (pg + 10)^(1/4) − 1.5], lu ≥ 20 ft;
  *    ASCE 7-22 Eq. 7.6-1 hd = 1.5 √(pg^0.74 lu^0.70 W2^1.7 / γ), W2 = winter wind parameter (Fig. 7.6-1).
  *    γ = 0.13 pg + 14 ≤ 30 pcf (Eq. 7.7-1).
  *  - Drifts on lower roofs (§7.7.1): leeward hd (lu = upper roof), windward 0.75 hd (lu = lower roof),
  *    larger governs; not required when hc / hb < 0.2; w = 4 hd (hd ≤ hc), else hd = hc and
- *    w = 4 hd² / hc ≤ 8 hc; pd = hd γ (triangular surcharge on the balanced load).
+ *    w = 4 hd² / hc ≤ 8 hc; pd = hd γ (triangular surcharge on the balanced load). ASCE 7-22: a windward
+ *    drift is 6 hd wide.
  *  - Parapets and roof projections (§7.8): windward drift, 0.75 hd with lu = roof length upwind.
  */
 
 export type Asce7Edition = "ASCE 7-16" | "ASCE 7-22";
+
+export type RiskCategory = "I" | "II" | "III" | "IV";
+
+/** ASCE 7-22 Table 7.3-4: upper limit of the minimum snow load, psf */
+export const PM_MAX: Record<RiskCategory, number> = { I: 25, II: 30, III: 35, IV: 40 };
 
 export interface SnowInput {
   edition: Asce7Edition;
@@ -39,6 +46,8 @@ export interface SnowInput {
   gable: boolean;
   /** ASCE 7-22 winter wind parameter W2 (Fig. 7.6-1 / ASCE Hazard Tool) */
   W2?: number;
+  /** Risk Category (ASCE 7-22 p_m,max); II where it is not given */
+  RC?: RiskCategory;
   /** source of p_g (ASCE Hazard Tool, value, date); without it ASCE 7-22 sites flag p_g for confirmation */
   pgSource?: string;
 }
@@ -55,13 +64,16 @@ export function driftHeight(
   pg: number,
   lu: number,
   W2 = W2_DEFAULT,
+  Is = 1,
 ): { hd: number; expr: string } {
   if (pg <= 0 || lu <= 0) return { hd: 0, expr: "hd = 0 (no snow)" };
   if (edition === "ASCE 7-16") {
-    const hd = Math.max(0.43 * Math.cbrt(lu) * Math.pow(pg + 10, 0.25) - 1.5, 0);
+    const l = Math.max(lu, 20);
+    const hd = Math.sqrt(Is) * Math.max(0.43 * Math.cbrt(l) * Math.pow(pg + 10, 0.25) - 1.5, 0);
+    const [k, kn, end] = Is === 1 ? ["", "", ""] : ["√Is [", `√${Is.toFixed(2)} [`, "]"];
     return {
       hd,
-      expr: `hd = 0.43 lu^(1/3) (pg + 10)^(1/4) − 1.5 = 0.43 × ${lu.toFixed(1)}^(1/3) × ${(pg + 10).toFixed(1)}^(1/4) − 1.5 = ${hd.toFixed(2)} ft (Fig. 7.6-1)`,
+      expr: `hd = ${k}0.43 lu^(1/3) (pg + 10)^(1/4) − 1.5${end} = ${kn}0.43 × ${l.toFixed(1)}^(1/3) × ${(pg + 10).toFixed(1)}^(1/4) − 1.5${end} = ${hd.toFixed(2)} ft (Fig. 7.6-1${lu < 20 ? ", lu ≥ 20 ft" : ""})`,
     };
   }
   const g = snowDensity(pg);
@@ -80,6 +92,8 @@ export interface DriftInput {
   /** balanced snow load on the lower (drifted) roof, psf */
   ps: number;
   W2?: number;
+  /** snow importance factor (ASCE 7-16) */
+  Is?: number;
   case: DriftCase;
   /** step: upper roof length (leeward fetch); parapet / projection: roof length upwind, ft */
   luUpper: number;
@@ -128,12 +142,12 @@ export function snowDrift(i: DriftInput): DriftResult {
   let leeward: { hd: number; expr: string } | undefined;
   let windward: { hd: number; expr: string } | undefined;
   if (i.case === "step") {
-    leeward = driftHeight(i.edition, i.pg, i.luUpper, i.W2);
+    leeward = driftHeight(i.edition, i.pg, i.luUpper, i.W2, i.Is);
     lines.push(`Leeward (lu = upper roof ${i.luUpper.toFixed(1)} ft): ${leeward.expr}`);
   }
   const luW = i.case === "step" ? (i.luLower ?? 0) : i.luUpper;
   if (luW > 0) {
-    const h = driftHeight(i.edition, i.pg, luW, i.W2);
+    const h = driftHeight(i.edition, i.pg, luW, i.W2, i.Is);
     windward = { hd: 0.75 * h.hd, expr: `0.75 × ${h.hd.toFixed(2)} = ${(0.75 * h.hd).toFixed(2)} ft` };
     lines.push(
       `Windward (lu = ${i.case === "step" ? "lower roof" : "roof upwind"} ${luW.toFixed(1)} ft): ${h.expr}; 0.75 hd = ${windward.expr}`,
@@ -142,18 +156,22 @@ export function snowDrift(i: DriftInput): DriftResult {
   const lw = leeward?.hd ?? 0;
   const ww = windward?.hd ?? 0;
   const governs = lw >= ww ? "leeward" : "windward";
+  // width: 4 hd; a windward drift of ASCE 7-22 6 hd (the wider of the two drifts is kept with the higher one)
+  const widthOf = (x: number, n: number) => (x <= hc ? n * x : Math.min((n * x * x) / hc, 8 * hc));
+  const nw = i.edition === "ASCE 7-22" ? 6 : 4;
+  const [wl, wwd] = [widthOf(lw, 4), widthOf(ww, nw)];
+  const w = Math.max(wl, wwd);
+  const [n, x] = wwd > wl ? [nw, ww] : [4, lw];
   let hd = Math.max(lw, ww);
-  let w: number;
-  if (hd <= hc) {
-    w = 4 * hd;
-    lines.push(`hd = ${hd.toFixed(2)} ft ≤ hc: w = 4 hd = ${w.toFixed(2)} ft`);
-  } else {
-    w = Math.min((4 * hd * hd) / hc, 8 * hc);
+  if (x <= hc)
     lines.push(
-      `hd = ${hd.toFixed(2)} ft > hc: hd = hc = ${hc.toFixed(2)} ft; w = 4 hd² / hc ≤ 8 hc = ${w.toFixed(2)} ft`,
+      `hd = ${hd.toFixed(2)} ft${hd > hc ? ` > hc: hd = hc = ${hc.toFixed(2)} ft` : " ≤ hc"}: w = ${n}${x === hd ? " hd" : ` × ${x.toFixed(2)}`} = ${w.toFixed(2)} ft`,
     );
-    hd = hc;
-  }
+  else
+    lines.push(
+      `hd = ${hd.toFixed(2)} ft > hc: hd = hc = ${hc.toFixed(2)} ft; w = ${n}${x === hd ? " hd²" : ` × ${x.toFixed(2)}²`} / hc ≤ 8 hc = ${w.toFixed(2)} ft`,
+    );
+  hd = Math.min(hd, hc);
   const pd = hd * gamma;
   lines.push(`pd = hd γ = ${hd.toFixed(2)} × ${gamma.toFixed(1)} = ${pd.toFixed(1)} psf at the step, to 0 at w`);
   return { input: i, gamma, hb, hc, required: true, leeward, windward, governs, hd, w, pd, lines, ref };
@@ -207,8 +225,9 @@ export function snowLoads(i: SnowInput): SnowResult {
   const Cs = slopeFactor(slopeDeg, i.Ct, i.slippery);
   const ps = Cs * pf;
   const pmApplies = slopeDeg < 15 && i.pg > 0;
-  const pm = !pmApplies ? 0 : i.pg <= 20 ? IsUsed * i.pg : 20 * IsUsed;
-  const rainOnSnow = i.pg > 0 && i.pg <= 20 && slopeDeg < i.W / 50 ? (is716 ? 5 : 8) : 0;
+  const pmMax = is716 ? 20 : PM_MAX[i.RC ?? "II"];
+  const pm = !pmApplies ? 0 : IsUsed * Math.min(i.pg, pmMax);
+  const rainOnSnow = i.pg > 0 && i.pg <= pmMax && slopeDeg < i.W / 50 ? (is716 ? 5 : 8) : 0;
   const balanced = ps + rainOnSnow;
 
   const unbalApplies = i.gable && i.pg > 0 && slopeDeg >= 2.38 - 1e-9 && slopeDeg <= 30.2 + 1e-9;
@@ -224,7 +243,7 @@ export function snowLoads(i: SnowInput): SnowResult {
     } else {
       const S = 12 / i.rise;
       const g = snowDensity(i.pg);
-      const h = driftHeight(i.edition, i.pg, i.W, i.W2);
+      const h = driftHeight(i.edition, i.pg, i.W, i.W2, i.Is);
       const pd = (h.hd * g) / Math.sqrt(S);
       const length = (8 * h.hd * Math.sqrt(S)) / 3;
       unbalanced = {

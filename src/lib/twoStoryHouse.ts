@@ -74,7 +74,7 @@ const RUNS: WallRun[][] = [
       "exterior bearing",
       "A",
       [window(4, 4), window(22, 4)],
-      [sw(9.5, 11, 6, "HDU2"), sw(30, 12, 6, "HDU2")],
+      [sw(9.5, 11, 4, "HDU5"), sw(30, 12, 4, "HDU5")],
     ),
     run("Stair", [24, 14, 24, 28], "interior bearing", "B", [], [sw(0.25, 13.5, 4, "HDU5")]),
     run("Garage side", [24, 28, 24, 44], "exterior bearing", "B", [door(0.5, 3)], [sw(3.75, 12, 4, "HDU5")]),

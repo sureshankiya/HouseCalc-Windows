@@ -166,7 +166,7 @@ Td = max(0.0, (QE * h - (0.6 - 0.2 * SDS) * wD * b * b / 2) / arm)
 ka = 5645.0 / 0.115
 Da = Td / ka
 bend = 8 * v_d * h ** 3 / (1.6e6 * 10.5 * b)
-shear = v_d * h / (1000 * 20.0)
+shear = v_d * h / (1000 * 18.0)  # G_a: SDPWS-2021 Table 4.3A, 15/32 Str. I OSB, 8d @ 4 in.
 slip = h * Da / b
 dxe = bend + shear + slip
 
@@ -192,7 +192,7 @@ q = (800 + 600 + 150 * 1.0 * B / 12 + 110 * 0.5 * (B - 5.5) / 12) / (B / 12)
 put("F1", qu=qu, Mu=Mu, phiMn=phiMn, Vu=Vu, phiVn=phiVn, q=q)
 
 # ------------------------------------- F2 reinforced square pad footing
-L2, d2, fy, As = 30.0, 8.75, 60000.0, 3 * 0.20
+L2, d2, fy, As = 30.0, 12.0 - 3.0 - 1.5 * 0.5, 60000.0, 3 * 0.20  # d of the inner (upper) layer of bars
 Pu2 = 1.2 * 6000 + 1.6 * 4000
 qu2 = Pu2 / (L2 * L2)
 c2 = (L2 - 5.5) / 2
@@ -206,10 +206,12 @@ lam_s = min(1.0, math.sqrt(2 / (1 + d2 / 10)))
 rho_w = As / (L2 * d2)
 Vc1 = min(8 * lam_s * rho_w ** (1 / 3) * math.sqrt(fc_) * L2 * d2, 5 * math.sqrt(fc_) * L2 * d2)
 Vu1 = qu2 * L2 * (c2 - d2)
-bo = 4 * (5.5 + d2)
-Vu2 = Pu2 - qu2 * (5.5 + d2) ** 2
-vc2 = lam_s * min(4.0, 2 + 4 / 1.0, 2 + 40 * d2 / bo) * math.sqrt(fc_)
-put("F2", Mu=Mu2, phiMn=phiMn2, Vu1=Vu1, phiVc1=0.75 * Vc1, Vu2=Vu2, phiVc2=0.75 * vc2 * bo * d2)
+dv = 12.0 - 3.0 - 0.5  # two-way shear: average d of the two layers
+lam_v = min(1.0, math.sqrt(2 / (1 + dv / 10)))
+bo = 4 * (5.5 + dv)
+Vu2 = Pu2 - qu2 * (5.5 + dv) ** 2
+vc2 = lam_v * min(4.0, 2 + 4 / 1.0, 2 + 40 * dv / bo) * math.sqrt(fc_)
+put("F2", Mu=Mu2, phiMn=phiMn2, Vu1=Vu1, phiVc1=0.75 * Vc1, Vu2=Vu2, phiVc2=0.75 * vc2 * bo * dv)
 
 # ------------------------------------------- L1 seismic ELF + wind MWFRS
 Wseis, SD1, R, Ie = 30000.0, 0.6, 6.5, 1.0

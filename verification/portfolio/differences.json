@@ -56,9 +56,19 @@
    "reason": "Edition: the Tedds sheets use SDPWS-2015 (seismic ASD = v / 2.0 for gypsum). SDPWS-2021 Table 4.3C keeps the nominal gypsum values but sets the seismic ASD reduction to 2.8; HouseCalc applies 2021 — 2.0 / 2.8 = 0.714 × Tedds for gypsum-only walls, 0.75 × Tedds for WSP + gypsum sheathing where twice the gypsum value governs. Wind capacities are unchanged."
   },
   {
-   "case": "sheathing",
-   "quantity": "GWB-1/2-4",
-   "reason": "1/2 in. gypsum wallboard, unblocked, 4 in. edges: the Blackthorne Tedds sheets print v = 250 plf (the blocked cell); SDPWS Table 4.3C (as reproduced by WoodWorks) gives 220 plf unblocked. HouseCalc uses 220 plf (conservative)."
+   "case": "(16619\\-orchard\\-art\\-studio\\-to\\-adu/6X6\\ POST/POST\\ \\-\\ [123]|215\\-paden\\-drive\\-adu/6X6\\ POSTS/POST\\ [134])",
+   "quantity": "interaction",
+   "reason": "The sheet enters the end moment of the beam reaction as a given moment and checks NDS Eq. 3.9-3. HouseCalc takes it as an eccentric axial load, whose moment NDS 15.4.1 (Eq. 15.4-3) increases by 1 + 0.234 f_c / F_cE1. HouseCalc is 0.5 to 4.2 % higher (conservative)."
+  },
+  {
+   "case": "(1002\\-3rd\\-st\\-jadu/SW1|1002\\-3rd\\-st\\-jadu/SW2|1002\\-3rd\\-st\\-jadu/SW3|10269\\-madrid\\-way\\-framing/2X6\\ WALL\\ \\(W1\\)|10269\\-madrid\\-way\\-framing/2X6\\ WALL\\ \\(W2\\)|10269\\-madrid\\-way\\-framing/2X6\\ WALL\\ \\(W3\\)|10269\\-madrid\\-way\\-framing/2X6\\ WALL\\ \\(W4\\)|10269\\-madrid\\-way\\-framing/2X6\\ WALL\\ \\(W5\\)|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/1SW1|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/1SW2|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/1SW3|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/1SW4|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/2SW1|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/2SW2|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/2SW3|1320\\-la\\-presa\\-2\\-storey\\-house\\-with\\-garage/2SW4|1550\\-bluebird\\-lane\\-house\\-remoulding/1SW1|1550\\-bluebird\\-lane\\-house\\-remoulding/1SW2|1550\\-bluebird\\-lane\\-house\\-remoulding/1SW3|1550\\-bluebird\\-lane\\-house\\-remoulding/2SW1|1550\\-bluebird\\-lane\\-house\\-remoulding/2SW2|1550\\-bluebird\\-lane\\-house\\-remoulding/SW1|1550\\-bluebird\\-lane\\-house\\-remoulding/SW2|1550\\-bluebird\\-lane\\-house\\-remoulding/SW3|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/LW1|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/LW2|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/LW3|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/LW4|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/W1|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/W2|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/W3|2163\\-controllata\\-street\\-garage\\-to\\-adu\\-wi/W4|4609\\-bancroft\\-drive\\-grage\\-addition/W2|4609\\-bancroft\\-drive\\-grage\\-addition/W3|792\\-blackthorne\\-ave\\-detached\\-adu/SW1|792\\-blackthorne\\-ave\\-detached\\-adu/SW2|792\\-blackthorne\\-ave\\-detached\\-adu/SW3|792\\-blackthorne\\-ave\\-detached\\-adu/SW4|792\\-blackthorne\\-ave\\-detached\\-adu/SW5)",
+   "quantity": "(Gac|dsww|dsws)",
+   "reason": "Walls with different materials on the two faces: the Tedds sheets add the stiffness of both faces. SDPWS-2021 4.3.5.4.2 takes the stiffness that goes with the capacity used, twice the weaker face or the stronger face alone. HouseCalc deflections are larger (conservative)."
+  },
+  {
+   "case": "(16619\\-orchard\\-art\\-studio\\-to\\-adu/F2\\-18X18X12|215\\-paden\\-drive\\-adu/SHEET\\ PAD\\ FOUNDATION|336\\-east\\-grand\\-interior\\-remodeling/F2\\-3'X3'X1')",
+   "quantity": "(d|epsT|phiMn)",
+   "reason": "Square pad with bars both ways: the Tedds sheet checks the outer layer of bars. HouseCalc checks the inner layer, one bar diameter less in depth (conservative)."
   }
  ]
 }

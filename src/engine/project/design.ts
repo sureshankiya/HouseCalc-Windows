@@ -46,6 +46,7 @@ import {
 import { designConnector, type ConnectorResult } from "../members/connector";
 import { designFooting, designFootingSet, type FootingResult } from "../members/footing";
 import { designPost, type PostResult } from "../members/post";
+import { sheathingRow } from "../data/sdpws";
 import { designShearWall, shearWallWeight, type ShearWallDemand, type ShearWallResult } from "../members/shearWall";
 import { designShearPanel, shearPanelWeight, type ShearPanelResult } from "../members/shearPanel";
 import { designTruss, type TrussResult } from "../members/truss";
@@ -193,7 +194,7 @@ export function contextOf(p: Project): DesignContext {
     liveBasis: p.criteria.liveBasis,
     assemblies: p.assemblies,
     roofLive: p.criteria.roofLive,
-    snow: p.criteria.snow,
+    snow: { ...p.criteria.snow, RC: p.criteria.riskCategory },
     Kcr: p.criteria.Kcr,
     SDS: p.criteria.seismic.SDS,
     windCC: {
@@ -410,7 +411,24 @@ function shearWallDemand(
       Tw: up.Tmax.wind,
     };
   }
+  const mates = p.members.filter(isLineMember).filter((m) => m.id !== s.id && onLine(m, lf.line.id));
+  const like = (m: ShearWallSpec | ShearPanelSpec) =>
+    m.kind === "shearWall" && s.kind === "shearWall"
+      ? sideFamily(m) !== sideFamily(s)
+        ? "mixed"
+        : m.b === s.b && m.h === s.h && JSON.stringify(m.sides) === JSON.stringify(s.sides)
+          ? "equal"
+          : "similar"
+      : "mixed";
+  const kinds = mates.map(like);
   return {
+    mates: kinds.includes("mixed")
+      ? "mixed"
+      : kinds.includes("similar")
+        ? "similar"
+        : kinds.length
+          ? "equal"
+          : undefined,
     lineName: skew ? skew.lines.map((l) => l.name).join(" and ") : lf.line.name,
     share,
     Eh,
@@ -428,6 +446,12 @@ function shearWallDemand(
     stacked,
   };
 }
+
+/** the kind of sheathing that gives a shear wall its strength: wood panels where it has them */
+const sideFamily = (m: ShearWallSpec) => {
+  const f = m.sides.map((x) => sheathingRow(x.key).family);
+  return f.includes("wsp") ? "wsp" : f[0];
+};
 
 const isLineMember = (m: MemberSpec): m is ShearWallSpec | ShearPanelSpec =>
   m.kind === "shearWall" || m.kind === "shearPanel";

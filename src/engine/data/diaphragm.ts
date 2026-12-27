@@ -1,15 +1,13 @@
 /**
- * SDPWS Table 4.2A — nominal unit shear capacities of wood structural panel
+ * SDPWS-2021 Tables 4.2A (blocked) and 4.2C (unblocked) — nominal unit shear capacities of wood structural panel
  * diaphragms, 2x nominal framing (minimum 1-1/2 in. width), field nailing 12 in.
  * Blocked: boundary and continuous panel edges parallel to load (cases 3 & 4)
  * / other panel edges spacing pairs 6/6, 4/6, 2-1/2/4, 2/3 in. Unblocked: case 1
  * (no unblocked edges or continuous joints parallel to load) and cases 2–6,
  * nails at 6 in. on supported edges.
  *
- * Nominal values; ASD = v / 2.0 (SDPWS-2021 4.2, Table 4.2A). Wind v_w = 1.4 v_s.
- *
- * Status: VERIFY — entered from SDPWS-2015 / 2021 Table 4.2A; confirm every
- * cell against the printed table of the adopted edition before issue.
+ * v_s = v_n / 1.4 of the 2021 tables (ASD v_s / 2.0 = v_n / 2.8, 4.1.4); wind v_w = v_n = 1.4 v_s, ASD v_w / 2.0.
+ * Every cell was compared with SDPWS-2021 Tables 4.2A and 4.2C as published by AWC.
  */
 
 export type DiaphragmEdge = "6/6" | "4/6" | "2.5/4" | "2/3";
@@ -82,5 +80,5 @@ export function diaphragmValues(
   return { vs, vw, row: r, text };
 }
 
-/** SDPWS maximum diaphragm aspect ratio L/W (wood structural panels; Table 4.2.4 in 2015). */
+/** SDPWS-2021 Table 4.2.2: maximum diaphragm aspect ratio L/W (wood structural panels). */
 export const diaphragmMaxAspect = (blocked: boolean) => (blocked ? 4 : 3);

@@ -3494,7 +3494,7 @@ export function ModelView({
       </div>
 
       <div className="flex shrink-0 items-center gap-4 border-t border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">
-        <div className="flex min-w-0 flex-1 items-center gap-4 overflow-hidden whitespace-nowrap">
+        <div className="flex min-w-0 flex-1 basis-0 items-center gap-4 overflow-hidden whitespace-nowrap">
           {mode === "physical" ? null : mode === "analytical" ? (
             <>
               <span>
@@ -3535,7 +3535,7 @@ export function ModelView({
               : ""}
           </span>
         </div>
-        <div className="flex shrink-0 gap-0.5">
+        <div className="flex min-w-0 flex-wrap justify-end gap-0.5">
           {(
             [
               ...(onProject ? [["grids", "Grids & stories"] as const, ["underlay", "Plan underlay"] as const] : []),

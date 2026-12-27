@@ -614,6 +614,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
           Ce: cr.snow.Ce,
           Ct: cr.snow.Ct,
           Is: cr.snow.Is,
+          RC: cr.riskCategory,
           rise: 0,
           slippery: cr.snow.slippery,
           W: 20,

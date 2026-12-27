@@ -93,14 +93,13 @@ describe("snow drifts (ASCE 7 §7.6.1, §7.7, §7.8)", () => {
 
 import { perforatedCo } from "@/engine/members/shearWall";
 
-describe("perforated shear walls (SDPWS-2021 4.3.3.5)", () => {
-  it("C_o by Eq. 4.3-5 / 4.3-6 (hand: r = 0.75, C_o = 0.8333)", () => {
-    const { r, Co } = perforatedCo(20, 8, 12, 32);
-    expect(r).toBeCloseTo(0.75, 6);
-    expect(Co).toBeCloseTo(0.5 * (20 / 12), 6);
+describe("perforated shear walls (SDPWS-2021 4.3.2.3)", () => {
+  it("C_o by Eq. 4.3-6 (hand: 160 / (3 × 32 + 96) = 0.8333), 1.0 at most", () => {
+    expect(perforatedCo(20, 8, 12, 32)).toBeCloseTo(160 / 192, 6);
+    expect(perforatedCo(20, 8, 12, 16)).toBe(1);
   });
 
-  it("a perforated wall in the example: v_max on the aspect-adjusted segments, deflection / C_o", () => {
+  it("a perforated wall in the example: segments over 2:1 at 2 b / h in v_max, chords and deflection", () => {
     const p = exampleProject();
     const w = p.members.find((m) => m.kind === "shearWall" && m.mark === "1SW-2");
     if (!w || w.kind !== "shearWall") throw new Error();
@@ -109,11 +108,14 @@ describe("perforated shear walls (SDPWS-2021 4.3.3.5)", () => {
     expect(o.error).toBeUndefined();
     const r = o.result!;
     if (r.kind !== "shearWall") throw new Error();
-    const Co = perforatedCo(14, 9, 8, 24).Co;
+    const Co = perforatedCo(14, 9, 8, 24);
     expect(r.psw!.Co).toBeCloseTo(Co, 6);
-    const Car = 1.25 - 0.125 * (9 / 4);
-    expect(r.psw!.sumLadj).toBeCloseTo(8 * Car, 6);
-    expect(r.vS).toBeCloseTo((0.7 * r.demand.Eh) / (Co * 8 * Car), 6);
+    const f = (2 * 4) / 9;
+    expect(r.psw!.sumLadj).toBeCloseTo(8 * f, 6);
+    expect(r.vS).toBeCloseTo((0.7 * r.demand.Eh) / (Co * 8 * f), 6);
+    expect(r.drift.v).toBeCloseTo(r.demand.QE / (Co * 8 * f), 6);
+    const c = r.chord.find((x) => x.kind === "seismic")!;
+    expect(c.C - c.wG * (w.stud.spacing / 24)).toBeCloseTo((c.V * 9) / (Co * 8 * f), 3);
     expect(r.title).toMatch(/perforated/);
     // the bad geometry is rejected
     w.perforated = { segments: [4, 4], openings: [{ width: 5, height: 4 }] };

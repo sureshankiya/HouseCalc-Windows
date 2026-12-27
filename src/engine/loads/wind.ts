@@ -304,7 +304,8 @@ export function mwfrsBandForce(
   // Load Case B: the gable-end / hip-end triangle (band.roofHeight = equivalent height) acts as end wall
   const wallH = transverse ? band.wallHeight : band.wallHeight + band.roofHeight;
   const walls = qEff * wallH * (wallEnd * end + wallInt * rest);
-  const roof = transverse ? qEff * band.roofHeight * (roofEnd * end + roofInt * rest) : 0;
+  // the total shear is not less than that without the wind on the roof (Fig. 28.3-1 notes)
+  const roof = transverse ? Math.max(0, qEff * band.roofHeight * (roofEnd * end + roofInt * rest)) : 0;
   const F = walls + roof;
   const Fmin = transverse
     ? 16 * band.wallHeight * band.width + 8 * band.roofHeight * band.width

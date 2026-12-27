@@ -176,12 +176,14 @@ export function masonryShear(o: {
   Fs?: number;
   /** axial-load term 0.25 P / A_n (TMS 402-16) or 0.20 P / A_n (TMS 402-22), §8.3.5.1.3 */
   edition?: TmsEdition;
+  /** special reinforced masonry shear wall: 1/4 in place of 1/2 on the masonry term (Eq. 8-25) */
+  special?: boolean;
 }) {
   const g = o.gammaG ?? 1;
   const r = Math.min(1, Math.max(0, o.MVd));
   const sq = Math.sqrt(o.fm);
   const kP = o.edition === "22" ? 0.2 : 0.25;
-  const Fvm = 0.5 * (4 - 1.75 * r) * sq + (kP * Math.max(0, o.P)) / o.An;
+  const Fvm = (o.special ? 0.25 : 0.5) * (4 - 1.75 * r) * sq + (kP * Math.max(0, o.P)) / o.An;
   const Fvs = o.Av && o.s && o.d && o.Fs ? (0.5 * o.Av * o.Fs * o.d) / (o.An * o.s) : 0;
   const k = r <= 0.25 ? 3 : r >= 1 ? 2 : 3 - ((r - 0.25) / 0.75) * 1;
   const FvMax = k * sq * g;
