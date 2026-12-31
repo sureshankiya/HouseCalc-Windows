@@ -450,12 +450,17 @@ export function houseWizard(base: Project, o: HouseWizardInput): Project {
           self: {
             assemblyId: p.assemblies.find((a) => a.id === "WD1")?.id ?? p.assemblies.find((a) => a.kind === "wall")?.id,
           },
-          links: loads.map(([id, sup, l]) => line(id, sup, l)),
-          // shortcut: an upper gable wall's own weight is not added to the wall below, so the numbers below it stay as
-          // they were; it is printed as carried outside the model until the engineer links it
-          ...(s > 0 && !loads.length
-            ? { carry: [{ support: 0, to: "the floor framing and the gable wall below" }] }
-            : {}),
+          links: [
+            ...loads.map(([id, sup, l]) => line(id, sup, l)),
+            // a gable line has no bearing wall: the gable shear wall above stands on this one, over their overlap
+            ...(wallIndex < 0
+              ? (upperSegs[ln] ?? [])
+                  .filter((u) => Math.min(u.x + u.b, x + b) > Math.max(u.x, x))
+                  .map((u) =>
+                    line(u.id, 0, "Shear wall above", r3(Math.max(u.x, x) - x), r3(Math.min(u.x + u.b, x + b) - x)),
+                  )
+              : []),
+          ],
           upliftFrom: up?.id,
           // upper story: sole plate on the floor framing; first story: 5/8 in. anchor bolts in the slab edge / stem wall
           sill:
