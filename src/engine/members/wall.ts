@@ -27,7 +27,7 @@
  */
 
 import { getCycle } from "../core/codes";
-import { asdCombinations, combine, relevantCombinations, type Combination } from "../core/combos";
+import { asdCombinations, combine, loadDurationFactor, relevantCombinations, type Combination } from "../core/combos";
 import { fmt, fmtFtIn } from "../core/fmt";
 import { LOAD_TYPES, addLoads, loadVector, scaleLoads, zeroLoads, type LoadType, type LoadVector } from "../core/loads";
 import { fromDefault, type AssumptionEntry } from "../core/provenance";
@@ -191,6 +191,27 @@ export interface WallResult extends MemberResultBase {
   combos: Combination[];
   /** distributed base load per foot, by type, envelope over segments */
   basePerFoot: LoadVector;
+  /**
+   * top plates under a member above spaced wider than the studs and not lining up with them: one reaction P (by
+   * type, of members at sp in.), the governing combination Pc, M = 0.20 Pc s, V = Pc / 2, flat-use plates
+   */
+  plate?: {
+    P: LoadVector;
+    sp: number;
+    Pc: number;
+    combo: string;
+    CD: number;
+    M: number;
+    S: number;
+    fb: number;
+    Fb: number;
+    V: number;
+    Av: number;
+    fv: number;
+    Fv: number;
+    Cfu: number;
+    CF: number;
+  };
 }
 
 const WIND_FACTOR_FOR_DEFLECTION = 0.42;
@@ -395,19 +416,67 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
 
   // typical stud: governing segment
   const studLoad = (w: LoadVector) => scaleLoads(addLoads(w, selfVec), s);
+  // members above spaced wider than the studs (trusses at 24 in. on studs at 16 in.): one stud can take a whole
+  // reaction, the larger of the line load × s and one full reaction (sp × w)
+  const wide = wl.extra.filter((e) => e.kind === "line" && (e.spacing ?? 0) > spacing + 1e-6);
+  const over = (e: ExtraLoad, sg: { x1: number; x2: number }) =>
+    Math.min(e.x2 ?? wl.length, sg.x2) > Math.max(e.x1 ?? 0, sg.x1) + 1e-9;
+  /** one reaction of each wide-spaced member above, by type */
+  const reactionOf = (sg: { x1: number; x2: number }) => {
+    const R = zeroLoads();
+    for (const e of wide) if (over(e, sg)) R[e.type] += (Math.max(e.w ?? 0, e.w2 ?? e.w ?? 0) * (e.spacing ?? 0)) / 12;
+    return R;
+  };
   let typical: StudCheck | undefined;
   const worst = (c: StudCheck) => Math.max(c.col.governing.ratio, c.bearing.ratio);
   for (const sg of segments) {
+    const extraOne = zeroLoads();
+    for (const e of wide)
+      if (over(e, sg)) extraOne[e.type] += (Math.max(e.w ?? 0, e.w2 ?? e.w ?? 0) * ((e.spacing ?? 0) - spacing)) / 12;
     const c = studCheck(
       segments.length > 1 ? `Typical stud, ${fmt(sg.x1, 2)}–${fmt(sg.x2, 2)} ft` : "Typical stud",
       1,
-      studLoad(sg.peak),
+      addLoads(studLoad(sg.peak), extraOne),
       s,
       false,
     );
     if (!typical || worst(c) > worst(typical)) typical = c;
   }
   if (!typical) throw new Error("Wall has no length");
+
+  // top plates: a member above landing between two studs, M = 0.20 P s, V = P / 2; skipped when it lines up
+  let plate: WallResult["plate"];
+  const misaligned = wide.filter((e) => Math.abs(((e.spacing ?? 0) / spacing) % 1) > 1e-6);
+  if (misaligned.length && wl.topPlates > 0) {
+    const P = zeroLoads();
+    let sp = 0;
+    for (const sg of segments) {
+      const R = reactionOf(sg);
+      if (totalOf(R) > totalOf(P)) {
+        for (const t of LOAD_TYPES) P[t] = R[t];
+        sp = Math.max(...wide.filter((e) => over(e, sg)).map((e) => e.spacing ?? 0));
+      }
+    }
+    const pm = resolveWood({ kind: "sawn", species: wl.species, grade: wl.grade, size, plies: 1 }, nds);
+    const S = (wl.topPlates * pm.d * pm.b ** 2) / 6;
+    const Av = wl.topPlates * pm.d * pm.b;
+    const pres = present(P, false);
+    let best: NonNullable<WallResult["plate"]> | undefined;
+    for (const c of combos) {
+      const Pc = combine(P, c);
+      if (!(Pc > 0)) continue;
+      const CD = loadDurationFactor(c, pres);
+      const M = 0.2 * Pc * spacing;
+      const Fb = pm.Fb * CD * pm.CF * pm.Cfu;
+      const Fv = pm.Fv * CD;
+      const fb = M / S;
+      const fv = (1.5 * (Pc / 2)) / Av;
+      const ratio = Math.max(fb / Fb, fv / Fv);
+      if (!best || ratio > Math.max(best.fb / best.Fb, best.fv / best.Fv))
+        best = { P, sp, Pc, combo: c.label, CD, M, S, fb, Fb, V: Pc / 2, Av, fv, Fv, Cfu: pm.Cfu, CF: pm.CF };
+    }
+    plate = best;
+  }
 
   // stud packs under point loads
   const segAt = (x: number) => segments.find((g) => x >= g.x1 - 1e-9 && x <= g.x2 + 1e-9) ?? segments[0];
@@ -533,6 +602,7 @@ function evaluate(ctx: DesignContext, wl: WallInput, size = wl.size, spacing = w
     basePerFoot,
     deflection: { w: wServ, delta0, P: Pserv, Pcr, amp, delta, limit, ratio: delta / limit },
     hasWind,
+    plate,
   };
 }
 
@@ -590,6 +660,31 @@ function checksOf(ev: Evaluated): Check[] {
   ev.packs.forEach((p) => add(p.check, p.check.label));
   ev.kings.forEach((k) => add(k, k.label));
   ev.headers.forEach((h) => add(h.jacks, h.jacks.label));
+  if (ev.plate) {
+    const pl = ev.plate;
+    checks.push(
+      {
+        name: `Top plates in bending, member above between two studs, M = 0.20 P s (NDS 3.3)`,
+        demand: pl.fb,
+        capacity: pl.Fb,
+        ratio: pl.fb / pl.Fb,
+        pass: pl.fb <= pl.Fb,
+        combo: pl.combo,
+        CD: pl.CD,
+        unit: "psi",
+      },
+      {
+        name: `Top plates in shear, V = P / 2 (NDS 3.4)`,
+        demand: pl.fv,
+        capacity: pl.Fv,
+        ratio: pl.fv / pl.Fv,
+        pass: pl.fv <= pl.Fv,
+        combo: pl.combo,
+        CD: pl.CD,
+        unit: "psi",
+      },
+    );
+  }
   if (ev.hasWind || ev.interior)
     checks.push({
       name: `Out-of-plane ${ev.interior ? "" : "wind "}deflection (IBC Table 1604.3)`,
@@ -759,5 +854,6 @@ export function designWall(ctx: DesignContext, wl: WallInput): WallResult {
     deflection: ev.deflection,
     combos: ev.combos,
     basePerFoot: ev.basePerFoot,
+    plate: ev.plate,
   };
 }

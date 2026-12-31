@@ -231,6 +231,11 @@ export interface ShearWallDemand {
    * top of this wall holds down both walls, so it is counted once, here.
    */
   stacked?: { mark: string; arm: number; E: number; QE: number; W: number; Ts: number; Tw: number };
+  /**
+   * flexible share: the push F tan θ of walls at an angle (marks) onto this wall, lb (strength), combined with the
+   * wall's own force 100 % + 30 % (seismic) or 75 % of both (wind) into Eh and W
+   */
+  push?: { from: string[]; Eh: number; W: number };
 }
 
 export interface ChordRow {
@@ -1259,6 +1264,14 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     `Blocked panels; edge nailing at all panel edges, ${sides.map((x) => `${x.row.nail} @ ${x.spacing} in. edge / 12 in. field`).join("; ")}`,
   );
   if (dem.stacked) flags.push(`Overturning of ${dem.stacked.mark} above carried down through this wall`);
+  if (dem.push)
+    assumptions.push(
+      fromDefault(
+        "Push of walls at an angle",
+        `${dem.push.from.join(", ")}: F tan θ shared to the wall lines either side by distance; on this wall E_h ${fmt(dem.push.Eh, 0)} lb, W ${fmt(dem.push.W, 0)} lb, combined with its own force — seismic max(100 % + 30 %), wind max(one direction, 75 % of both)`,
+        "ASCE 7 §12.5.3.1; Fig. 27.3-8 Case 3",
+      ),
+    );
   if (dem.skew)
     assumptions.push(
       fromDefault(

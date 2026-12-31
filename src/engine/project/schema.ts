@@ -134,6 +134,8 @@ const common = {
   /** inputs still to be entered (e.g. from a drawing-data conversion); each prints VERIFY */
   pendingInputs: z.array(z.string()).optional(),
   links: z.array(linkedLoadSchema).default([]),
+  /** reactions carried outside the model: support index and where it goes, typed by the engineer (printed) */
+  carry: z.array(z.object({ support: z.number().int().min(0), to: z.string() })).optional(),
   /**
    * plan location for the 3D model, ft from the project origin (X east, Y north): (x1, y1) a point
    * (post, pad) or the start, (x2, y2) the end (beam, wall, strip footing) or the opposite corner of a

@@ -2,13 +2,28 @@
  * HouseCalc fix list, errors 2 to 7 (shear wall hold-downs and anchorage):
  * hold-down capacity by species and post (ESR-2330 Table 1B, Simpson HDU table), end post bearing on the sill,
  * the hold-down lever arm, anchor force in a perforated wall, Ω0 on hold-down and sill anchors.
+ * Errors 1, 8, 9, 10: hold-down footing uplift length, push of walls at an angle, a truss on one stud and the top
+ * plates, open load path items in the final issue.
  */
 
 import { describe, expect, it } from "vitest";
 import { defaultHardware, holdownRow } from "@/engine/data/hardware";
 import { defaultAssemblies } from "@/engine/loads/dead";
 import type { DesignContext } from "@/engine/members";
-import { designShearWall, type ShearWallDemand, type ShearWallInput } from "@/engine/members/shearWall";
+import {
+  designShearWall,
+  type ShearWallDemand,
+  type ShearWallInput,
+  type ShearWallResult,
+} from "@/engine/members/shearWall";
+import { designHoldownFooting } from "@/engine/members/holdownFooting";
+import { designWall } from "@/engine/members/wall";
+import { designProject } from "@/engine/project/design";
+import { exampleProject } from "@/engine/project/example";
+import type { Project } from "@/engine/project/schema";
+import { packageChecks } from "@/components/report/package";
+import { linkHeaders } from "@/lib/linkHeaders";
+import { twoStoryHouseProject } from "@/lib/twoStoryHouse";
 
 const ctx: DesignContext = {
   cycleId: "2025",
@@ -229,5 +244,151 @@ describe("fix list 7: Ω0 on anchors", () => {
     // SDC B: no Ω0 whatever the limits
     const b = designShearWall(ctx, wall({ sill: { ...wall().sill, d: 0.75 } }), demand({ seismicSDC: "B" }));
     expect(b.sill.concrete!.omega).toBe(1);
+  });
+});
+
+describe("fix list 1: hold-down footing uplift, L_e = T_u / (k_D w_D)", () => {
+  it("w_D is the footing, stem and soil only; k_D = 0.9 − 0.2 S_DS for seismic", () => {
+    const sw = designShearWall(ctx, wall(), demand({ SDS: 1.79, W: 100 }));
+    const f = designHoldownFooting(ctx, {
+      id: "hf",
+      mark: "HF-1",
+      description: "",
+      Lf: 24,
+      B: 2,
+      h: 12,
+      depth: 12,
+      extra: [],
+      fc: 2500,
+      fy: 60000,
+      cover: 3,
+      qa: 1500,
+      qaSource: "IBC Table 1806.2",
+      soilDensity: 110,
+      lateralBearing: 100,
+      soilSource: "IBC Table 1806.2",
+      wall: sw,
+    });
+    const u = f.uplift;
+    expect(u.seismic).toBe(true);
+    expect(u.wD).toBeCloseTo(150 * 1 * 2, 6); // 2 ft × 12 in. of concrete: 300 plf, no wall weight
+    expect(u.kD).toBeCloseTo(0.542, 6);
+    expect(u.Le).toBeCloseTo(u.Tu / (0.542 * 300), 6);
+    expect(u.Mu).toBeCloseTo((u.Tu * u.Le) / 2, 6);
+    // the doc's numbers: 2,966 / (0.542 × 300) = 18.2 ft, M = 2,966 × 18.24 / 2 = 27,050 lb-ft
+    expect(2966 / (0.542 * 300)).toBeCloseTo(18.24, 2);
+  });
+});
+
+describe("fix list 8: a wall at an angle pushes F tan θ onto the lines of the other direction", () => {
+  it("45° on line B at y = 21 ft: 1,600 lb to line 1, 4,800 lb to line 2 (lever rule), 100% + 30%", () => {
+    const own = twoStoryHouseProject();
+    const p: Project = {
+      ...own,
+      lateral: { ...own.lateral!, distribution: "flexible" },
+      members: own.members.map((m) =>
+        m.mark === "1SW-8" && m.kind === "shearWall" ? { ...m, skew: { angle: 45, at: { x: 24, y: 21 } } } : m,
+      ),
+    };
+    const d = designProject(p);
+    const r = (mark: string) => d.outcomes.get(p.members.find((m) => m.mark === mark)!.id)!.result as ShearWallResult;
+    const lineB = d.lateral!.lines.find((l) => l.line.name === "Line B, first story")!;
+    // the force line B gives the wall at 45°, F = V cos θ; push F tan 45° = F
+    const F = lineB.flex.Eh * r("1SW-8").demand.share;
+    const push = (marks: string[]) => marks.reduce((a, m) => a + r(m).demand.push!.Eh, 0);
+    expect(push(["1SW-1", "1SW-2", "1SW-3", "1SW-4"])).toBeCloseTo(F, 3);
+    expect(push(["1SW-1", "1SW-2"]) / F).toBeCloseTo(7 / 28, 6);
+    expect(push(["1SW-3", "1SW-4"]) / F).toBeCloseTo(21 / 28, 6);
+    const w = r("1SW-1");
+    const own1 = d.lateral!.lines.find((l) => l.line.name === "Line 1, first story")!.flex.Eh * w.demand.share;
+    expect(w.demand.Eh).toBeCloseTo(Math.max(own1 + 0.3 * w.demand.push!.Eh, 0.3 * own1 + w.demand.push!.Eh), 3);
+    expect(r("1SW-5").demand.push).toBeUndefined();
+  });
+});
+
+describe("fix list 9: trusses at 24 in. on studs at 16 in.", () => {
+  const stud = (trussAt: number, studAt = 16) =>
+    designWall(ctx, {
+      id: "w",
+      mark: "BW1",
+      description: "",
+      species: "DF-L",
+      grade: "Stud",
+      size: "2x6",
+      spacing: studAt,
+      plateHeight: 9,
+      topPlates: 2,
+      bottomPlates: 1,
+      length: 12,
+      sheathing: "both",
+      self: { psf: 22 },
+      area: [],
+      walls: [],
+      extra: [
+        { kind: "line", type: "D", label: "Trusses", w: 300, spacing: trussAt },
+        { kind: "line", type: "Lr", label: "Trusses", w: 240, spacing: trussAt },
+      ],
+      wind: { mode: "none" },
+      deflN: 240,
+      packs: [],
+      openings: [],
+    });
+  it("one stud takes a whole truss reaction; the top plates span between studs, M = 0.20 P s", () => {
+    const r = stud(24);
+    expect(r.typical.P.D).toBeCloseTo((300 * 24) / 12 + (22 * 9 * 16) / 12, 6);
+    expect(r.typical.P.Lr).toBeCloseTo((240 * 24) / 12, 6);
+    const pl = r.plate!;
+    expect(pl.Pc).toBeCloseTo((300 + 240) * 2, 6); // D + Lr
+    expect(pl.M).toBeCloseTo(0.2 * 1080 * 16, 6);
+    expect(pl.S).toBeCloseTo((2 * 5.5 * 1.5 ** 2) / 6, 6);
+    expect(pl.fb).toBeCloseTo(3456 / 4.125, 6);
+    expect(pl.Cfu).toBeCloseTo(1.15, 6);
+    expect(pl.Fb).toBeCloseTo(700 * 1.25 * 1.0 * 1.15, 6);
+    expect(pl.fv).toBeCloseTo((1.5 * 540) / (2 * 5.5 * 1.5), 6);
+    expect(r.checks.map((c) => c.name)).toContain("Top plates in shear, V = P / 2 (NDS 3.4)");
+  });
+  it("framing that lines up with the studs (48 on 16, 24 on 24) skips the plate check", () => {
+    expect(stud(48).plate).toBeUndefined();
+    expect(stud(24, 24).plate).toBeUndefined();
+    expect(stud(48).typical.P.D).toBeCloseTo(300 * 4 + (22 * 9 * 16) / 12, 6);
+  });
+});
+
+describe("fix list 10: open load path items print in the final issue", () => {
+  it("a reaction the user says goes outside the model is printed, not open; shear walls are checked", () => {
+    const p = exampleProject();
+    const open = (q: Project) =>
+      packageChecks(q, designProject(q))
+        .filter((c) => !c.ok)
+        .map((c) => c.text);
+    expect(open(p).join()).not.toMatch(/not yet carried/);
+    const q = { ...p, members: p.members.map((m) => (m.id === "m-sw4" ? { ...m, carry: undefined } : m)) };
+    expect(open(q).join()).toMatch(/not yet carried.*1SW-4 Base/);
+    expect(packageChecks(p, designProject(p)).find((c) => /outside the model/.test(c.text))!.text).toMatch(
+      /1SW-4 Base \(line, gravity\) to the gable-end footing/,
+    );
+  });
+  it("Link headers to jambs and footing: H-1 to the W1 jambs, the jamb packs to F-1", () => {
+    const p = exampleProject();
+    const cut = {
+      ...p,
+      members: p.members.map((m) =>
+        m.id === "m-w1" && m.kind === "wall"
+          ? { ...m, packs: [], links: m.links.filter((l) => l.sourceId !== "m-h1") }
+          : m.id === "m-f1"
+            ? { ...m, links: m.links.filter((l) => !(l.sourceId === "m-w1" && l.support > 0)) }
+            : m,
+      ),
+    };
+    const before = packageChecks(cut, designProject(cut)).find((c) => /not yet carried/.test(c.text))!;
+    expect(before.text).toMatch(/H-1 /);
+    const r = linkHeaders(cut);
+    expect(r.linked).toEqual(["H-1 to 1W-1 Window W1"]);
+    expect(r.open).toEqual([]);
+    const d = designProject(r.project);
+    expect(packageChecks(r.project, d).some((c) => !c.ok && /not yet carried/.test(c.text))).toBe(false);
+    // F-1 gets the same load as the example, where the header was linked by hand
+    const f = (q: Project, dd = designProject(q)) => dd.outcomes.get("m-f1")!.result!.governing.demand;
+    expect(f(r.project, d)).toBeCloseTo(f(p), 6);
   });
 });

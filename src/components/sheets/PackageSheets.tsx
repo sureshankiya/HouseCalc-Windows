@@ -233,7 +233,7 @@ export function SummarySheet({
         rows={rows}
       />
       <SectionHead title="Package checks" />
-      {/* final issue prints the passing checks only; open items are in the app's Validation panel */}
+      {/* final issue: open items print as NOT OK (VERIFY items are listed in the Validation panel only) */}
       <TextRow>
         <Status pass>OK</Status> —{" "}
         {checks
@@ -241,15 +241,19 @@ export function SummarySheet({
           .map((c) => c.text)
           .join("; ")}
       </TextRow>
-      {final
-        ? null
-        : checks
-            .filter((c) => !c.ok)
-            .map((c, k) => (
-              <TextRow key={k}>
-                <Flag>ATTENTION — {c.text}</Flag>
-              </TextRow>
-            ))}
+      {checks
+        .filter((c) => !c.ok && !(final && c.verifyItems))
+        .map((c, k) => (
+          <TextRow key={k}>
+            {final ? (
+              <>
+                <Status pass={false}>NOT OK</Status> — {c.text}
+              </>
+            ) : (
+              <Flag>ATTENTION — {c.text}</Flag>
+            )}
+          </TextRow>
+        ))}
     </Sheet>
   );
 }

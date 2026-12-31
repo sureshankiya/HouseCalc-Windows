@@ -111,10 +111,10 @@ const strip = (B: number, h: number, bars: number) => ({ B, h, depth: h + 6, bar
 const LINES: Record<LineKey, Line> = {
   "1": { dir: "X", pos: 0, from: 0, length: 48, footing: strip(3.25, 18, 3) },
   "2": { dir: "X", pos: 28, from: 0, length: 48, footing: strip(3.25, 18, 3) },
-  "3": { dir: "X", pos: 44, from: 0, length: 24, footing: strip(1.75, 24, 3) },
+  "3": { dir: "X", pos: 44, from: 0, length: 24, footing: strip(2.25, 24, 4) },
   A: { dir: "Y", pos: 0, from: 0, length: 44, footing: strip(1.5, 18, 2) },
   B: { dir: "Y", pos: 24, from: 14, length: 30, footing: strip(2.5, 24, 3) },
-  C: { dir: "Y", pos: 48, from: 0, length: 28, footing: strip(1.75, 18, 3) },
+  C: { dir: "Y", pos: 48, from: 0, length: 28, footing: strip(2.5, 18, 5) },
 };
 const KEYS = Object.keys(LINES) as LineKey[];
 /** a stretch of a wall line, on plan */

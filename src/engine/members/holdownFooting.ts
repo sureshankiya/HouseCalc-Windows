@@ -9,7 +9,8 @@
  *  - Sliding: V ≤ μ P + passive on the end face (IBC 1806.3, Table 1806.2 lateral bearing
  *    and friction), P from the 0.6D combinations
  *  - Uplift at the hold-down (strength): the footing length that resists T_u by its dead
- *    weight, L_e = T_u / (0.9 w_D), must fit within the footing; longitudinal flexure of that
+ *    weight, L_e = T_u / (k_D w_D), must fit within the footing (w_D: footing, stem, soil and line dead load entered
+ *    on the footing; the wall weight and top load already reduce T_u); longitudinal flexure of that
  *    length as a cantilever loaded by T_u, M_u = T_u L_e / 2, vs the top bars (ACI 318 22.2) or
  *    plain concrete (14.5.2)
  *
@@ -83,7 +84,19 @@ export interface HoldownFootingResult extends MemberResultBase {
   govOT: HoldownFootingRow;
   govSlide?: HoldownFootingRow;
   passive: number;
-  uplift: { Tu: number; basis: string; wD: number; Le: number; Mu: number; phiMn: number; d?: number; plain: boolean };
+  /** kD: dead load factor of the case that gave T_u (0.9 − 0.2 S_DS seismic, 0.9 wind) */
+  uplift: {
+    Tu: number;
+    basis: string;
+    wD: number;
+    kD: number;
+    seismic: boolean;
+    Le: number;
+    Mu: number;
+    phiMn: number;
+    d?: number;
+    plain: boolean;
+  };
 }
 
 /** Linear soil pressure under a rigid footing B × L_f with resultant P and moment M (no tension). */
@@ -260,8 +273,13 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
   const basis = w.hdAnchor
     ? `${w.mark} hold-down anchor demand T_u (${w.hdAnchor.basis})`
     : `${w.mark} T_max / 0.7 (seismic) or / 0.6 (wind)`;
-  const wD = (wFtg + wStem + wSoil) / f.Lf + w.selfPlf + w.input.top.D;
-  const Le = Tu > 0 ? Tu / (0.9 * wD) : 0;
+  // the wall weight and its top load already reduce T_u: only the footing's own dead load resists it here
+  const wD = (wFtg + wStem + wSoil + extra.D) / f.Lf;
+  const seismic = w.hdAnchor
+    ? w.hdAnchor.basis.startsWith("(0.9 − 0.2S_DS)")
+    : w.Tmax.seismic / 0.7 >= w.Tmax.wind / 0.6;
+  const kD = seismic ? 0.9 - 0.2 * w.demand.SDS : 0.9;
+  const Le = Tu > 0 ? Tu / (kD * wD) : 0;
   const Mu = (Tu * Le) / 2; // lb-ft
   let phiMn: number;
   let d: number | undefined;
@@ -273,7 +291,7 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
     d = f.h - f.cover - b.d / 2;
     phiMn = flexure(b.A * f.longitudinal!.top, f.B * 12, d, f.fc, f.fy).phiMn / 12;
   }
-  const uplift = { Tu, basis, wD, Le, Mu, phiMn, d, plain };
+  const uplift = { Tu, basis, wD, kD, seismic, Le, Mu, phiMn, d, plain };
 
   const checks: Check[] = [
     {
@@ -310,12 +328,12 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
     });
   checks.push(
     {
-      name: "Hold-down uplift resisted within the footing, L_e = T_u / (0.9 w_D) ≤ L_f",
+      name: `Hold-down uplift resisted within the footing, L_e = T_u / (${seismic ? "(0.9 − 0.2 S_DS)" : "0.9"} w_D) ≤ L_f`,
       demand: Le,
       capacity: f.Lf,
       ratio: Le / f.Lf,
       pass: Le <= f.Lf,
-      combo: "0.9D + 1.0E / 1.0W",
+      combo: seismic ? "(0.9 − 0.2S_DS)D + 1.0E" : "0.9D + 1.0W",
       CD: 1,
       unit: "ft",
     },
@@ -325,7 +343,7 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
       capacity: phiMn,
       ratio: Mu / phiMn,
       pass: Mu <= phiMn,
-      combo: "0.9D + 1.0E / 1.0W",
+      combo: seismic ? "(0.9 − 0.2S_DS)D + 1.0E" : "0.9D + 1.0W",
       CD: 1,
       unit: "lb-ft",
     },
@@ -345,7 +363,7 @@ export function designHoldownFooting(ctx: DesignContext, f: HoldownFootingInput)
     ),
     fromDefault(
       "Uplift length",
-      "Hold-down uplift spread over the footing length needed to mobilise 0.9 × the dead weight per foot; that length checked as a cantilever (M_u = T_u L_e / 2)",
+      "Hold-down uplift spread over the footing length needed to mobilise k_D × the footing dead weight per foot (footing, stem, soil and line dead load on the footing; the wall weight and top load already reduce T_u); that length checked as a cantilever (M_u = T_u L_e / 2)",
       "engineer",
     ),
   );

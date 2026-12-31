@@ -318,7 +318,48 @@ export function WallSheet({ m, r, index, total, received, connections }: SheetPr
         perFoot
         title="Reactions delivered at the base (unfactored, by load type)"
       />
+      {r.input.extra.some((e) => e.kind === "line" && (e.spacing ?? 0) > r.input.spacing) ? (
+        <TR
+          desc="Members above spaced wider than the studs"
+          expr={
+            <>
+              stud load = larger of the line load × s and one full reaction of the member above (w × s<sub>above</sub>)
+              on one stud
+            </>
+          }
+        />
+      ) : null}
       <StudBlock r={r} sc={r.typical} title={`${r.typical.label} — ${r.typical.mat.label}`} />
+      {r.plate ? (
+        <>
+          <SectionHead
+            title={`Top plates — member above at ${f0(r.plate.sp)} in. between studs at ${f0(r.input.spacing)} in.`}
+          />
+          <TR
+            desc="Bending, plates flat (NDS 3.3)"
+            expr={
+              <>
+                P = {f0(r.plate.Pc)} lb ({r.plate.combo}); M = 0.20 P s = 0.20 × {f0(r.plate.Pc)} ×{" "}
+                {f0(r.input.spacing)} = {f0(r.plate.M)} lb-in; f<sub>b</sub> = M / S = {f0(r.plate.M)} / {f3(r.plate.S)}{" "}
+                = {f0(r.plate.fb)} psi ≤ F<sub>b</sub>' = F<sub>b</sub> C<sub>D</sub> C<sub>F</sub> C<sub>fu</sub> ={" "}
+                {f0(r.plate.Fb)} psi
+                {eq(f3(r.plate.fb / r.plate.Fb))}
+              </>
+            }
+            pass={r.plate.fb <= r.plate.Fb}
+          />
+          <TR
+            desc="Shear (NDS 3.4)"
+            expr={
+              <>
+                V = P / 2 = {f0(r.plate.V)} lb; f<sub>v</sub> = 1.5 V / A = {f0(r.plate.fv)} psi ≤ F<sub>v</sub>' ={" "}
+                {f0(r.plate.Fv)} psi{eq(f3(r.plate.fv / r.plate.Fv))}
+              </>
+            }
+            pass={r.plate.fv <= r.plate.Fv}
+          />
+        </>
+      ) : null}
       {governingPacks(r.packs).map(([p, ...same]) => (
         <StudBlock
           key={p.label}

@@ -320,6 +320,7 @@ function linkLoads(p: Project, m: MemberSpec, outcomes: Map<string, DesignOutcom
             x1: l.x1,
             x2: l.x2,
             source: { memberId: l.sourceId, support: l.support },
+            ...("spacing" in src.spec && typeof src.spec.spacing === "number" ? { spacing: src.spec.spacing } : {}),
           });
       }
     }
@@ -353,19 +354,19 @@ function shearWallDemand(
   const lf = lateral.lines.find((x) => x.line.id === s.lineId);
   if (!lf) throw new Error("Wall line not found — assign the shear wall to a wall line");
   /** force along the wall from one of its lines: its share by capacity along the line, over the cosine between them */
-  const from = (l: LineForce) => {
+  const from = (l: LineForce, w: ShearWallSpec | ShearPanelSpec = s) => {
     const dir = l.line.dir;
     // a rigid diaphragm gives the walls at an angle forces of their own (springs), so they leave the line
-    const sprung = l.skewed && !(s.kind === "shearWall" && s.skew);
+    const sprung = l.skewed && !(w.kind === "shearWall" && w.skew);
     const sharing = p.members.filter(isLineMember).filter((m) => onLine(m, l.line.id));
     const weigh = (ms: typeof sharing) => ms.reduce((a, m) => a + lineWeight(p, m) * along(m, dir), 0);
     const total = weigh(sharing);
-    const cos = along(s, dir);
-    const share = total > 0 ? (lineWeight(p, s) * cos) / total : 0;
+    const cos = along(w, dir);
+    const share = total > 0 ? (lineWeight(p, w) * cos) / total : 0;
     const flex = l.skewed ? l.flex : l;
     let [Eh, W] = [(flex.Eh * share) / cos, (flex.W * share) / cos];
     if (sprung && l.rigid) {
-      const part = lineWeight(p, s) / weigh(sharing.filter((m) => !(m.kind === "shearWall" && m.skew)));
+      const part = lineWeight(p, w) / weigh(sharing.filter((m) => !(m.kind === "shearWall" && m.skew)));
       const r = { Eh: (l.rigid.Eh - l.skewed!.Eh) * part, W: (l.rigid.W - l.skewed!.W) * part };
       [Eh, W] = l.method === "envelope" ? [Math.max(Eh, r.Eh), Math.max(W, r.W)] : [r.Eh, r.W];
     }
@@ -374,6 +375,52 @@ function shearWallDemand(
   const main = from(lf);
   let { Eh, W } = main;
   const { share } = main;
+  // flexible share: a wall at an angle taking V = F / cos θ along itself pushes F tan θ onto the lines of the other
+  // direction, shared between the two lines either side of it by distance (rigid shares do this with springs)
+  let push: ShearWallDemand["push"];
+  if (!(s.kind === "shearWall" && s.skew) && (lf.method === "flexible" || lf.method === "envelope")) {
+    const dir = lf.line.dir;
+    const mine = lateral.lines.filter((x) => x.line.storyId === lf.line.storyId && x.line.dir === dir);
+    let pe = 0;
+    let pw = 0;
+    const marks: string[] = [];
+    for (const k of p.members) {
+      if (k.kind !== "shearWall" || !k.skew) continue;
+      const kl = lateral.lines.find((x) => x.line.id === k.lineId);
+      if (!kl || kl.line.storyId !== lf.line.storyId || kl.line.dir === dir) continue;
+      const f = from(kl, k);
+      const cos = along(k, kl.line.dir);
+      const tan = Math.sqrt(1 - cos * cos) / cos;
+      const at = dir === "X" ? k.skew.at.y : k.skew.at.x;
+      const placed = mine.filter((x) => x.line.pos !== undefined).sort((a, b) => a.line.pos! - b.line.pos!);
+      if (placed.length < mine.length || !placed.length) {
+        marks.push(`${k.mark} (wall lines need positions)`);
+        continue;
+      }
+      // lever rule between the lines either side; outside them, all to the nearest
+      const pos = placed.map((x) => x.line.pos!);
+      const i = pos.findIndex((y, j) => j < pos.length - 1 && at >= y && at < pos[j + 1]);
+      const shares: Array<[LineForce, number]> =
+        i < 0
+          ? [[at < pos[0] ? placed[0] : placed[placed.length - 1], 1]]
+          : [
+              [placed[i], (pos[i + 1] - at) / (pos[i + 1] - pos[i])],
+              [placed[i + 1], (at - pos[i]) / (pos[i + 1] - pos[i])],
+            ];
+      const part = shares.reduce((t, [x, f]) => t + (x.line.id === lf.line.id ? f : 0), 0);
+      if (part <= 0) continue;
+      pe += f.Eh * cos * tan * part;
+      pw += f.W * cos * tan * part;
+      marks.push(k.mark);
+    }
+    if (marks.length) {
+      push = { from: marks, Eh: (pe * share) / along(s, dir), W: (pw * share) / along(s, dir) };
+      const own = from({ ...lf, Eh: lf.flex.Eh, W: lf.flex.W, skewed: undefined });
+      const e = bothWays("seismic", own.Eh, push.Eh, true);
+      const wd = bothWays("wind", own.W, push.W, true);
+      [Eh, W] = lf.method === "envelope" ? [Math.max(Eh, e), Math.max(W, wd)] : [e, wd];
+    }
+  }
   let skew: ShearWallDemand["skew"];
   if (s.kind === "shearWall" && s.skew) {
     const other = lateral.lines.find((x) => x.line.id === s.skew!.lineId);
@@ -438,6 +485,7 @@ function shearWallDemand(
     QE: Eh / lateral.rho,
     W,
     skew,
+    push,
     rho: lateral.rho,
     SDS: p.criteria.seismic.SDS,
     Cd: lateral.system.Cd,

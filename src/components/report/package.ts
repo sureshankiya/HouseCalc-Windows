@@ -335,6 +335,19 @@ export interface PackageCheck {
 }
 
 /** Package consistency checks (plan §11): marks, errors, failures, VERIFY data, load path, uplift ties, lateral. */
+/** a shear wall whose loads are all also on a bearing wall of its level: the same studs, counted there */
+function inBearingWall(p: Project, s: MemberSpec): boolean {
+  if (!s.links.length) return false;
+  const key = (l: MemberSpec["links"][number]) => `${l.sourceId}:${l.support}`;
+  return p.members.some(
+    (w) =>
+      w.kind === "wall" &&
+      !w.nonBearing &&
+      w.levelId === s.levelId &&
+      s.links.every((l) => w.links.some((x) => key(x) === key(l))),
+  );
+}
+
 export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[] {
   const dup = duplicateMarks(p);
   const outcomes = [...design.outcomes.values()];
@@ -348,7 +361,13 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
     ),
     ...p.members.flatMap((m) => (m.kind === "basePlate" && m.sourceId ? [`${m.sourceId}:0`, `${m.sourceId}:1`] : [])),
     ...p.members.flatMap((m) => (m.kind === "beamBearing" && m.sourceId ? [`${m.sourceId}:${m.support}`] : [])),
+    // the footing under a shear wall line carries the walls' gravity
+    ...p.members.flatMap((m) =>
+      m.kind === "holdownFooting" ? [m.sourceId, ...(m.alsoIds ?? [])].map((id) => `${id}:0`) : [],
+    ),
   ]);
+  /** reactions the engineer says go outside the model, with where */
+  const noted: string[] = [];
   const tied = new Set(
     p.members.flatMap((m) => (m.kind === "connector" || m.kind === "uplift" ? [`${m.sourceId}:${m.support}`] : [])),
   );
@@ -382,12 +401,14 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
       if (o.result!.kind === "rafter" && o.result!.input.ridge === "board" && i === 1) return;
       // ledgers deliver their load into the wall they are anchored to (outside the member model)
       if (o.result!.kind === "ledger") return;
-      // shear-wall gravity: carried when the load path links it, not required (foundation under the line designed apart)
-      if (o.result!.kind === "shearWall") return;
+      // a shear wall in a bearing wall: its gravity comes down in the bearing wall's reactions
+      if (o.spec.kind === "shearWall" && (o.spec.topFrom || inBearingWall(p, o.spec))) return;
       // its foot on the slab
       if (o.spec.kind === "stair" && !i && !footOnFraming(p, o.spec)) return;
       if (ENDS.has(o.result!.kind) || (o.spec.kind === "wall" && o.spec.nonBearing)) return;
-      if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`) && !typical(o.spec.id, i))
+      const to = o.spec.carry?.find((c) => c.support === i)?.to.trim();
+      if (r.maxDown > 1 && to && !carried.has(`${o.spec.id}:${i}`)) noted.push(`${o.result!.mark} ${r.name} to ${to}`);
+      else if (r.maxDown > 1 && !carried.has(`${o.spec.id}:${i}`) && !typical(o.spec.id, i))
         uncarried.push(`${o.result!.mark} ${r.name}`);
       if (r.minNet < -1 && !tied.has(`${o.spec.id}:${i}`) && !onPath.has(o.spec.id) && !HELD.has(o.spec.kind))
         untied.push(`${o.result!.mark} ${r.name}`);
@@ -418,6 +439,7 @@ export function packageChecks(p: Project, design: ProjectDesign): PackageCheck[]
         ? `Reactions not yet carried to a supporting member or footing: ${uncarried.join(", ")}`
         : "Every reaction is carried down to a supporting member or footing",
     },
+    ...(noted.length ? [{ ok: true, text: `Reactions carried outside the model, as noted: ${noted.join("; ")}` }] : []),
     {
       ok: untied.length === 0,
       text: untied.length

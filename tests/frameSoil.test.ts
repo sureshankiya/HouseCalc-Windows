@@ -137,7 +137,7 @@ describe("strip footings on soil springs in the 3D frame", () => {
       if (m.kind === "footing")
         area += m.type === "pad" ? 2 * 16 : m.B * Math.hypot(m.plan!.x2! - m.plan!.x1, m.plan!.y2! - m.plan!.y1);
     // less the strips inside the pads: PF-1 at (24, 14) has 2 ft of F-5 and of F-7, at (48, 14) 4 ft of F-6
-    area -= 2 * 2.5 + 2 * 2 + 4 * 1.75;
+    area -= 2 * 2.5 + 2 * 2 + 4 * 2.5;
     expect(r.model.soil!.springs.reduce((s, q) => s + q.A, 0)).toBeCloseTo(area, 3);
   });
 
@@ -187,10 +187,10 @@ describe("strip footings on soil springs in the 3D frame", () => {
 
   it("where the overturning of the shear walls lifts a footing: no soil pulls, and each combination balances", () => {
     const sized = houseWizard(newProject(), { ...DEFAULT_HOUSE });
-    // hold-down footings 6 in. narrower than sized, so the overturning lifts one off the soil
+    // hold-down footings 2 ft narrower than sized (sized wider since w_D leaves out the wall weight), so one lifts
     const p = {
       ...sized,
-      members: sized.members.map((m) => (m.kind === "holdownFooting" ? { ...m, B: m.B - 0.5 } : m)),
+      members: sized.members.map((m) => (m.kind === "holdownFooting" ? { ...m, B: m.B - 2 } : m)),
     };
     const w = analyseFrame({ ...p, footingSprings: true }, designProject(p));
     const { springs, ks } = w.model.soil!;

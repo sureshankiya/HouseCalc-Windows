@@ -730,6 +730,10 @@ export function exampleProject(): Project {
   }
   const xs: Record<string, number> = { "m-sw2": 26, "m-sw3": 8, "m-sw4": 4, "m-sw5": 4 };
   for (const m of p.members) if (m.kind === "shearWall" && xs[m.id] !== undefined) m.x = xs[m.id];
+  // shortcut: no footing is modelled under the gable-end walls; their own weight is printed as carried outside the model
+  for (const m of p.members)
+    if (m.id === "m-sw4" || m.id === "m-sw5")
+      m.carry = [{ support: 0, to: "the gable-end footing (not in this model)" }];
   if (sw1?.kind === "shearWall")
     sw1.holdownAnchor = {
       d: 0.625,

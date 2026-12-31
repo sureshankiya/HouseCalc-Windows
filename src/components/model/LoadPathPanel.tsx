@@ -6,6 +6,7 @@
  */
 
 import { useMemo, useState } from "react";
+import { linkHeaders } from "@/lib/linkHeaders";
 import { fmt } from "@/engine/core/fmt";
 import { LOAD_TYPES } from "@/engine/core/loads";
 import type { ProjectDesign } from "@/engine/project/design";
@@ -41,6 +42,7 @@ export function LoadPathPanel({
 }) {
   const [tab, setTab] = useState<Tab>("links");
   const [built, setBuilt] = useState<BuildResult>();
+  const [jambs, setJambs] = useState<{ linked: string[]; open: string[] }>();
   const joints = useMemo(() => connectionSchedule(project, design), [project, design]);
   const suggested = joints.filter((j) => j.status === "suggested");
   const lp = useMemo(() => findLoadPath(project, design), [project, design]);
@@ -101,6 +103,18 @@ export function LoadPathPanel({
               }}
             >
               Build model (close every gap)
+            </button>
+            <button
+              type="button"
+              className={btn}
+              title="Each header whose ends are not carried goes to the jambs of the wall opening of its width on its level, with a stud pack at each jamb, and the packs to the footing under the wall"
+              onClick={() => {
+                const r = linkHeaders(project);
+                setJambs(r);
+                onProject(() => r.project);
+              }}
+            >
+              Link headers to jambs and footing
             </button>
             <button
               type="button"
@@ -225,6 +239,12 @@ export function LoadPathPanel({
           </tbody>
         </table>
       </div>
+      {jambs ? (
+        <div className="rounded border border-border p-2 text-xs">
+          <p className="font-semibold">Headers linked: {jambs.linked.length ? jambs.linked.join("; ") : "none"}</p>
+          {jambs.open.length ? <p>Still open: {jambs.open.join("; ")}</p> : null}
+        </div>
+      ) : null}
       {built ? (
         <div className="rounded border border-border p-2 text-xs">
           <p className="font-semibold">

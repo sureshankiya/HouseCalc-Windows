@@ -266,6 +266,8 @@ export interface ExtraLoad {
   over?: number;
   /** load-path link: reaction of another member's support carried here */
   source?: { memberId: string; support: number };
+  /** line link: spacing of the members above that make it up (trusses, joists, rafters), in */
+  spacing?: number;
   /** kind "drift": snow drift peak at x, tapering toward `dir` */
   drift?: {
     case: DriftCase;

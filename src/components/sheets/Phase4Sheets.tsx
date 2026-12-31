@@ -704,8 +704,9 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
         desc="Resisting length"
         expr={
           <>
-            w<sub>D</sub> = {f1(u.wD)} plf; L<sub>e</sub> = T<sub>u</sub> / (0.9 w<sub>D</sub>) = {f2(u.Le)} ft ≤ L
-            <sub>f</sub> = {f2(f.Lf)} ft
+            w<sub>D</sub> = footing + stem + soil + line dead load = {f1(u.wD)} plf; k<sub>D</sub> ={" "}
+            {u.seismic ? "0.9 − 0.2 S_DS" : "0.9"} = {f3(u.kD)}; L<sub>e</sub> = T<sub>u</sub> / (k<sub>D</sub> w
+            <sub>D</sub>) = {f0(u.Tu)} / ({f3(u.kD)} × {f1(u.wD)}) = {f2(u.Le)} ft ≤ L<sub>f</sub> = {f2(f.Lf)} ft
           </>
         }
         pass={u.Le <= f.Lf}

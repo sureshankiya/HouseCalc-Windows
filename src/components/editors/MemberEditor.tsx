@@ -817,6 +817,33 @@ function CommonFields({ p, m, upd }: { p: Project; m: MemberSpec; upd: Upd<Membe
             </Field>
           ) : null}
           <PlanLocation p={p} m={m} upd={upd} />
+          <Field label="Reactions carried outside the model (printed)">
+            <div className="space-y-1">
+              {(m.carry ?? []).map((c, i) => (
+                <div key={i} className="flex gap-1">
+                  <NumberInput
+                    value={c.support + 1}
+                    min={1}
+                    step="1"
+                    onChange={(v) =>
+                      upd({
+                        carry: m.carry!.map((x, j) => (j === i ? { ...x, support: Math.max(0, (v ?? 1) - 1) } : x)),
+                      })
+                    }
+                  />
+                  <TextInput
+                    value={c.to}
+                    placeholder="where it goes, e.g. existing footing per S-1"
+                    onChange={(v) => upd({ carry: m.carry!.map((x, j) => (j === i ? { ...x, to: v } : x)) })}
+                  />
+                  <SmallButton onClick={() => upd({ carry: m.carry!.filter((_, j) => j !== i) })}>✕</SmallButton>
+                </div>
+              ))}
+              <AddButton onClick={() => upd({ carry: [...(m.carry ?? []), { support: 0, to: "" }] })}>
+                + Reaction carried outside the model (support no.)
+              </AddButton>
+            </div>
+          </Field>
         </div>
       </details>
     </>
@@ -2847,9 +2874,47 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
           </Field>
         </Grid>
         {auto ? null : (
-          <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
-            <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
-          </Field>
+          <>
+            <Field label="Start position along the line (ft)" hint="Optional — gives the exact collector force profile">
+              <NumberInput value={m.x} allowEmpty min={0} onChange={(v) => upd({ x: v })} />
+            </Field>
+            <Check
+              checked={!!m.skew}
+              onChange={(v) => upd({ skew: v ? { angle: 15, at: { x: 0, y: 0 } } : undefined })}
+              label="Wall at an angle to X and Y"
+            />
+            {m.skew ? (
+              <Grid cols={3}>
+                <Field label="Angle from X (deg)">
+                  <NumberInput value={m.skew.angle} onChange={(v) => upd({ skew: { ...m.skew!, angle: v ?? 0 } })} />
+                </Field>
+                <Field label="Middle of wall, X (ft)">
+                  <NumberInput
+                    value={m.skew.at.x}
+                    onChange={(v) => upd({ skew: { ...m.skew!, at: { ...m.skew!.at, x: v ?? 0 } } })}
+                  />
+                </Field>
+                <Field label="Middle of wall, Y (ft)">
+                  <NumberInput
+                    value={m.skew.at.y}
+                    onChange={(v) => upd({ skew: { ...m.skew!, at: { ...m.skew!.at, y: v ?? 0 } } })}
+                  />
+                </Field>
+                <Field label="Second wall line (other direction)">
+                  <Select
+                    value={m.skew.lineId ?? ""}
+                    options={[
+                      { value: "", label: "None — the lines square to it carry its push" },
+                      ...lines
+                        .filter((l) => l.id !== m.lineId)
+                        .map((l) => ({ value: l.id, label: `${l.name} (${l.dir})` })),
+                    ]}
+                    onChange={(v) => upd({ skew: { ...m.skew!, lineId: v || undefined } })}
+                  />
+                </Field>
+              </Grid>
+            ) : null}
+          </>
         )}
         <Check
           checked={!!m.opening}
