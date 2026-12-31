@@ -6,7 +6,7 @@ import { DATA_VERSION, ENGINE_VERSION, PRERELEASE, VERSION_LOCKED, softwareText 
 import { fmt } from "@/engine/core/fmt";
 import { TABLES } from "@/engine/data/library";
 import type { Project } from "@/engine/project";
-import { B, Flag, SectionHead, TR, useFinal, type TitleFields } from "../report/primitives";
+import { B, Flag, SectionHead, TR, useCompact, useFinal, type TitleFields } from "../report/primitives";
 
 export interface SheetMeta {
   project: Project;
@@ -146,8 +146,11 @@ export function DesignBasis({
 }) {
   const c = m.cycle;
   const final = useFinal();
+  const compact = useCompact();
   const loads = combos ?? <>{c.asce7} Ch. 2 (ASD §2.4), Ch. 4, Ch. 7</>;
   const listed = (tables ?? []).flatMap((id) => (TABLES[id] ? [TABLES[id]] : []));
+  // compact: the codes are stated once, on the criteria sheet
+  if (compact && !full) return null;
   return (
     <>
       <SectionHead title="Design basis" />

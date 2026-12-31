@@ -8,6 +8,7 @@
 
 import React, { createContext, useContext } from "react";
 import { Expr } from "./math";
+import { fmt } from "@/engine/core/fmt";
 
 /** status colours: PASS / OK green, FAIL red, warnings orange */
 export const STATUS = { pass: "#1a7f37", fail: "#c62828", warn: "#d97706" } as const;
@@ -28,8 +29,13 @@ export function Status({ pass, children }: { pass: boolean; children?: React.Rea
  * calculations: no design-aid disclaimer, no VERIFY / review wording, flags in black.
  * "check" is the working copy with every VERIFY item flagged in red.
  */
-export const IssueContext = createContext<{ final: boolean }>({ final: false });
+export const IssueContext = createContext<{ final: boolean; compact?: boolean }>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
+/** a compact final issue: the repeated blocks (design basis, inputs, notes, summary tables) print nothing */
+export const useCompact = () => {
+  const c = useContext(IssueContext);
+  return c.final && !!c.compact;
+};
 /** {{sheet:…}} / {{page:…}} cross-reference resolver for user text */
 export const RefsContext = createContext<(s: string) => string>((s) => s);
 /** typical report: the other members this calculation sheet covers */
@@ -197,11 +203,14 @@ export function TR({
   desc,
   expr,
   pass,
+  ratio,
   keepNext,
 }: {
   desc?: React.ReactNode;
   expr: React.ReactNode;
   pass?: boolean | null;
+  /** demand / capacity, printed before the status */
+  ratio?: number;
   /** stays on the page of the row below */
   keepNext?: boolean;
 }) {
@@ -215,6 +224,7 @@ export function TR({
       </td>
       <td className="px-1 py-[1.5px] text-[9pt] leading-snug">
         <Expr>{expr}</Expr>
+        {ratio !== undefined && Number.isFinite(ratio) ? <span className="ml-2">— D/C = {fmt(ratio, 3)}</span> : null}
         {pass != null && (
           <span className="ml-3">
             <Status pass={pass} />

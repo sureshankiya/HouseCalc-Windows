@@ -653,7 +653,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const combos = asdCombinations({ asce7: asce7Of(ctx), SDS: dem.SDS, includeWind: true, includeSeismic: true }).filter(
     (c) => (c.factors.E ?? 0) !== 0 || (c.factors.W ?? 0) !== 0,
   );
-  const chord: ChordRow[] = combos.map((c: Combination) => {
+  const all: ChordRow[] = combos.map((c: Combination) => {
     const kind = (c.factors.E ?? 0) !== 0 ? "seismic" : "wind";
     const V = kind === "seismic" ? (c.factors.E ?? 0) * dem.Eh : (c.factors.W ?? 0) * dem.W;
     const wG =
@@ -665,6 +665,9 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const C = ot + wG * tribEnd;
     return { combo: c.label, kind, V, wG, T, C };
   });
+  // a row another row of the same kind matches or exceeds in V, T and C is left out (a snow row with no snow)
+  const over = (b: ChordRow, r: ChordRow) => b !== r && b.kind === r.kind && b.V >= r.V && b.T >= r.T && b.C >= r.C;
+  const chord = all.filter((r, i) => !all.some((b, j) => over(b, r) && (!over(r, b) || j < i)));
   const Ts = Math.max(0, ...chord.filter((r) => r.kind === "seismic").map((r) => r.T));
   const Tw = Math.max(0, ...chord.filter((r) => r.kind === "wind").map((r) => r.T));
   const tRow = chord.reduce((a, b) => (b.T > a.T ? b : a));

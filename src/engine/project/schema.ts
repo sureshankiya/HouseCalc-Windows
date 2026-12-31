@@ -1866,10 +1866,13 @@ export const projectSchema = z.object({
         hideJobRef: z.boolean().optional(),
         includeInputLog: z.boolean().optional(),
         /**
-         * full = every calculation sheet (default); typical = one calculation sheet per design, for its member
-         * with the highest D/C; summary = short report, one result card per member
+         * compact = every member's own worked calculation without the repeated blocks (default); full = every
+         * calculation sheet with every block; typical = one calculation sheet per design, for its member with the
+         * highest D/C; summary = short report, one result card per member
          */
-        format: z.enum(["full", "typical", "summary"]).optional(),
+        format: z.enum(["compact", "full", "typical", "summary"]).optional(),
+        /** compact: print the load path, schedules and general notes (they go on the drawings) */
+        drawingPages: z.boolean().optional(),
         /** 3D frame analysis sheet: list every node and element of the analysis input */
         frameInput: z.boolean().optional(),
         /** member note box colour (CSS colour; absent = black) */

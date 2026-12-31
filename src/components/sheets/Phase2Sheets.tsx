@@ -595,6 +595,7 @@ export function PostSheet({ m, r, index, total, received, connections }: SheetPr
           </>
         }
         pass={r.endGrain.ratio <= 1}
+        ratio={r.endGrain.ratio}
       />
       <TR
         desc="Steel bearing plate (NDS 3.10.1.3)"
@@ -690,6 +691,7 @@ export function TrussSheet({ m, r, index, total, connections }: SheetProps<Truss
             </>
           }
           pass={b.ratio <= 1}
+          ratio={b.ratio}
         />
       ))}
       <ChecksSummary checks={r.checks} />
@@ -836,6 +838,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
           </>
         }
         pass={r.Vs <= pn.Vs}
+        ratio={r.Vs / pn.Vs}
       />
       <TR
         desc="Wind"
@@ -845,6 +848,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
           </>
         }
         pass={r.Vw <= pn.Vw}
+        ratio={r.Vw / pn.Vw}
       />
       <TR
         desc="Overturning at each panel end"
@@ -866,6 +870,7 @@ export function ShearPanelSheet({ m, r, index, total }: SheetProps<ShearPanelRes
             </>
           }
           pass={r.drift.ratio <= 1}
+          ratio={r.drift.ratio}
         />
       ) : null}
       <ChecksSummary checks={r.checks} />
@@ -1027,6 +1032,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           </>
         }
         pass={r.serviceGov.ratio <= 1}
+        ratio={r.serviceGov.ratio}
       />
       {r.upliftCheck ? (
         <TR
@@ -1042,7 +1048,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           pass={r.upliftCheck.ratio <= 1}
         />
       ) : (
-        <TR desc="Uplift" expr={<>No upward load on the footing</>} pass />
+        <TR desc="Uplift" expr={<>No upward load on the footing</>} pass ratio={0} />
       )}
       <SectionHead
         title={`Concrete design — strength (ASCE 7 §2.3), ${c.plain ? "plain concrete, ACI 318 Ch. 14" : "ACI 318 Ch. 13, 22"}`}
@@ -1088,6 +1094,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
             </>
           }
           pass={c.Mu <= c.phiMn}
+          ratio={c.Mu / c.phiMn}
         />
       ) : (
         <>
@@ -1119,6 +1126,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
               </>
             }
             pass={c.Mu <= c.phiMn}
+            ratio={c.Mu / c.phiMn}
           />
           <TR
             desc="Minimum reinforcement (ACI 318 7.6.1.1)"
@@ -1167,6 +1175,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
           </>
         }
         pass={c.oneWay.Vu <= c.oneWay.phiVn}
+        ratio={c.oneWay.Vu / c.oneWay.phiVn}
       />
       {c.twoWay ? (
         <>
@@ -1181,6 +1190,7 @@ export function FootingSheet({ m, r, index, total, received }: SheetProps<Footin
               </>
             }
             pass={c.twoWay.Vu <= c.twoWay.phiVn}
+            ratio={c.twoWay.Vu / c.twoWay.phiVn}
           />
         </>
       ) : null}
@@ -1272,6 +1282,7 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
           </>
         }
         pass={r.vS <= r.vAllowS}
+        ratio={r.vS / r.vAllowS}
       />
       <TR
         desc="Unit shear, wind — Eq. 4.3-9"
@@ -1282,6 +1293,7 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
           </>
         }
         pass={r.vW <= r.vAllowW}
+        ratio={r.vW / r.vAllowW}
       />
       <TR
         desc="Nominal unit shear limit — 4.3.2.3(4)"
@@ -1291,6 +1303,7 @@ function PerforatedBlock({ r }: { r: ShearWallResult }) {
           </>
         }
         pass={r.vwc <= p.limit}
+        ratio={r.vwc / p.limit}
       />
       <TR
         desc="Chord / hold-down force — Eq. 4.3-8"
@@ -1553,6 +1566,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.vS <= r.vAllowS}
+            ratio={r.vS / r.vAllowS}
           />
           <TR
             desc="Unit shear, wind"
@@ -1563,6 +1577,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.vW <= r.vAllowW}
+            ratio={r.vW / r.vAllowW}
           />
           {r.ftao.strap ? (
             <TR
@@ -1575,6 +1590,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
                 </>
               }
               pass={r.ftao.strap.ratio <= 1}
+              ratio={r.ftao.strap.ratio}
             />
           ) : (
             <TR desc="Strap" expr={<Flag>Not selected</Flag>} />
@@ -1592,6 +1608,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.vS <= r.vAllowS}
+            ratio={r.vS / r.vAllowS}
           />
           <TR
             desc="Wind"
@@ -1602,6 +1619,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.vW <= r.vAllowW}
+            ratio={r.vW / r.vAllowW}
           />
         </>
       )}
@@ -1659,6 +1677,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           </>
         }
         pass={r.tension.ratio <= 1}
+        ratio={r.tension.ratio}
       />
       <AxialRows
         m={r.post}
@@ -1714,6 +1733,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.rod.T <= r.rod.Ta}
+            ratio={r.rod.T / r.rod.Ta}
           />
           <TR
             desc="Bearing plate on the top plates"
@@ -1724,6 +1744,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.rod.fcperp <= r.rod.Fcperp}
+            ratio={r.rod.fcperp / r.rod.Fcperp}
           />
           <TR
             desc="Displacement per story"
@@ -1734,6 +1755,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               </>
             }
             pass={r.rod.delta.total <= 0.2}
+            ratio={r.rod.delta.total / 0.2}
           />
           {d.stacked ? (
             <TR
@@ -1855,12 +1877,14 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
                 </>
               }
               pass={r.sill.ratio <= 1}
+              ratio={r.sill.ratio}
             />
           ) : (
             <TR
               desc={`${s.sill.label ?? "Post-installed anchor"} (ESR)`}
               expr={<>{f0(r.sill.Zprime)} lb allowable</>}
               pass={r.sill.ratio <= 1}
+              ratio={r.sill.ratio}
             />
           )}
           {r.sill.concrete ? (
@@ -1937,6 +1961,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           </>
         }
         pass={r.drift.ratio <= 1}
+        ratio={r.drift.ratio}
       />
       <TR
         desc={`Wind deflection (${f2(s.windService.factor)}W)`}
@@ -1946,6 +1971,7 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
           </>
         }
         pass={r.windDefl.ratio <= 1}
+        ratio={r.windDefl.ratio}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />

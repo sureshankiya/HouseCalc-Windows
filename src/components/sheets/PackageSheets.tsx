@@ -32,6 +32,7 @@ import {
   TR,
   eq,
   scrubText,
+  useCompact,
   useFinal,
 } from "../report/primitives";
 import { connectionSchedule, typicalJoints } from "@/lib/connections";
@@ -394,12 +395,14 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
   for (const o of design.outcomes.values())
     if (o.result) for (const [cat, text] of materialsOf(o.result, cr.concrete)) used.set(`${cat}|${text}`, [cat, text]);
   const presets = new Set(p.members.flatMap((x) => ("deflection" in x ? [x.deflection.preset] : [])));
+  const compact = useCompact();
+  // compact: no snow combinations where the site has no snow
   const combos = asdCombinations({
     includeWind: true,
     includeSeismic: true,
     SDS: cr.seismic.SDS,
     asce7: m.cycle.asce7,
-  });
+  }).filter((c) => !compact || cr.snow.pg > 0 || !(c.factors.S ?? 0));
   return (
     <Sheet f={titleFields(m)} footerLeft={ft.left} footerCenter={ft.center} first={m.first} id="sheet-criteria">
       <SheetTitle
@@ -455,12 +458,9 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <SectionHead title={`Deflection limits — ${m.cycle.building} Table 1604.3`} />
       <DataTable
         head={["Member group", "Live (L, Lr, S)", "Total (K_cr D + live)", "Used"]}
-        rows={Object.values(DEFLECTION_PRESETS).map((d) => [
-          d.label,
-          `L / ${d.live}`,
-          `L / ${d.total}`,
-          presets.has(d.preset) ? "Yes" : "—",
-        ])}
+        rows={Object.values(DEFLECTION_PRESETS)
+          .filter((d) => !compact || presets.has(d.preset))
+          .map((d) => [d.label, `L / ${d.live}`, `L / ${d.total}`, presets.has(d.preset) ? "Yes" : "—"])}
       />
       <TextRow italic>
         Cantilevers: L taken as twice the cantilever length. IRC Table R301.7 live-load limits are met or exceeded by
@@ -590,6 +590,7 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
 
 export function LoadsSheet({ m }: { m: SheetMeta }) {
   const final = useFinal();
+  const compact = useCompact();
   const p = m.project;
   const ft = footers(m);
   const liveUses = new Set<string>();
@@ -707,7 +708,7 @@ export function LoadsSheet({ m }: { m: SheetMeta }) {
         head={["Use", "psf", "Reference", "Used"]}
         align={["left", "right", "left", "left"]}
         small
-        rows={LIVE_LOADS.filter((l) => l.use !== "none").map((l) => {
+        rows={LIVE_LOADS.filter((l) => l.use !== "none" && (!compact || liveUses.has(l.use))).map((l) => {
           const v = liveLoad(l.use, cr.liveBasis, m.cycle);
           return [
             l.label + (l.concentrated ? ` — concentrated ${l.concentrated}` : ""),

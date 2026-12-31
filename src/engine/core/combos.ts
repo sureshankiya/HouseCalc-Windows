@@ -179,5 +179,20 @@ export function relevantCombinations(
     seen.add(key);
     out.push(c);
   }
-  return out;
+  // a combination is dropped when a sister of the same kind has the same present gravity factors, no larger C_D and,
+  // with wind or seismic, a lateral factor of the same sign at least as large (D + 0.75L + 0.45W + 0.525S with no L or S beside D + 0.6W)
+  const f = (c: Combination, t: LoadType) => (present[t] ? (c.factors[t] ?? 0) : 0);
+  const lat = (c: Combination) => (["W", "E"] as const).some((t) => f(c, t) !== 0);
+  const covers = (b: Combination, c: Combination) =>
+    b !== c &&
+    b.kind === c.kind &&
+    lat(b) === lat(c) &&
+    loadDurationFactor(b, present) <= loadDurationFactor(c, present) &&
+    LOAD_TYPES.every((t) => {
+      const [x, y] = [f(b, t), f(c, t)];
+      if (t === "W" || t === "E") return y === 0 ? x === 0 : x * y > 0 && Math.abs(x) >= Math.abs(y);
+      // less gravity load can govern (uplift, overturning, a retaining wall heel under surcharge): always equal
+      return x === y;
+    });
+  return out.filter((c, i) => !out.some((b, j) => covers(b, c) && (!covers(c, b) || j < i)));
 }

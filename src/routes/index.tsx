@@ -330,7 +330,7 @@ function Workbench() {
   );
   const entries = useMemo(() => buildPackage(deferred, design), [deferred, design]);
   /** the issued report: every calculation sheet, or the short summary report */
-  const format = project.info.report?.format ?? "full";
+  const format = project.info.report?.format ?? "compact";
   const reportEntries = useMemo(() => buildPackage(deferred, design, format), [deferred, design, format]);
   const validation = useMemo(() => validationItems(deferred, design), [deferred, design]);
   const cycle = getCycle(project.cycleId);
@@ -656,7 +656,10 @@ function Workbench() {
   const views: [Mode, string][] = [
     ["model", "3D model"],
     ["sheet", "Calculation sheet"],
-    ["package", `${{ full: "Full package", typical: "Typical package", summary: "Summary report" }[format]}`],
+    [
+      "package",
+      `${{ compact: "Compact package", full: "Full package", typical: "Typical package", summary: "Summary report" }[format]}`,
+    ],
     ["plans", "Drawings"],
   ];
   const panelCommand = (k: Panel, icon: LucideIcon, label: string, Button = Command) => (
@@ -923,6 +926,13 @@ function Workbench() {
               <RibbonGroup name="Report type">
                 <Command
                   icon={BookText}
+                  label="Compact"
+                  title="Every member's own worked calculation, without the blocks that repeat: design basis, design inputs, notes, final summary and checks tables. Load path, schedules and notes only when ticked"
+                  on={format === "compact"}
+                  onClick={() => setFormat("compact")}
+                />
+                <Command
+                  icon={BookText}
                   label="Full"
                   title="Every calculation sheet, step by step"
                   on={format === "full"}
@@ -980,6 +990,15 @@ function Workbench() {
                   />
                 </Stack>
                 <Stack>
+                  <CheckCommand
+                    label="Load path, schedules, notes"
+                    title="Compact report: print the load path summary, the schedules and the general notes (they go on the drawings). The load path prints anyway while a reaction is not carried"
+                    disabled={format !== "compact"}
+                    checked={!!project.info.report?.drawingPages}
+                    onChange={(v) =>
+                      set((p) => ({ ...p, info: { ...p.info, report: { ...p.info.report, drawingPages: v } } }))
+                    }
+                  />
                   <CheckCommand
                     label="Frame input listing"
                     title="With the 3D frame analysis: list every node and element with its properties, as in a frame program's output"

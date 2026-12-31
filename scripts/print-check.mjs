@@ -34,7 +34,7 @@ await page
   .getByRole("button", { name: projectButton ?? "Example", exact: true })
   .click();
 await page.getByRole("dialog").waitFor({ state: "detached" });
-await page.getByRole("button", { name: /(Full|Typical) package|Summary report/ }).click();
+await page.getByRole("button", { name: /(Compact|Full|Typical) package|Summary report/ }).click();
 await page.waitForTimeout(1500);
 // on the screen only the sheets in view are drawn, for printing all of them
 await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));

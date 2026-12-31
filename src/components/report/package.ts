@@ -14,6 +14,7 @@ import { exposureRequirements } from "@/engine/data/concreteExposure";
 import type { AnyResult, MemberSpec, Project, ProjectDesign } from "@/engine/project";
 import { duplicateMarks } from "@/engine/project";
 import { onLine } from "@/engine/project/skew";
+import { markRanges } from "@/engine/core/fmt";
 
 export type SheetKind =
   | "cover"
@@ -175,12 +176,23 @@ const designKey = (r: AnyResult) =>
     (r.kind === "connector" ? r.callout.replace(/ at .*$/, "") : r.callout).replace(/[\d.]+(′-[\d/-]+[″"]| ft\b)/g, ""),
   ].join("|");
 
+/** compact report: members that print the same sheet (same callout with its lengths, ratio and reactions) */
+const sameKey = (r: AnyResult) =>
+  [
+    r.kind,
+    r.title,
+    r.callout,
+    r.pass,
+    r.governing.ratio.toFixed(3),
+    r.reactions.map((x) => `${x.x.toFixed(2)}:${x.maxDown.toFixed(0)}:${x.minNet.toFixed(0)}`).join(","),
+  ].join("|");
+
 /** typical report: the members covered by each calculation sheet, by the id of the one that governs */
-export function typicalGroups(p: Project, design: ProjectDesign): Map<string, string[]> {
+export function typicalGroups(p: Project, design: ProjectDesign, key = designKey): Map<string, string[]> {
   const groups = new Map<string, AnyResult[]>();
   for (const m of p.members) {
     const r = design.outcomes.get(m.id)?.result;
-    if (r) groups.set(designKey(r), [...(groups.get(designKey(r)) ?? []), r]);
+    if (r) groups.set(key(r), [...(groups.get(key(r)) ?? []), r]);
   }
   return new Map(
     [...groups.values()].map((g) => {
@@ -220,7 +232,12 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       section: "Building lateral analysis",
       title: "3D rigid-diaphragm model — modal periods, story drift, torsion, P-delta, wall-line forces",
     });
-  const typical = format === "typical" ? typicalGroups(p, design) : undefined;
+  const typical =
+    format === "typical"
+      ? typicalGroups(p, design)
+      : format === "compact"
+        ? typicalGroups(p, design, sameKey)
+        : undefined;
   for (const g of levelGroups(p)) {
     for (const m of g.members) {
       const o = design.outcomes.get(m.id);
@@ -232,7 +249,13 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       out.push({
         key: `m-${m.id}`,
         kind: "member",
-        section: `${m.mark} — ${o?.result?.title ?? m.kind}${covers && covers.length > 1 ? ` (typical of ${covers.length})` : ""}`,
+        section: `${m.mark} — ${o?.result?.title ?? m.kind}${
+          covers && covers.length > 1
+            ? format === "compact"
+              ? ` (also ${markRanges(covers.slice(1).map((id) => design.outcomes.get(id)!.spec.mark)).join(", ")})`
+              : ` (typical of ${covers.length})`
+            : ""
+        }`,
         title,
         memberId: m.id,
         ...(covers && covers.length > 1 ? { memberIds: covers } : {}),
@@ -240,6 +263,10 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       });
     }
   }
+  // compact: the load path, schedules and notes go on the drawings; the load path prints while a reaction is open
+  const drawing = format !== "compact" || !!p.info.report?.drawingPages;
+  const openPath =
+    !drawing && packageChecks(p, design).some((c) => !c.ok && /not yet carried|without a connector/.test(c.text));
   out.push(
     {
       key: "loadpath",
@@ -270,6 +297,10 @@ export function buildPackage(p: Project, design: ProjectDesign, format: ReportFo
       title: "General structural notes and specific notes",
     },
   );
+  if (!drawing)
+    for (let i = out.length - 1; i >= 0; i--)
+      if ((out[i].kind === "loadpath" && !openPath) || out[i].kind === "schedules" || out[i].kind === "general-notes")
+        out.splice(i, 1);
   // the design input log prints on a working copy, and on a final issue only when switched on
   if (p.info.issue === "check" || p.info.report?.includeInputLog)
     out.push({ key: "assumptions", kind: "assumptions", section: "Design input log", title: "Design input log" });

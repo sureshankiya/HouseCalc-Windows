@@ -7,9 +7,8 @@
  */
 
 import { RafterGeometry, StairGeometry, WoodSection } from "../report/geometryDiagrams";
-import type React from "react";
 import { fmt, fmtFtIn, fmtInFraction } from "@/engine/core/fmt";
-import type { WoodBeamResult } from "@/engine/design/wood";
+import type { Check, WoodBeamResult } from "@/engine/design/wood";
 import type { BeamResult, CeilingJoistResult, JoistResult, RafterResult, StairResult } from "@/engine/members";
 import {
   B,
@@ -26,6 +25,7 @@ import {
   VerdictLine,
   eq,
   Status,
+  useCompact,
 } from "../report/primitives";
 import { LoadingDiagram, ResultDiagrams, type DiagramGeometry } from "../report/diagrams";
 import { DesignBasis, f0, f1, f2, f3, footers, titleFields, type SheetMeta } from "./common";
@@ -439,9 +439,14 @@ function TreadRows({ d }: { d: WoodBeamResult }) {
   );
 }
 
-function MaterialRows({ d }: { d: WoodBeamResult }) {
+function MaterialRows({ d, checks }: { d: WoodBeamResult; checks?: Check[] }) {
   const m = d.mat;
   const net = d.input.section;
+  // compact: tension and column values only where a check of the member uses them
+  const compact = useCompact();
+  const uses = (re: RegExp) => !compact || !checks || checks.some((c) => re.test(c.name));
+  const ft = uses(/tension/i);
+  const fc = uses(/axial|compression parallel|combined|column/i);
   return (
     <>
       <SectionHead title="Material and section properties" />
@@ -473,15 +478,17 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
             </>
           }
         />
-        <TR
-          desc="Tension parallel to grain"
-          expr={
-            <>
-              F<sub>t</sub>
-              {eq(psi(m.Ft, 0))}
-            </>
-          }
-        />
+        {ft ? (
+          <TR
+            desc="Tension parallel to grain"
+            expr={
+              <>
+                F<sub>t</sub>
+                {eq(psi(m.Ft, 0))}
+              </>
+            }
+          />
+        ) : null}
         <TR
           desc="Shear parallel to grain"
           expr={
@@ -500,15 +507,17 @@ function MaterialRows({ d }: { d: WoodBeamResult }) {
             </>
           }
         />
-        <TR
-          desc="Compression parallel to grain"
-          expr={
-            <>
-              F<sub>c</sub>
-              {eq(psi(m.Fc, 0))}
-            </>
-          }
-        />
+        {fc ? (
+          <TR
+            desc="Compression parallel to grain"
+            expr={
+              <>
+                F<sub>c</sub>
+                {eq(psi(m.Fc, 0))}
+              </>
+            }
+          />
+        ) : null}
         <TR desc="Modulus of elasticity" expr={<>E{eq(psi(m.E, 0))}</>} />
         <TR
           desc={m.kind === "glulam" ? "Modulus of elasticity, stability (E_y,min)" : "Modulus of elasticity, stability"}
@@ -576,7 +585,8 @@ function FactorTable({ r }: { r: WoodMemberResult }) {
   const CbMax = d.bearing.length ? Math.max(...d.bearing.map((b) => b.Cb)) : 1;
   const cp = r.kind === "rafter" && r.thrust ? r.thrust.governing.CP : undefined;
   const n = (v: number | undefined, dd = 2) => (v === undefined ? "—" : fmt(v, dd));
-  const rows: React.ReactNode[][] = [
+  const compact = useCompact();
+  const rows: string[][] = [
     ["C_D  load duration (Table 2.3.2)", n(gov.CD), n(gov.CD), n(gov.CD), n(gov.CD), "—", "—", "—"],
     ["C_M  wet service", n(f.CM.Fb), n(f.CM.Ft), n(f.CM.Fv), n(f.CM.Fc), n(f.CM.Fcperp), n(f.CM.E), n(f.CM.E)],
     ["C_t  temperature (Table 2.3.3)", "1.00", "1.00", "1.00", "1.00", "1.00", "1.00", "1.00"],
@@ -596,7 +606,12 @@ function FactorTable({ r }: { r: WoodMemberResult }) {
       />
       <DataTable
         head={["Factor", "Fb", "Ft", "Fv", "Fc", "Fc⊥", "E", "Emin"]}
-        rows={rows.filter((r) => r.slice(1).some((c) => c !== "—"))}
+        rows={rows.filter(
+          (r, i) =>
+            r.slice(1).some((c) => c !== "—") &&
+            // compact: only the factors that change a value (C_D always)
+            (!compact || !i || r.slice(1).some((c) => c !== "—" && Number(c) !== 1)),
+        )}
         small
         align={["left", "right", "right", "right", "right", "right", "right", "right"]}
       />
@@ -1481,7 +1496,7 @@ export function WoodMemberSheet({
         />
       ) : null}
       {r.kind === "stair" ? <StairGeometry r={r} /> : null}
-      <MaterialRows d={d} />
+      <MaterialRows d={d} checks={r.checks} />
       <FactorTable r={r} />
       <LoadLines lines={r.loadLines} />
       <LoadingDiagram

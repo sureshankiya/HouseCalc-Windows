@@ -357,6 +357,7 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
             </>
           }
           pass={ax.ratio <= 1}
+          ratio={ax.ratio}
         />
       )}
       <SubHead title="Axial load and flexure" />
@@ -515,6 +516,7 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
               </>
             }
             pass={r.inPlaneRes.ratioV <= 1}
+            ratio={r.inPlaneRes.ratioV}
           />
           <TR
             desc="Flexure"
@@ -525,6 +527,7 @@ export function MasonryWallSheet({ m, r, index, total, received, connections }: 
               </>
             }
             pass={r.inPlaneRes.ratioM <= 1}
+            ratio={r.inPlaneRes.ratioM}
           />
         </>
       ) : (
@@ -678,6 +681,7 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
           </>
         }
         pass={r.govOT.otRatio <= 1}
+        ratio={r.govOT.otRatio}
       />
       {r.govSlide ? (
         <TR
@@ -689,6 +693,7 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
             </>
           }
           pass={r.govSlide.slideRatio! <= 1}
+          ratio={r.govSlide.slideRatio!}
         />
       ) : null}
       <SectionHead title="Hold-down uplift (strength)" />
@@ -720,6 +725,7 @@ export function HoldownFootingSheet({ m, r, index, total, received, connections 
           </>
         }
         pass={u.Mu <= u.phiMn}
+        ratio={u.Mu / u.phiMn}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
@@ -869,6 +875,7 @@ export function TieInSheet({ m, r, index, total }: SheetProps<TieInResult>) {
           </>
         }
         pass={r.perAnchor.Nua <= w.phiNn}
+        ratio={r.perAnchor.Nua / w.phiNn}
       />
       <SectionHead title="Shear (ACI 318 17.7)" />
       <TR
@@ -905,6 +912,7 @@ export function TieInSheet({ m, r, index, total }: SheetProps<TieInResult>) {
           </>
         }
         pass={r.perAnchor.Vua <= w.phiVn}
+        ratio={r.perAnchor.Vua / w.phiVn}
       />
       <TR desc="Interaction" expr={<>{rich(r.inter.text)}</>} pass={r.inter.ratio <= 1} />
       {r.sf ? (
@@ -1215,6 +1223,7 @@ export function WoodTrussSheet({ m, r, index, total, received, connections }: Sh
             </>
           }
           pass={r.tail.ratio <= 1}
+          ratio={r.tail.ratio}
         />
       ) : null}
       <SectionHead title="Deflection — virtual work, Δ = Σ F f L / (A E)" />
@@ -1592,6 +1601,7 @@ export function SteelTrussSheet({ m, r, index, total, received, connections }: S
                       </>
                     }
                     pass={x.ratio <= 1}
+                    ratio={x.ratio}
                   />
                 ))
               : null;

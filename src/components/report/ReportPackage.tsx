@@ -138,9 +138,11 @@ export function SheetView({
 }
 
 /** typical report: which members the sheet stands for */
-function coversText(design: ProjectDesign, e: SheetEntry): string {
+function coversText(design: ProjectDesign, e: SheetEntry, same: boolean): string {
   if (e.kind !== "member" || !e.memberIds) return "";
   const marks = e.memberIds.slice(1).map((id) => design.outcomes.get(id)!.spec.mark);
+  if (same)
+    return `This calculation also stands for ${markRanges(marks).join(", ")}: same section, lengths and loads, with the same D/C and reactions.`;
   return `Typical calculation, also for ${markRanges(marks).join(", ")}: same section and material, each designed for its own spans and loads, with no higher D/C than this one (summary of member checks).`;
 }
 
@@ -158,14 +160,21 @@ function SheetBody({
   meta: ReturnType<typeof metaFor>;
 }) {
   return (
-    <IssueContext.Provider value={{ final: project.info.issue !== "check" }}>
+    <IssueContext.Provider
+      value={{
+        final: project.info.issue !== "check",
+        compact: (project.info.report?.format ?? "compact") === "compact",
+      }}
+    >
       <NotesContext.Provider
         value={{
           byId: Object.fromEntries(project.members.flatMap((x) => (x.notes?.trim() ? [[x.id, x.notes.trim()]] : []))),
           color: project.info.report?.noteColor || "#000",
         }}
       >
-        <CoversContext.Provider value={coversText(design, entry)}>
+        <CoversContext.Provider
+          value={coversText(design, entry, (project.info.report?.format ?? "compact") === "compact")}
+        >
           <SheetSwitch project={project} design={design} entries={entries} entry={entry} meta={meta} />
         </CoversContext.Provider>
       </NotesContext.Provider>

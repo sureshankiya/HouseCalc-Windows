@@ -392,6 +392,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
           </>
         }
         pass={gm.ratioM <= 1}
+        ratio={gm.ratioM}
       />
       <SectionHead title="Shear — Chapter G" />
       {r.shear.steps.map((st, i) => (
@@ -420,6 +421,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
           </>
         }
         pass={gv.ratioV <= 1}
+        ratio={gv.ratioV}
       />
       {r.girtResult ? (
         <>
@@ -463,6 +465,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
                     </>
                   }
                   pass={bc.webYield.ratio <= 1}
+                  ratio={bc.webYield.ratio}
                 />
               ) : null}
               {bc.webCrip ? (
@@ -474,6 +477,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
                     </>
                   }
                   pass={bc.webCrip.ratio <= 1}
+                  ratio={bc.webCrip.ratio}
                 />
               ) : null}
               {bc.wood ? (
@@ -486,6 +490,7 @@ export function SteelBeamSheet({ m, r, index, total, received, connections }: Sh
                     </>
                   }
                   pass={bc.wood.ratio <= 1}
+                  ratio={bc.wood.ratio}
                 />
               ) : null}
             </Fragment>
@@ -676,6 +681,7 @@ export function SteelColumnSheet({ m, r, index, total, received, connections }: 
               </>
             }
             pass={r.cap.ratio <= 1}
+            ratio={r.cap.ratio}
           />
         </>
       ) : null}
@@ -893,6 +899,7 @@ export function BasePlateSheet({ m, r, index, total, received }: SheetProps<Base
           </>
         }
         pass={gp.rod.ratio <= 1}
+        ratio={gp.rod.ratio}
       />
       <TR
         desc="Column weld (elastic line method)"
@@ -921,6 +928,7 @@ export function BasePlateSheet({ m, r, index, total, received }: SheetProps<Base
               </>
             }
             pass={md.ratio <= 1}
+            ratio={md.ratio}
           />
         </Fragment>
       ))}
@@ -933,6 +941,7 @@ export function BasePlateSheet({ m, r, index, total, received }: SheetProps<Base
         desc="Tension–shear interaction (17.8)"
         expr={<>{rich(ga.anchors.interaction.text)}</>}
         pass={ga.anchors.interaction.ratio <= ga.anchors.interaction.limit}
+        ratio={ga.anchors.interaction.ratio / ga.anchors.interaction.limit}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
@@ -1059,6 +1068,7 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
                 </>
               }
               pass={0.7 * gs.vE <= r.vAllowS}
+              ratio={(0.7 * gs.vE) / r.vAllowS}
             />
             <TR
               desc="Wind"
@@ -1068,6 +1078,7 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
                 </>
               }
               pass={0.6 * gw.vW <= r.vAllowW}
+              ratio={(0.6 * gw.vW) / r.vAllowW}
             />
           </>
         );
@@ -1081,6 +1092,7 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
           </>
         }
         pass={r.segments.every((s) => s.aspect <= r.maxAspect)}
+        ratio={Math.max(...r.segments.map((s) => s.aspect)) / r.maxAspect}
       />
       <SectionHead title="Collectors — ASCE 7 §12.10.2" />
       <DataTable
@@ -1129,6 +1141,7 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
           </>
         }
         pass={r.chord.ratio <= 1}
+        ratio={r.chord.ratio}
       />
       <TR
         desc="Splice"
@@ -1138,6 +1151,7 @@ export function DiaphragmSheet({ m, r, index, total }: SheetProps<DiaphragmResul
           </>
         }
         pass={r.chord.T <= r.chord.spliceCap}
+        ratio={r.chord.T / r.chord.spliceCap}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
@@ -1188,6 +1202,7 @@ export function TransferSheet({ m, r, index, total }: SheetProps<TransferResult>
           </>
         }
         pass={r.input.spacing <= r.sReq + 1e-9}
+        ratio={r.input.spacing / (r.sReq + 1e-9)}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />
@@ -1367,6 +1382,7 @@ export function LedgerSheet({ m, r, index, total, received }: SheetProps<LedgerR
           </>
         }
         pass={g.ratio <= 1}
+        ratio={g.ratio}
       />
       <SectionHead title={`Ledger between fasteners (governing ${r.govBeam.combo})`} />
       <TR
@@ -1378,6 +1394,7 @@ export function LedgerSheet({ m, r, index, total, received }: SheetProps<LedgerR
           </>
         }
         pass={r.govBeam.fb <= r.govBeam.Fb}
+        ratio={r.govBeam.fb / r.govBeam.Fb}
       />
       <TR
         desc="Shear"
@@ -1388,6 +1405,7 @@ export function LedgerSheet({ m, r, index, total, received }: SheetProps<LedgerR
           </>
         }
         pass={r.govBeam.fv <= r.govBeam.Fv}
+        ratio={r.govBeam.fv / r.govBeam.Fv}
       />
       <TR
         desc="Loaded-edge distance"
@@ -1397,6 +1415,7 @@ export function LedgerSheet({ m, r, index, total, received }: SheetProps<LedgerR
           </>
         }
         pass={r.edge.provided >= r.edge.required}
+        ratio={r.edge.required / r.edge.provided}
       />
       <ChecksSummary checks={r.checks} />
       <MemberResult r={r} />

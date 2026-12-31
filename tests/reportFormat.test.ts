@@ -101,6 +101,48 @@ describe("report formats", () => {
     expect(html).toContain("Typical calculation, also for");
     expect(refResolver(p, typical)(`{{sheet:${dc(e.memberIds![1]).mark}}}`)).toBe(e.label);
   });
+  it("compact: drawing pages off unless ticked, identical members on one sheet, every member listed once", () => {
+    const compact = buildPackage(p, design, "compact");
+    const kinds = (es: typeof compact) => new Set(es.map((e) => e.kind));
+    expect(compact.length).toBeLessThan(full.length);
+    for (const k of ["loadpath", "schedules"] as const) {
+      expect(kinds(full).has(k)).toBe(true);
+      expect(kinds(compact).has(k)).toBe(false);
+    }
+    const ticked = projectSchema.parse({
+      ...p,
+      info: { ...p.info, report: { format: "compact", drawingPages: true } },
+    });
+    expect(kinds(buildPackage(ticked, design, "compact")).has("schedules")).toBe(true);
+    const members = compact.filter((e) => e.kind === "member");
+    expect(members.flatMap((e) => e.memberIds ?? [e.memberId!]).sort()).toEqual(p.members.map((m) => m.id).sort());
+    const r = (id: string) => design.outcomes.get(id)!.result!;
+    const merged = members.filter((e) => e.memberIds);
+    expect(merged.length).toBeGreaterThan(0);
+    for (const e of merged)
+      for (const id of e.memberIds!.slice(1)) {
+        expect(r(id).callout).toBe(r(e.memberId!).callout);
+        expect(r(id).governing.ratio.toFixed(3)).toBe(r(e.memberId!).governing.ratio.toFixed(3));
+      }
+  });
+  it("compact: hides the summary blocks and prints a D/C on each shear wall, diaphragm and footing check", () => {
+    const q = projectSchema.parse({ ...p, info: { ...p.info, issue: "final", report: { format: "compact" } } });
+    const f = projectSchema.parse({ ...q, info: { ...q.info, report: { format: "full" } } });
+    const compact = buildPackage(q, design, "compact");
+    const sheet = (proj: typeof q, entries: typeof compact, kind: string) => {
+      const e = entries.find((x) => x.memberId && design.outcomes.get(x.memberId)!.result!.kind === kind)!;
+      return renderToStaticMarkup(createElement(SheetView, { project: proj, design, entries, entry: e }));
+    };
+    for (const kind of ["shearWall", "diaphragm", "footing"]) {
+      const c = sheet(q, compact, kind);
+      const all = sheet(f, buildPackage(f, design, "full"), kind);
+      expect(c.length, kind).toBeLessThan(all.length);
+      // the unit shear, drift and soil pressure lines print their own ratio
+      expect((text(c).match(/D\/C = \d\.\d{3}/g) ?? []).length, kind).toBeGreaterThanOrEqual(
+        kind === "footing" ? 3 : 4,
+      );
+    }
+  });
   it("steel beam diagrams match the check values", () => {
     const r = [...design.outcomes.values()].map((o) => o.result).find((x) => x?.kind === "steelBeam");
     if (r?.kind !== "steelBeam") throw new Error("no steel beam in the example");

@@ -22,6 +22,7 @@ import {
   TextRow,
   TR,
   eq,
+  useCompact,
 } from "../report/primitives";
 import { LOAD_NAME } from "../report/diagramColors";
 import { DESIGN_AID, f0, f2, f3, rich, unitOf } from "./common";
@@ -71,7 +72,43 @@ function LoadTable({ lines }: { lines: LoadLine[] }) {
   );
 }
 
-export function LoadLines({ lines: all, title = "Applied loading" }: { lines: LoadLine[]; title?: string }) {
+/** compact: point loads of one source with the same values at several places, on one line */
+function samePoints(all: LoadLine[]) {
+  const at = /^(-?[\d,.]+) lb at ([\d,.]+) ft$/;
+  const by = new Map<string, Map<string, Map<string, number>>>();
+  for (const l of all) {
+    const m = at.exec(l.expr);
+    if (!m || l.unit !== "lb" || l.verify) continue;
+    const xs = by.get(l.label) ?? new Map<string, Map<string, number>>();
+    const v = xs.get(m[2]) ?? new Map<string, number>();
+    v.set(l.type, (v.get(l.type) ?? 0) + l.value);
+    xs.set(m[2], v);
+    by.set(l.label, xs);
+  }
+  const merged: Array<{ label: string; text: string }> = [];
+  const used = new Set<string>();
+  for (const [label, xs] of by) {
+    const sig = new Map<string, string[]>();
+    for (const [x, v] of xs) {
+      const k = [...v].map(([t, P]) => `${t} ${fmt(P, 0)}`).join(", ");
+      sig.set(k, [...(sig.get(k) ?? []), x]);
+    }
+    for (const [k, list] of sig)
+      if (list.length > 1) {
+        merged.push({ label, text: `${k} lb at ${list.slice(0, -1).join(", ")} and ${list[list.length - 1]} ft` });
+        for (const x of list) used.add(`${label}|${x}`);
+      }
+  }
+  const rest = all.filter((l) => {
+    const m = at.exec(l.expr);
+    return !(m && l.unit === "lb" && !l.verify && used.has(`${l.label}|${m[2]}`));
+  });
+  return { merged, rest };
+}
+
+export function LoadLines({ lines: given, title = "Applied loading" }: { lines: LoadLine[]; title?: string }) {
+  const { merged, rest } = useCompact() ? samePoints(given) : { merged: [], rest: given };
+  const all = rest;
   const placed = all.filter((l) => PLACED.test(l.expr));
   const table = placed.length > TABLE_FROM;
   const lines = table ? all.filter((l) => !placed.includes(l)) : all;
@@ -81,7 +118,10 @@ export function LoadLines({ lines: all, title = "Applied loading" }: { lines: Lo
   return (
     <>
       <SectionHead title={title} />
-      {all.length === 0 ? <TextRow italic>No applied loads.</TextRow> : null}
+      {all.length === 0 && !merged.length ? <TextRow italic>No applied loads.</TextRow> : null}
+      {merged.map((g, i) => (
+        <TR key={`m${i}`} desc={rich(g.label)} expr={<>{g.text}</>} />
+      ))}
       {table ? <LoadTable lines={placed} /> : null}
       {lines.map((l, i) => (
         <TR
@@ -189,6 +229,7 @@ export function fmtCapacity(c: Check) {
 }
 
 export function ChecksSummary({ checks }: { checks: Check[] }) {
+  if (useCompact()) return null;
   return (
     <SummaryTable
       title="Governing checks summary"
@@ -261,8 +302,11 @@ export function MemberResult({ r, extra }: { r: MemberResultBase; extra?: React.
 }
 
 export function FinalSummary({ rows }: { rows: Array<[string, React.ReactNode]> }) {
+  const compact = useCompact();
+  const final = useFinal();
+  if (compact) return null;
   // issued as final: no verification row
-  if (useFinal()) rows = rows.filter(([a]) => !/verification/i.test(a));
+  if (final) rows = rows.filter(([a]) => !/verification/i.test(a));
   return <DataTable caption="Final design summary" head={["Item", "Design"]} rows={rows.map(([a, b]) => [a, b])} />;
 }
 
@@ -302,7 +346,9 @@ export const issuedAssumptions = (items: AssumptionEntry[], final: boolean) =>
   final ? items.filter((a) => a.item !== "Inputs not yet entered") : items;
 
 export function AssumptionRows({ items }: { items: AssumptionEntry[] }) {
+  const compact = useCompact();
   const final = useFinal();
+  if (compact) return null;
   items = issuedAssumptions(items, final);
   if (!items.length) return null;
   return (
@@ -328,7 +374,9 @@ export function AssumptionRows({ items }: { items: AssumptionEntry[] }) {
 }
 
 export function SpecificNotes({ flags }: { flags: string[] }) {
+  const compact = useCompact();
   const final = useFinal();
+  if (compact) return null;
   if (final) flags = flags.filter((f) => !f.startsWith("REQUIRED INPUT"));
   if (!flags.length) return null;
   return (
@@ -340,7 +388,9 @@ export function SpecificNotes({ flags }: { flags: string[] }) {
 }
 
 export function LimitationNotes({ notes }: { notes: React.ReactNode[] }) {
+  const compact = useCompact();
   const final = useFinal();
+  if (compact) return null;
   return <NotesList notes={final ? notes : [...notes, <b key="aid">{DESIGN_AID}</b>]} />;
 }
 
