@@ -24,6 +24,14 @@ export const HARDWARE_KIND_LABEL: Record<HardwareKind, string> = {
   panel: "Prefabricated shear panel / portal frame",
 };
 
+export interface HoldownPost {
+  t: number;
+  w: number;
+  df: number;
+  spf: number;
+  defl: number;
+}
+
 export interface HardwareItem {
   id: string;
   model: string;
@@ -47,6 +55,14 @@ export interface HardwareItem {
   anchorDia?: number;
   /** minimum post / end-member thickness (hold-downs), in */
   minPost?: number;
+  /**
+   * hold-downs: allowable tension by post size, t = thickness along the screws (ESR-2330 Table 1B), w = least width
+   * (in; the catalog writes the post as w x t, e.g. 3-1/2 x 7-1/4 for HDU14 on a 4x8), DF/SP and SPF/HF
+   * values (lb, C_D = 1.6) and the deflection at the allowable load (in). A post smaller than every row is not listed.
+   */
+  posts?: HoldownPost[];
+  /** hold-downs: anchor centerline from the face of the post (catalog CL), in */
+  cl?: number;
   /** member it is made for, in: inside width of a hanger seat or cap saddle, post width of a cap or base, hanger height */
   size?: { seat?: number; post?: number; H?: number };
   /** cap for the end of a beam (one-sided) */
@@ -73,29 +89,46 @@ const CAT = "Simpson Strong-Tie Wood Construction Connectors catalog (DF/SP)";
 /** checked 2026-10-09 against the Simpson catalogue pages (C-C-2019 / C-C-2017 HDU, HTT, CS tables, DF/SP) */
 const CAT19 = "Simpson Strong-Tie C-C-2019 catalog (DF/SP) — checked 2026-10-09; confirm against the current edition";
 
+/** hold-down with per-post rows [t, w, DF/SP, SPF/HF, deflection]; `tension` is the smallest-post DF/SP value */
 const hd = (
   model: string,
-  tension: number,
-  deflection: number,
+  rows: Array<[number, number, number, number, number]>,
   anchorDia: number,
   fasteners: string,
-  minPost: number,
-  checked = true,
-): HardwareItem => ({
-  id: model,
-  model,
-  kind: "holdown",
-  manufacturer: SIMPSON,
-  description: `${model} hold-down`,
-  fasteners,
-  report: "ICC-ES ESR-2330",
-  tension,
-  deflection,
-  anchorDia,
-  minPost,
-  checked,
-  source: checked ? CAT19 : CAT,
-});
+  cl: number,
+): HardwareItem => {
+  const posts = rows.map(([t, w, df, spf, defl]) => ({ t, w, df, spf, defl }));
+  return {
+    id: model,
+    model,
+    kind: "holdown",
+    manufacturer: SIMPSON,
+    description: `${model} hold-down`,
+    fasteners,
+    report: "ICC-ES ESR-2330",
+    tension: posts[0].df,
+    deflection: posts[0].defl,
+    anchorDia,
+    minPost: posts[0].t,
+    posts,
+    cl,
+    checked: true,
+    source: HDU_SRC,
+  };
+};
+
+/** checked 2026-12-31: Simpson HDU/DTT load table (DF/SP and SPF/HF by post) and ICC-ES ESR-2330 (May 2026) Table 1B */
+const HDU_SRC =
+  "Simpson Strong-Tie HDU/DTT load table and ICC-ES ESR-2330 (reissued May 2026) — checked 2026-12-31; confirm against the current edition";
+
+/** the row a post fits: the highest DF/SP value whose t and w the post meets; undefined if none */
+export function holdownRow(item: HardwareItem, t: number, w: number): HoldownPost | undefined {
+  const fits = (item.posts ?? []).filter((r) => t >= r.t - 1e-6 && w >= r.w - 1e-6);
+  return fits.reduce<HoldownPost | undefined>((a, r) => (!a || r.df > a.df ? r : a), undefined);
+}
+
+/** SPF and Hem-Fir framing take the SPF/HF column */
+export const spfHf = (species: string) => species === "SPF" || species === "HF";
 
 const blank = (
   model: string,
@@ -256,19 +289,57 @@ const clip = (model: string, description: string, fasteners: string, F1: number,
 
 export function defaultHardware(): HardwareItem[] {
   return [
-    hd("HDU2-SDS2.5", 3075, 0.088, 0.625, "(6) SDS 1/4 × 2-1/2 in.", 3),
-    hd("HDU4-SDS2.5", 4565, 0.114, 0.625, "(10) SDS 1/4 × 2-1/2 in.", 3),
-    hd("HDU5-SDS2.5", 5645, 0.115, 0.625, "(14) SDS 1/4 × 2-1/2 in.", 3),
-    hd("HDU8-SDS2.5", 6970, 0.116, 0.875, "(20) SDS 1/4 × 2-1/2 in.", 3),
-    hd("HDU11-SDS2.5", 9335, 0.137, 1.0, "(30) SDS 1/4 × 2-1/2 in. (3-1/2 × 5-1/2 in. post)", 3.5),
+    hd("HDU2-SDS2.5", [[3, 3.5, 3075, 2215, 0.088]], 0.625, "(6) SDS 1/4 × 2-1/2 in.", 1.3125),
+    hd("HDU4-SDS2.5", [[3, 3.5, 4565, 3285, 0.114]], 0.625, "(10) SDS 1/4 × 2-1/2 in.", 1.3125),
+    hd("HDU5-SDS2.5", [[3, 3.5, 5645, 4340, 0.115]], 0.625, "(14) SDS 1/4 × 2-1/2 in.", 1.3125),
+    hd(
+      "HDU8-SDS2.5",
+      [
+        [3, 3.5, 6765, 5820, 0.11],
+        [3.5, 3.5, 6970, 5995, 0.116],
+        [4.5, 3.5, 7870, 6580, 0.113],
+      ],
+      0.875,
+      "(20) SDS 1/4 × 2-1/2 in.",
+      1.375,
+    ),
+    hd(
+      "HDU11-SDS2.5",
+      [
+        [5.5, 3.5, 9535, 8030, 0.137],
+        [7.25, 3.5, 11175, 9610, 0.137],
+      ],
+      1.0,
+      "(30) SDS 1/4 × 2-1/2 in.",
+      1.375,
+    ),
+    // 4x6: either face (catalog footnote 2)
+    hd(
+      "HDU14-SDS2.5",
+      [
+        [3.5, 5.5, 10770, 9260, 0.122],
+        [5.5, 3.5, 10770, 9260, 0.122],
+        [7.25, 3.5, 14390, 12375, 0.177],
+        [5.5, 5.5, 14445, 12425, 0.172],
+      ],
+      1.0,
+      "(36) SDS 1/4 × 2-1/2 in., heavy-hex anchor nut",
+      1.5625,
+    ),
     {
-      ...hd("HDU14-SDS2.5", 14390, 0.177, 1.0, "(36) SDS 1/4 × 2-1/2 in. (3-1/2 × 7-1/4 in. post)", 3.5),
-      description: "HDU14 hold-down (on a 6x6 post: 14,445 lb, 0.172 in.)",
-    },
-    {
-      ...hd("HTT4", 4235, 0.123, 0.625, "(18) 0.162 × 2-1/2 in. nails", 3),
+      id: "HTT4",
+      model: "HTT4",
+      kind: "holdown",
+      manufacturer: SIMPSON,
       description: "HTT4 tension tie (nailed; 4,455 lb with (18) #10 × 1-1/2 in. SD screws)",
+      fasteners: "(18) 0.162 × 2-1/2 in. nails",
       report: "ICC-ES ESR-2613",
+      tension: 4235,
+      deflection: 0.123,
+      anchorDia: 0.625,
+      minPost: 3,
+      checked: true,
+      source: CAT19,
     },
     {
       id: "H2.5A",

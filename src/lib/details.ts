@@ -312,9 +312,13 @@ function holdown(r: R<"shearWall">): Detail | undefined {
     D.dim([-pw - 1.25, 0], [-pw - 1.25, -a.hef], -(30 - pw - 1.25) - 4, inch(a.hef));
     D.dim([-30, -20], [-pw - 1.25, -20], -4, inch(a.edges[0]));
   }
-  D.note(`${s.sillSize} PT sill`, [6, 0.75]);
+  D.note(`${ptSill(s)} sill`, [6, 0.75]);
   return D.done("Holdown at shear wall end", r.mark);
 }
+
+/** sill callout with the species the calculation used (Hem-Fir unless entered): 2x6 PTDF, 2x6 PTHF */
+const ptSill = (s: { sillSize: string; sillSpecies?: string }) =>
+  `${s.sillSize} PT${({ "DF-L": "DF", HF: "HF", SPF: "SPF", SP: "SP" } as Record<string, string>)[s.sillSpecies ?? "HF"]}`;
 
 function sillAnchor(r: R<"shearWall">): Detail {
   const s = r.input;
@@ -338,7 +342,7 @@ function sillAnchor(r: R<"shearWall">): Detail {
     [0, -a.embed / 2],
   );
   D.note('3" x 3" x 0.229" plate washer and nut', [1.5, sillT + 0.2]);
-  D.note(`${s.sillSize} PT sill plate`, [sillW - a.edge - 1, sillT / 2]);
+  D.note(`${ptSill(s)} sill plate`, [sillW - a.edge - 1, sillT / 2]);
   D.note(r.sides.map((x) => `${x.row.label}, ${x.row.nail} @ ${x.spacing}" o.c. edges`).join("; "), [
     -a.edge - 0.5,
     sillT + 10,
@@ -1285,7 +1289,7 @@ function libSillToExisting(r: R<"shearWall">): Detail | undefined {
       `${inch(a.d)} dia. adhesive anchors @ ${fmt(a.spacing, 0)}" o.c., ${inch(a.embed)} embed${a.label ? ` w/ ${a.label}` : ""} & special inspection`,
     ],
     ['^1\\.75" MIN\\. EDGE', `${inch(a.edge)} min. edge dist.`],
-    ["^2x PTDF$", `${s.sillSize} PTDF`],
+    ["^2x PTDF$", ptSill(s)],
     ["^2x STUD$", `${s.stud.size} stud`],
   ]);
 }
@@ -1356,7 +1360,7 @@ function libShearWallSection(r: R<"shearWall">): Detail | undefined {
     ["#4", `${inch(s.sill.d)} dia. anchor bolts`],
     ["#5", `${inch(s.sill.embed)} embed. w/ 3"x3"x0.229" washers`],
     ["#6", `@ ${fmt(s.sill.spacing, 0)}" o.c.`],
-    ["#7", `${s.sillSize} PT sill`],
+    ["#7", `${ptSill(s)} sill`],
     ["#8", ""],
     ["#10", `${side.row.label} shear wall`],
     ["#15", `${side.row.nail} @ 12" o.c.`],
@@ -1393,7 +1397,7 @@ function libSillAnchorage(r: R<"shearWall">): Detail | undefined {
   if (a.type !== "cast-in") return undefined;
   return lib("bearing-wall-base", "Shear wall sill anchorage", r.mark, [
     ["#0", "shear wall"],
-    ["#2", `${s.sillSize} PT sill plate`],
+    ["#2", `${ptSill(s)} sill plate`],
     ["#5", inch(a.edge)],
     ["#6", `${r.sides[0].row.label} shear wall per plan`],
     [

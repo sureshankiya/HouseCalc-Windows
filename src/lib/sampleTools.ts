@@ -183,8 +183,10 @@ export class Sketch {
         {
           sides: [{ key: "SI-15/32-8d", spacing: g.nail }],
           stud: { species: "DF-L", grade: "No.2", size: "2x6", spacing: 16 },
-          endPost: { size: "2x6", plies: g.holdown === "HDU11" ? 3 : 2, holeDia: 0.75 },
+          // HDU11 needs a post 5-1/2 in. thick along the screws: (4) 2x6
+          endPost: { size: "2x6", plies: g.holdown === "HDU11" ? 4 : 2, holeDia: 0.75 },
           sillSize: "2x6",
+          sillSpecies: "DF-L",
           self: { assemblyId: w.type.startsWith("exterior") ? "WD1" : "WD2" },
           holdownId: this.hardware(g.holdown),
           holdownAnchor: under

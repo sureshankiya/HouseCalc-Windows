@@ -138,7 +138,9 @@ b, h = 8.0, 9.0
 QE, rho, Wwind, SDS = 2308.0, 1.3, 2500.0, 1.0
 Eh = rho * QE
 wD = 200.0 + 12.0 * 9
-arm = b - 3.0 / 12
+# arm: hold-down anchor (post 3 in. + HDU5 CL 1-5/16 in.) to the middle of the far post (1-1/2 in.)
+arm = (b * 12 - 3.0 - 1.3125 - 1.5) / 12
+xc = 1.5 / 12  # dead load taken about the middle of the far post
 vs = 0.7 * Eh / b
 vw = 0.6 * Wwind / b
 
@@ -146,7 +148,7 @@ vw = 0.6 * Wwind / b
 def sw_TC(f):
     V = f.get("E", 0.0) * Eh + f.get("W", 0.0) * Wwind
     wDf = f["D"] * wD
-    T = (V * h - wDf * b * b / 2) / arm
+    T = (V * h - wDf * b * (b / 2 - xc)) / arm
     C = V * h / arm + wDf * sp / 2
     return T, C
 
@@ -162,7 +164,7 @@ Tmax = max(t for t, _ in TC.values())
 Cmax = max(c for _, c in TC.values())
 
 v_d = QE / b
-Td = max(0.0, (QE * h - (0.6 - 0.2 * SDS) * wD * b * b / 2) / arm)
+Td = max(0.0, (QE * h - (0.6 - 0.2 * SDS) * wD * b * (b / 2 - xc)) / arm)
 ka = 5645.0 / 0.115
 Da = Td / ka
 bend = 8 * v_d * h ** 3 / (1.6e6 * 10.5 * b)

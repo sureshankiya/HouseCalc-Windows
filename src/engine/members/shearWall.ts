@@ -28,7 +28,7 @@
  */
 
 import { asdCombinations, combine, type Combination } from "../core/combos";
-import { fmt, fmtFtIn } from "../core/fmt";
+import { fmt, fmtFtIn, fmtInFraction as fmtInFrac } from "../core/fmt";
 import { loadVector, type LoadVector } from "../core/loads";
 import { fromDefault, fromOverride, type AssumptionEntry } from "../core/provenance";
 import {
@@ -41,7 +41,7 @@ import {
 import { designColumn, type ColumnResult } from "../design/column";
 import { governingCheck, resolveWood, type Check, type ResolvedWood } from "../design/wood";
 import { aspectFactor, gravityFactor, panel1532Shear, sideValues, type SheathingRow } from "../data/sdpws";
-import { type HardwareItem } from "../data/hardware";
+import { defaultHardware, holdownRow, spfHf, type HardwareItem, type HoldownPost } from "../data/hardware";
 import type { Grade, Species } from "../data/sawn";
 import { SPECIFIC_GRAVITY } from "../data/sawn";
 import { ndsOf, resolveDead, type DeadRef, type DesignContext, type LoadLine, asce7Of } from "./common";
@@ -82,6 +82,8 @@ export interface HoldownAnchor {
   plate: number;
   cracked: boolean;
   omega: boolean;
+  /** in place of Ω0 in SDC C to F: another option of ACI 318-19 17.10.5.3 (a), (b) or (c), and the reason */
+  omegaAlt?: { clause: "a" | "b" | "c"; reason: string };
   /** hooked vertical bars beside the anchor, in place of concrete breakout (ACI 318-19 17.5.2.1) */
   reinf?: { bar: string; n: number; s: number; clrTop: number };
 }
@@ -131,7 +133,8 @@ export interface ShearWallInput {
   h: number;
   sides: ShearWallSide[];
   stud: { species: Species; grade: Grade; size: string; spacing: number };
-  endPost: { size: string; plies: number; holeDia: number };
+  /** outside: thickness of studs beyond the end post at each end, in */
+  endPost: { size: string; plies: number; holeDia: number; outside?: number };
   /** gravity on top of the wall, plf, by type (entered or from links) */
   top: { D: number; L: number; Lr: number; S: number };
   self: DeadRef;
@@ -140,6 +143,8 @@ export interface ShearWallInput {
   upliftFrom?: string;
   sill: SillAnchor;
   sillSize: string;
+  /** sill plate species under the end post (bearing); default Hem-Fir */
+  sillSpecies?: Species;
   holdownAnchor?: HoldownAnchor;
   /** continuous rod tie-down at each end in place of a hold-down device (multi-story) */
   rod?: ContinuousRod;
@@ -269,14 +274,28 @@ export interface ShearWallResult extends MemberResultBase {
   vW: number;
   selfPlf: number;
   arm: number;
+  /** lever arm parts, in: L, studs outside the post (each end), post thickness, anchor centerline, half the far post */
+  armParts: { L: number; out: number; post: number; cl: number; half: number };
+  /** end post bearing on the sill plate (NDS 3.10.4, C_b = 1.0 at the end of the plate) */
+  sillBearing: { C: number; A: number; fc: number; Fcperp: number; species: Species; ratio: number };
   chord: ChordRow[];
   Tmax: { seismic: number; wind: number };
   post: ResolvedWood;
   Aen: number;
   tension: { T: number; ft: number; Ft: number; ratio: number; combo: string };
   compression: { C: number; col: ColumnResult; combo: string };
-  holdown?: { item: HardwareItem; T: number; ratio: number };
-  hdAnchor?: { Tu: number; basis: string; t: ConcreteTension; ratio: number };
+  /** cap: allowable for the end post species and size; row: the catalog row used (none: post not listed) */
+  holdown?: {
+    item: HardwareItem;
+    T: number;
+    ratio: number;
+    cap: number;
+    defl?: number;
+    group: "DF/SP" | "SPF/HF";
+    post: string;
+    row?: HoldownPost;
+  };
+  hdAnchor?: { Tu: number; basis: string; t: ConcreteTension; ratio: number; omegaAlt?: HoldownAnchor["omegaAlt"] };
   rod?: {
     At: number;
     Ab: number;
@@ -294,7 +313,9 @@ export interface ShearWallResult extends MemberResultBase {
     Zprime: number;
     mode?: string;
     ratio: number;
-    concrete?: { Vu: number; phiVn: number; ratio: number; governs: string };
+    concrete?: { Vu: number; phiVn: number; ratio: number; governs: string; omega: number };
+    /** wood sill plate limits that let the sill bolt shear skip Ω0 (ACI 318-19 17.10.6) */
+    limits?: Array<{ text: string; ok: boolean }>;
   };
   drift: {
     v: number;
@@ -611,7 +632,17 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     { kind: "sawn", species: s.stud.species, grade: s.stud.grade, size: s.endPost.size, plies: s.endPost.plies },
     nds,
   );
-  const arm = s.overturning === "full" ? s.b - post.b / 12 : s.b;
+  // lever arm: anchor centerline at the tension end to the middle of the far post
+  const hdItem0 = s.holdownId ? ctx.hardware?.find((x) => x.id === s.holdownId) : undefined;
+  const out = s.endPost.outside ?? 0;
+  const cl = s.rod ? -post.b / 2 : (hdItem0?.cl ?? 0);
+  const armParts = { L: s.b * 12, out, post: post.b, cl, half: post.b / 2 };
+  // the Tedds method (end-post dead load only) keeps its arm b, so it matches Tedds output
+  const arm = s.overturning === "full" ? (armParts.L - 2 * out - post.b - cl - post.b / 2) / 12 : s.b;
+  if (!(arm > 0)) throw new Error(`Hold-down lever arm ${fmt(arm, 2)} ft: check the wall length and end posts`);
+  /** dead load moment about the middle of the far post, lb-ft */
+  const xc = (out + post.b / 2) / 12;
+  const resist = (wd: number) => wd * s.b * (s.b / 2 - xc);
   const tribEnd = s.stud.spacing / 12 / 2;
   const up = dem.stacked ?? { E: 0, QE: 0, W: 0, Ts: 0, Tw: 0 };
   const combos = asdCombinations({ asce7: asce7Of(ctx), SDS: dem.SDS, includeWind: true, includeSeismic: true }).filter(
@@ -625,7 +656,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const wD = (c.factors.D ?? 0) * g.D;
     const above = kind === "seismic" ? (c.factors.E ?? 0) * up.E : (c.factors.W ?? 0) * up.W;
     const ot = (psw ? (V * s.h) / (psw.Co * psw.sumLadj) : (V * s.h) / arm) + above;
-    const T = !psw && s.overturning === "full" ? ot - (wD * s.b * s.b) / 2 / arm : ot - wD * tribEnd;
+    const T = !psw && s.overturning === "full" ? ot - resist(wD) / arm : ot - wD * tribEnd;
     const C = ot + wG * tribEnd;
     return { combo: c.label, kind, V, wG, T, C };
   });
@@ -776,9 +807,41 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     CD: 1.6,
     unit: "psi",
   });
+  const sillSpecies = s.sillSpecies ?? "HF";
+  const sillWood = resolveWood({ kind: "sawn", species: sillSpecies, grade: "No.2", size: s.sillSize, plies: 1 }, nds);
+  const Abear = s.endPost.plies * post.bPly * post.d;
+  const fcSill = Math.max(0, cRow.C) / Abear;
+  const sillBearing = {
+    C: Math.max(0, cRow.C),
+    A: Abear,
+    fc: fcSill,
+    Fcperp: sillWood.Fcperp,
+    species: sillSpecies,
+    ratio: fcSill / sillWood.Fcperp,
+  };
+  checks.push({
+    name: `End post bearing on the ${s.sillSize} ${sillSpecies} sill plate, f_c⊥ ≤ F_c⊥ C_b, C_b = 1.0 (NDS 3.10.4)`,
+    demand: fcSill,
+    capacity: sillWood.Fcperp,
+    ratio: sillBearing.ratio,
+    pass: sillBearing.ratio <= 1,
+    combo: cRow.combo,
+    CD: 1,
+    unit: "psi",
+  });
+  if (!s.sillSpecies)
+    assumptions.push(
+      fromDefault(
+        "Sill plate species",
+        "Hem-Fir (pressure treated), F_c⊥ of No.2",
+        "engineer — show the sill species on the drawings",
+      ),
+    );
 
   // hold-down
   let holdown: ShearWallResult["holdown"];
+  /** hold-down stiffness k_a = allowable / deflection, lb/in */
+  let hdStiff: number | undefined;
   const Tmax = Math.max(Ts, Tw);
   let rod: ShearWallResult["rod"];
   if (s.rod) {
@@ -845,29 +908,63 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       `Continuous rod tie-down at each end of ${s.mark}: ${fmt(rd.d, 3)} in. ${steel.label} rod with coupler at each floor, ${fmt(rd.plate.w, 2)} × ${fmt(rd.plate.l, 2)} in. bearing plate and take-up device at this level; install per the system's evaluation report`,
     );
   } else if (s.holdownId) {
-    const item = ctx.hardware?.find((x) => x.id === s.holdownId);
+    const item = hdItem0;
     if (!item) throw new Error(`Hold-down ${s.holdownId} not in the project hardware list`);
-    if (item.tension === undefined)
-      throw new Error(`${item.model}: allowable tension not entered in the hardware list`);
-    holdown = { item, T: Tmax, ratio: Tmax / item.tension };
+    const group = spfHf(s.stud.species) ? "SPF/HF" : "DF/SP";
+    const postText = `${s.endPost.plies > 1 ? `(${s.endPost.plies}) ` : ""}${s.endPost.size} (${fmt(post.b, 2)} × ${fmt(post.d, 2)} in.)`;
+    // a project saved before the per-post rows: take them from the built-in catalogue
+    const posts = item.posts ?? defaultHardware().find((x) => x.id === item.id)?.posts;
+    let cap: number;
+    let defl: number | undefined;
+    let row: HoldownPost | undefined;
+    let stiff: HoldownPost | undefined;
+    if (posts) {
+      if (!item.posts)
+        assumptions.push(
+          fromDefault(
+            "Hold-down capacity by post",
+            `${item.model}: per-post DF/SP and SPF/HF values from the built-in catalogue (the project hardware list has one value only)`,
+            defaultHardware().find((x) => x.id === item.id)!.source,
+          ),
+        );
+      row = holdownRow({ ...item, posts }, post.b, post.d);
+      cap = row ? (group === "SPF/HF" ? row.spf : row.df) : 0;
+      // post not listed: the check fails; the smallest row still gives the stiffness, so the line shares do not jump
+      stiff = row ?? posts[0];
+      defl = row?.defl;
+    } else {
+      if (item.tension === undefined)
+        throw new Error(`${item.model}: allowable tension not entered in the hardware list`);
+      cap = item.minPost && post.b < item.minPost - 1e-6 ? 0 : item.tension;
+      defl = item.deflection;
+      if (group === "SPF/HF")
+        assumptions.push(
+          fromDefault(
+            "Hold-down capacity",
+            `${item.model} ${fmt(item.tension, 0)} lb is the DF/SP value; the end post is ${s.stud.species} — enter the SPF/HF value`,
+            item.source,
+            true,
+          ),
+        );
+    }
+    const listed = cap > 0;
+    holdown = { item, T: Tmax, ratio: listed ? Tmax / cap : Infinity, cap, defl, group, post: postText, row };
+    if (stiff) hdStiff = (group === "SPF/HF" ? stiff.spf : stiff.df) / stiff.defl;
+    else if (item.tension && item.deflection) hdStiff = item.tension / item.deflection;
     checks.push({
-      name: `Hold-down ${item.model} (catalog allowable, C_D = 1.6)`,
+      name: listed
+        ? `Hold-down ${item.model}, ${group} ${postText} (catalog allowable, C_D = 1.6)`
+        : `Hold-down ${item.model}: post size not listed — ${postText}${item.minPost ? `, at least ${fmt(item.minPost, 2)} in. thick` : ""}`,
       demand: Tmax,
-      capacity: item.tension,
-      ratio: Tmax / item.tension,
-      pass: Tmax <= item.tension,
+      capacity: cap,
+      ratio: holdown.ratio,
+      pass: listed && Tmax <= cap,
       combo: Ts >= Tw ? "seismic" : "wind",
       CD: 1.6,
       unit: "lb",
     });
-    if (item.minPost && post.b < item.minPost - 1e-6)
-      flags.push(
-        `${item.model} requires an end post at least ${fmt(item.minPost, 2)} in. thick — provided ${fmt(post.b, 2)} in.`,
-      );
     if (!item.checked)
-      assumptions.push(
-        fromDefault("Hold-down capacity", `${item.model} ${fmt(item.tension, 0)} lb`, item.source, true),
-      );
+      assumptions.push(fromDefault("Hold-down capacity", `${item.model} ${fmt(cap, 0)} lb`, item.source, true));
   } else if (Tmax > 0) {
     checks.push({
       name: "Net overturning tension — hold-down required",
@@ -892,9 +989,9 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const QEh = a.omega ? dem.Omega0 * dem.QE : dem.Eh;
     const net = (V: number, wd: number) =>
       psw
-        ? (V * s.h) / (psw.Co * psw.sumL) - wd * tribEnd
+        ? (V * s.h) / (psw.Co * psw.sumLadj) - wd * tribEnd
         : s.overturning === "full"
-          ? (V * s.h - (wd * s.b * s.b) / 2) / arm
+          ? (V * s.h - resist(wd)) / arm
           : (V * s.h) / arm - wd * tribEnd;
     const Tu_s = net(QEh, wDs) + (a.omega ? dem.Omega0 * up.QE : up.E);
     const Tu_w = net(dem.W, wD9) + up.W;
@@ -912,7 +1009,29 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       reinf: a.reinf && { ...a.reinf, fy: ctx.concrete?.fy ?? 60000 },
       seismic: seismicSDC && Tu_s >= Tu_w,
     });
-    hdAnchor = { Tu, basis, t, ratio: Tu / t.phiNn };
+    hdAnchor = { Tu, basis, t, ratio: Tu / t.phiNn, omegaAlt: a.omegaAlt };
+    if (seismicSDC && !a.omega && dem.Eh > 0) {
+      const why = a.omegaAlt?.reason.trim();
+      if (why)
+        assumptions.push(
+          fromOverride(
+            "Hold-down anchor without Ω0",
+            `ACI 318-19 17.10.5.3(${a.omegaAlt!.clause}): ${why}`,
+            `17.10.5.3(d): Ω0 Q_E = ${fmt(dem.Omega0, 1)} × ${fmt(dem.QE, 0)} lb in SDC ${dem.seismicSDC}`,
+          ),
+        );
+      else
+        checks.push({
+          name: `Hold-down anchor: Ω0 required in SDC ${dem.seismicSDC} — tick Ω0 or choose option (a), (b) or (c) and give the reason (ACI 318-19 17.10.5.3)`,
+          demand: Tu,
+          capacity: 0,
+          ratio: Infinity,
+          pass: false,
+          combo: basis,
+          CD: 1,
+          unit: "lb",
+        });
+    }
     checks.push({
       name: `Hold-down anchor, ${fmt(a.d, 3)} in. — ${t.governs} (ACI 318-19 Ch. 17)`,
       demand: Tu,
@@ -934,7 +1053,17 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     const Zprime = bz.Z * 1.6;
     // governing unit shear (FTAO pier / perforated / full wall), as for the bolt check above
     const vStrength = vS / 0.7;
-    const Vu = vStrength * (s.sill.spacing / 12);
+    // light-frame wood sill plates: Ω0 need not apply within these limits (ACI 318-19 17.10.6)
+    const nominal = Number(s.sillSize.split("x")[0]);
+    const limits = [
+      { text: `anchor diameter ${fmtInFrac(s.sill.d)} in. ≤ 5/8 in.`, ok: s.sill.d <= 0.625 + 1e-6 },
+      { text: `embedment ${fmt(s.sill.embed, 2)} in. ≥ 7 in.`, ok: s.sill.embed >= 7 - 1e-6 },
+      { text: `edge distance ${fmt(s.sill.edge, 2)} in. ≥ 1-3/4 in.`, ok: s.sill.edge >= 1.75 - 1e-6 },
+      { text: `sill plate ${s.sillSize}, 2 in. or 3 in. nominal`, ok: nominal === 2 || nominal === 3 },
+    ];
+    const seismicCF = /[CDEF]/.test(dem.seismicSDC) && dem.Eh > 0;
+    const omegaSill = seismicCF && !limits.every((x) => x.ok) ? (dem.Omega0 * dem.QE) / dem.Eh : 1;
+    const Vu = vStrength * (s.sill.spacing / 12) * omegaSill;
     const t = anchorTension({
       d: s.sill.d,
       steel: ANCHOR_STEELS[0],
@@ -961,7 +1090,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       Zprime,
       mode: bz.mode,
       ratio: perBolt / Zprime,
-      concrete: { Vu, phiVn: sp.phiVn, ratio: Vu / sp.phiVn, governs: sp.governs },
+      concrete: { Vu, phiVn: sp.phiVn, ratio: Vu / sp.phiVn, governs: sp.governs, omega: omegaSill },
+      limits,
     };
     checks.push({
       name: `Sill anchor ${fmt(s.sill.d, 3)} in. @ ${fmt(s.sill.spacing, 0)} in. — bolt in ${s.sillSize} sill (NDS 12.3, mode ${bz.mode})`,
@@ -979,7 +1109,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
       capacity: sp.phiVn,
       ratio: Vu / sp.phiVn,
       pass: Vu <= sp.phiVn,
-      combo: "ρQ_E (strength)",
+      combo: omegaSill > 1 ? "Ω0 Q_E (strength)" : "ρQ_E (strength)",
       CD: 1,
       unit: "lb",
     });
@@ -1000,7 +1130,16 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     assumptions.push(
       fromDefault(
         "Sill bolt in concrete",
-        "NDS 12.3 yield equations with concrete dowel bearing strength F_e = 7,500 psi; concrete shear checked at strength level without Ω0",
+        `NDS 12.3 yield equations with concrete dowel bearing strength F_e = 7,500 psi; concrete shear at strength level ${
+          !seismicCF
+            ? `without Ω0 (SDC ${dem.seismicSDC})`
+            : omegaSill > 1
+              ? `with Ω0 = ${fmt(dem.Omega0, 1)}: not within the wood sill plate limits (${limits
+                  .filter((x) => !x.ok)
+                  .map((x) => x.text)
+                  .join("; ")})`
+              : `without Ω0, within the wood sill plate limits: ${limits.map((x) => x.text).join("; ")}; anchors at least 15 d = ${fmt(15 * s.sill.d, 2)} in. from the end of the concrete (show on the foundation plan)`
+        }`,
         "NDS 12.3; ACI 318-19 17.10.6",
         true,
       ),
@@ -1041,8 +1180,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const E = post.E;
   const A = post.A;
   const hdItem = holdown?.item;
-  const ka = hdItem?.tension && hdItem.deflection ? hdItem.tension / hdItem.deflection : (s.ka ?? 30000);
-  if (!hdItem?.deflection && !rod)
+  const ka = hdStiff ?? s.ka ?? 30000;
+  if (!hdStiff && !rod)
     assumptions.push(
       fromDefault("Anchor stiffness", `k_a = ${fmt(ka, 0)} lb/in`, s.ka ? "entered" : "default (Tedds default)", !s.ka),
     );
@@ -1053,9 +1192,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const wDd = (0.6 - 0.2 * dem.SDS) * g.D;
   const Td = Math.max(
     0,
-    !psw && s.overturning === "full"
-      ? up.QE + (dem.QE * s.h - (wDd * s.b * s.b) / 2) / arm
-      : up.QE + vd * s.h - wDd * tribEnd,
+    !psw && s.overturning === "full" ? up.QE + (dem.QE * s.h - resist(wDd)) / arm : up.QE + vd * s.h - wDd * tribEnd,
   );
   // rod: elongation at T_δ plus the device and shrinkage (SDPWS Δ_a)
   const da = rod ? (Td * dem.hsx * 12) / (rod.At * 29_000_000) + rod.delta.device + rod.delta.shrink : Td / ka;
@@ -1081,7 +1218,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
   const Tw0 = Math.max(
     0,
     s.overturning === "full" && !psw
-      ? s.windService.factor * up.W + (s.windService.factor * dem.W * s.h - (0.6 * g.D * s.b * s.b) / 2) / arm
+      ? s.windService.factor * up.W + (s.windService.factor * dem.W * s.h - resist(0.6 * g.D)) / arm
       : s.windService.factor * up.W + vwd * s.h - 0.6 * g.D * tribEnd,
   );
   const dw = (8 * vwd * s.h ** 3) / (E * A * bD) + (vwd * s.h) / (1000 * Gac) + (s.h * (Tw0 / ka)) / bD;
@@ -1139,7 +1276,7 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     fromDefault(
       "Overturning",
       s.overturning === "full"
-        ? "Dead load of the whole segment resists overturning about the compression chord (rigid body); arm = b − end-post thickness"
+        ? "Dead load of the whole segment resists overturning about the middle of the far end post (rigid body); arm from the hold-down anchor to the middle of the far post"
         : "Dead load tributary to the end post only (s / 2) resists overturning; arm = b (Tedds method)",
       "statics",
     ),
@@ -1182,6 +1319,8 @@ export function designShearWall(ctx: DesignContext, s: ShearWallInput, dem: Shea
     vW,
     selfPlf,
     arm,
+    armParts,
+    sillBearing,
     chord,
     Tmax: { seismic: Ts, wind: Tw },
     post,

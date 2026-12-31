@@ -925,7 +925,15 @@ function sized(p: Project, hfMax: Map<string, number>, roles: Map<string, Role>)
             .sort((a, b) => (a.tension ?? 0) - (b.tension ?? 0));
           const now = p.hardware.find((h) => h.id === m.holdownId)?.tension ?? 0;
           const hd = hds.find((h) => (h.tension ?? 0) > now);
-          if (fails(/^Hold-down /) && hd) next = { ...m, holdownId: hd.id };
+          // a hold-down that does not fit the post: a thicker post first (one more ply), not a bigger hold-down
+          if (fails(/post size not listed/) && m.endPost.plies < 5)
+            next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };
+          else if (fails(/^Hold-down /) && !fails(/post size not listed/) && hd) next = { ...m, holdownId: hd.id };
+          // end post crushing the sill: more bearing area, then a DF-L sill (F_c⊥ 625 psi)
+          else if (fails(/^End post bearing/) && m.endPost.plies < 5)
+            next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };
+          else if (fails(/^End post bearing/) && (m.sillSpecies ?? "HF") !== "DF-L" && (m.sillSpecies ?? "HF") !== "SP")
+            next = { ...m, sillSpecies: "DF-L" };
           // a built-up end post one ply wider keeps the wall's stud size
           else if (fails(/^End post/) && m.endPost.plies < 5)
             next = { ...m, endPost: { ...m.endPost, plies: m.endPost.plies + 1 } };

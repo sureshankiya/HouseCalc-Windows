@@ -106,7 +106,9 @@ describe("stacked shear walls: the overturning of the story above comes down thr
     const c = low.chord.find((r) => r.combo === "(0.6 − 0.14 SDS)D + 0.7E")!;
     const wD = (0.6 - 0.14 * low.demand.SDS) * (low.input.top.D + low.selfPlf);
     const ot = (0.7 * low.demand.Eh * low.input.h) / low.arm + 0.7 * F;
-    expect(c.T).toBeCloseTo(ot - (wD * low.input.b ** 2) / 2 / low.arm, 4);
+    // dead load about the middle of the far post (x_c from the wall end)
+    const xc = (low.armParts.out + low.armParts.half) / 12;
+    expect(c.T).toBeCloseTo(ot - (wD * low.input.b * (low.input.b / 2 - xc)) / low.arm, 4);
     expect(c.C).toBeCloseTo(ot + (c.wG * low.input.stud.spacing) / 12 / 2, 4);
   });
 

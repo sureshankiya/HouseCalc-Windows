@@ -865,7 +865,8 @@ export function SchedulesSheet({ m, design }: { m: SheetMeta; design: ProjectDes
     if (same) {
       same.marks.push(r.mark);
       same.T = Math.max(same.T, T);
-    } else holds.push({ ...row, marks: [r.mark], T, allow: item.tension ?? 0 });
+      same.allow = Math.min(same.allow, r.holdown.cap);
+    } else holds.push({ ...row, marks: [r.mark], T, allow: r.holdown.cap });
   }
   const usedHw = new Set<string>([
     ...cns.map((c) => c.item.id),

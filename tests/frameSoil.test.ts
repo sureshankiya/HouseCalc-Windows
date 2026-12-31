@@ -186,7 +186,12 @@ describe("strip footings on soil springs in the 3D frame", () => {
   });
 
   it("where the overturning of the shear walls lifts a footing: no soil pulls, and each combination balances", () => {
-    const p = houseWizard(newProject(), { ...DEFAULT_HOUSE });
+    const sized = houseWizard(newProject(), { ...DEFAULT_HOUSE });
+    // hold-down footings 6 in. narrower than sized, so the overturning lifts one off the soil
+    const p = {
+      ...sized,
+      members: sized.members.map((m) => (m.kind === "holdownFooting" ? { ...m, B: m.B - 0.5 } : m)),
+    };
     const w = analyseFrame({ ...p, footingSprings: true }, designProject(p));
     const { springs, ks } = w.model.soil!;
     const lifted = w.combos.filter((c) => Object.keys(c.factors).some((t) => t.startsWith("~")));

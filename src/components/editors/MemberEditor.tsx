@@ -3104,6 +3104,13 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
               onChange={(v) => upd({ endPost: { ...m.endPost, holeDia: v ?? 0 } })}
             />
           </Field>
+          <Field label="Studs outside the post, each end (in)">
+            <NumberInput
+              value={m.endPost.outside ?? 0}
+              min={0}
+              onChange={(v) => upd({ endPost: { ...m.endPost, outside: v || undefined } })}
+            />
+          </Field>
         </Grid>
         <Grid cols={4}>
           {(["D", "L", "Lr", "S"] as const).map((t) => (
@@ -3239,6 +3246,18 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
           <Field label="Sill size">
             <Select value={m.sillSize} options={["2x4", "2x6", "3x4", "3x6"]} onChange={(v) => upd({ sillSize: v })} />
           </Field>
+          <Field label="Sill plate species (bearing under the end post)">
+            <Select
+              value={m.sillSpecies ?? "HF"}
+              options={[
+                { value: "HF", label: "Hem-Fir (PT)" },
+                { value: "DF-L", label: "Douglas Fir-Larch (PTDF)" },
+                { value: "SP", label: "Southern Pine (PT)" },
+                { value: "SPF", label: "Spruce-Pine-Fir" },
+              ]}
+              onChange={(v) => upd({ sillSpecies: v as Species })}
+            />
+          </Field>
         </Grid>
         {m.sill.type === "post-installed" ? (
           <Grid>
@@ -3325,6 +3344,46 @@ function ShearWallEditor({ p, m, upd }: { p: Project; m: ShearWallSpec; upd: Upd
                 onChange={(v) => upd({ holdownAnchor: { ...m.holdownAnchor!, omega: v } })}
                 label="Ω0 amplification (17.10.5.3d)"
               />
+              {m.holdownAnchor.omega ? null : (
+                <>
+                  <Field label="In place of Ω0 (ACI 318-19 17.10.5.3)">
+                    <Select
+                      value={m.holdownAnchor.omegaAlt?.clause ?? ""}
+                      options={[
+                        { value: "", label: "None — NOT OK in SDC C to F" },
+                        { value: "a", label: "(a) ductile steel element governs" },
+                        { value: "b", label: "(b) attachment yields first" },
+                        { value: "c", label: "(c) force a non-yielding attachment can transmit" },
+                      ]}
+                      onChange={(v) =>
+                        upd({
+                          holdownAnchor: {
+                            ...m.holdownAnchor!,
+                            omegaAlt: v
+                              ? { clause: v as "a" | "b" | "c", reason: m.holdownAnchor!.omegaAlt?.reason ?? "" }
+                              : undefined,
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  {m.holdownAnchor.omegaAlt ? (
+                    <Field label="Reason (printed)">
+                      <TextInput
+                        value={m.holdownAnchor.omegaAlt.reason}
+                        onChange={(v) =>
+                          upd({
+                            holdownAnchor: {
+                              ...m.holdownAnchor!,
+                              omegaAlt: { ...m.holdownAnchor!.omegaAlt!, reason: v },
+                            },
+                          })
+                        }
+                      />
+                    </Field>
+                  ) : null}
+                </>
+              )}
               <Check
                 checked={!!m.holdownAnchor.reinf}
                 onChange={(v) =>

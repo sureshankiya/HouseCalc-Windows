@@ -530,7 +530,13 @@ export const shearWallSpecSchema = z.object({
     .max(2),
   stud: z.object({ species: speciesSchema, grade: gradeSchema, size: z.string(), spacing: pos }),
   /** built-up post of up to 5 plies (NDS 15.3) */
-  endPost: z.object({ size: z.string(), plies: z.number().int().min(1).max(5), holeDia: nonneg }),
+  /** outside: thickness of studs beyond the end post at each end of the wall, in */
+  endPost: z.object({
+    size: z.string(),
+    plies: z.number().int().min(1).max(5),
+    holeDia: nonneg,
+    outside: nonneg.optional(),
+  }),
   top: z.object({ D: nonneg, L: nonneg, Lr: nonneg, S: nonneg }),
   /** the bearing wall this shear wall is a part of, from x ft along it: its line loads act on top, unless `top` is entered */
   topFrom: z.object({ id: z.string(), x: nonneg }).optional(),
@@ -549,6 +555,8 @@ export const shearWallSpecSchema = z.object({
     label: z.string().optional(),
   }),
   sillSize: z.string(),
+  /** species of the sill plate under the end post (bearing, NDS 3.10); default Hem-Fir (pressure treated) */
+  sillSpecies: speciesSchema.optional(),
   holdownAnchor: z
     .object({
       d: pos,
@@ -558,6 +566,8 @@ export const shearWallSpecSchema = z.object({
       plate: pos,
       cracked: z.boolean(),
       omega: z.boolean(),
+      /** in place of Ω0 in SDC C to F: another option of ACI 318-19 17.10.5.3 and the reason */
+      omegaAlt: z.object({ clause: z.enum(["a", "b", "c"]), reason: z.string() }).optional(),
       /** hooked vertical bars beside the anchor (ACI 318-19 17.5.2.1) */
       reinf: z.object({ bar: z.string(), n: pos, s: pos, clrTop: nonneg }).optional(),
     })
@@ -1620,6 +1630,8 @@ export const hardwareItemSchema = z.object({
   deflection: nonneg.optional(),
   anchorDia: pos.optional(),
   minPost: pos.optional(),
+  posts: z.array(z.object({ t: pos, w: pos, df: nonneg, spf: nonneg, defl: nonneg })).optional(),
+  cl: nonneg.optional(),
   size: z.object({ seat: pos.optional(), post: pos.optional(), H: pos.optional() }).optional(),
   end: z.boolean().optional(),
   slope: z.boolean().optional(),

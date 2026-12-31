@@ -1573,12 +1573,24 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               r.psw
                 ? `T = V h / (C_o Σb_i) − w_D s / 2${F} (SDPWS Eq. 4.3-8, end-post tributary dead load), C_o Σb_i = ${f3(r.psw.Co * r.psw.sumLadj)} ft; C = V h / (C_o Σb_i) + w s / 2${F}`
                 : s.overturning === "full"
-                  ? `T = (V h − w_D b² / 2) / a${F}, a = b − end-post thickness = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`
-                  : `T = V h / b − w_D s / 2${F} (end-post tributary dead load), b = ${f3(r.arm)} ft; C = V h / a + w s / 2${F}`,
+                  ? `T = (V h − w_D b (b / 2 − x_c)) / a${F}, x_c = ${f2(r.armParts.out + r.armParts.half)} in. to the middle of the far post; C = V h / a + w s / 2${F}`
+                  : `T = V h / b − w_D s / 2${F} (end-post tributary dead load, Tedds method), b = ${f3(r.arm)} ft; C = V h / b + w s / 2${F}`,
             )}
           </>
         }
       />
+      {r.psw || s.overturning !== "full" ? null : (
+        <TR
+          desc="Lever arm, hold-down anchor to the middle of the far post"
+          expr={
+            <>
+              a = L − 2 × outside studs − post − CL − post / 2 = {f2(r.armParts.L)} − 2 × {f2(r.armParts.out)} −{" "}
+              {f2(r.armParts.post)} − {f3(r.armParts.cl)} − {f2(r.armParts.half)} = {f2(r.arm * 12)} in
+              {eq(`${f3(r.arm)} ft`)}
+            </>
+          }
+        />
+      )}
       {d.stacked ? (
         <TR
           desc={`Overturning of ${d.stacked.mark} above, chord force`}
@@ -1615,6 +1627,16 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
         le2={0}
         title="End post compression (in-plane braced; l_e = h)"
       />
+      <TR
+        desc={`End post bearing on the ${s.sillSize} ${r.sillBearing.species} sill plate — NDS 3.10.4 (C_b = 1.0 at the plate end)`}
+        expr={
+          <>
+            f<sub>c⊥</sub> = C / A = {f0(r.sillBearing.C)} / {f2(r.sillBearing.A)} = {f0(r.sillBearing.fc)} psi ≤ F
+            <sub>c⊥</sub>' = {f0(r.sillBearing.Fcperp)} psi{eq(f3(r.sillBearing.ratio))}
+          </>
+        }
+        pass={r.sillBearing.ratio <= 1}
+      />
       {r.holdown ? (
         <>
           <SectionHead title="Hold-down" />
@@ -1622,7 +1644,16 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
             desc={`${hardwareLabel(r.holdown.item)} (${r.holdown.item.report})`}
             expr={
               <>
-                T = {f0(r.holdown.T)} lb ≤ {f0(r.holdown.item.tension ?? 0)} lb allowable
+                {r.holdown.cap > 0 ? (
+                  <>
+                    T = {f0(r.holdown.T)} lb ≤ {f0(r.holdown.cap)} lb allowable ({r.holdown.group}, post{" "}
+                    {r.holdown.post}){eq(f3(r.holdown.ratio))}
+                  </>
+                ) : (
+                  <>
+                    T = {f0(r.holdown.T)} lb; post {r.holdown.post} not listed for {r.holdown.item.model} — NOT OK
+                  </>
+                )}
                 {r.holdown.item.checked ? "" : <Flag> — VERIFY</Flag>}
               </>
             }
@@ -1796,11 +1827,23 @@ export function ShearWallSheet({ m, r, index, total }: SheetProps<ShearWallResul
               desc="Concrete, parallel to edge (strength) — ACI 318 17.7"
               expr={
                 <>
-                  V<sub>u</sub> = {f0(r.sill.concrete.Vu)} lb ≤ φV<sub>n</sub> = {f0(r.sill.concrete.phiVn)} lb (
-                  {r.sill.concrete.governs})
+                  V<sub>u</sub> = {f0(r.sill.concrete.Vu)} lb{r.sill.concrete.omega > 1 ? " (with Ω0)" : ""} ≤ φV
+                  <sub>n</sub> = {f0(r.sill.concrete.phiVn)} lb ({r.sill.concrete.governs})
+                  {eq(f3(r.sill.concrete.ratio))}
                 </>
               }
               pass={r.sill.concrete.ratio <= 1}
+            />
+          ) : null}
+          {r.sill.limits && /[CDEF]/.test(d.seismicSDC) ? (
+            <TR
+              desc="Ω0 on sill bolt shear — wood sill plate limits (ACI 318-19 17.10.6)"
+              expr={
+                <>
+                  {r.sill.limits.map((x) => `${x.text} ${x.ok ? "OK" : "NOT OK"}`).join("; ")}
+                  {r.sill.concrete?.omega === 1 ? "; Ω0 not applied" : `; Ω0 = ${f2(d.Omega0)} applied`}
+                </>
+              }
             />
           ) : null}
         </>
