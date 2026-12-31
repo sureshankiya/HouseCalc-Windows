@@ -16,6 +16,7 @@ import {
   type ShearWallInput,
   type ShearWallResult,
 } from "@/engine/members/shearWall";
+import { designBeam } from "@/engine/members/beam";
 import { designHoldownFooting } from "@/engine/members/holdownFooting";
 import { designWall } from "@/engine/members/wall";
 import { designProject } from "@/engine/project/design";
@@ -397,5 +398,58 @@ describe("fix list 10: open load path items print in the final issue", () => {
     // F-1 gets the same load as the example, where the header was linked by hand
     const f = (q: Project, dd = designProject(q)) => dd.outcomes.get("m-f1")!.result!.governing.demand;
     expect(f(r.project, d)).toBeCloseTo(f(p), 6);
+  });
+});
+
+describe("fix list 11: moving truss load on a header", () => {
+  const L = 6.417;
+  const h1 = (extra: Parameters<typeof designBeam>[1]["extra"]) =>
+    designBeam(ctx, {
+      id: "h1",
+      mark: "H1",
+      description: "",
+      role: "header",
+      material: { kind: "sawn", species: "DF-L", grade: "No.2", size: "4x8", plies: 1 },
+      spans: [L],
+      area: [],
+      walls: [],
+      extra,
+      bearing: [1.5, 1.5],
+      luTop: 0,
+      luBottom: 0,
+      deflection: { preset: "roof-nonplaster" },
+      selfWeight: false,
+    });
+  const truss = (type: "D" | "Lr", P: number) => ({
+    kind: "repeated" as const,
+    type,
+    label: "Trusses",
+    P,
+    spacing: 24,
+  });
+  it("H1, 4x8, 6.417 ft, trusses at 24 in.: worst moment and reaction from one run, by statics at each 1 in.", () => {
+    const r = h1([truss("D", 636), truss("Lr", 501)]);
+    const P = 636 + 501; // D + Lr
+    let Mw = 0;
+    let Rw = 0;
+    for (let i = 0; i < 24; i++) {
+      const xs: number[] = [];
+      for (let x = i / 12; x <= L + 1e-9; x += 2) xs.push(x);
+      const RA = xs.reduce((s, x) => s + (P * (L - x)) / L, 0);
+      const RB = xs.length * P - RA;
+      // moment is largest under a load
+      for (const x0 of xs) Mw = Math.max(Mw, RA * x0 - xs.filter((x) => x < x0).reduce((s, x) => s + P * (x0 - x), 0));
+      Rw = Math.max(Rw, RA, RB);
+    }
+    const mv = r.moving!;
+    expect(mv.runs).toBe(24);
+    expect(mv.M.value).toBeCloseTo(Mw, 3);
+    expect(Math.max(...mv.R.map((x) => x.value))).toBeCloseTo(Rw, 3);
+    expect(Math.max(...r.reactions.map((x) => x.maxDown))).toBeCloseTo(Rw, 3);
+    // the checks are the worst over the places, so the governing ratio is never under the place printed
+    expect(r.governing.ratio).toBeGreaterThanOrEqual(r.design.governing.ratio - 1e-9);
+  });
+  it("only beams take a repeated load; one spacing for all", () => {
+    expect(() => h1([truss("D", 636), { ...truss("Lr", 501), spacing: 16 }])).toThrow(/one spacing/);
   });
 });

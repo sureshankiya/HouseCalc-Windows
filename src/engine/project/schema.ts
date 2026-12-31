@@ -76,7 +76,8 @@ export const plyConnectionSchema = z.object({
 export const fireSchema = z.object({ hours: pos, sides: z.union([z.literal(3), z.literal(4)]) });
 
 export const extraLoadSchema = z.object({
-  kind: z.enum(["line", "point", "drift"]),
+  /** repeated: P at every `spacing` in. from x1 to x2 (trusses on a header), slid along the beam to its worst place */
+  kind: z.enum(["line", "point", "drift", "repeated"]),
   type: loadTypeSchema,
   label: z.string(),
   /** line: plf at x1, and at x2 when it varies along the member */
@@ -86,6 +87,8 @@ export const extraLoadSchema = z.object({
   x2: nonneg.optional(),
   P: num.optional(),
   x: nonneg.optional(),
+  /** repeated: spacing of the loads, in */
+  spacing: pos.optional(),
   drift: driftLoadSchema.optional(),
 });
 

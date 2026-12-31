@@ -108,6 +108,19 @@ export interface BeamResult extends MemberResultBase {
   kind: "beam";
   input: BeamInput;
   design: WoodBeamResult;
+  /**
+   * repeated point loads slid in 1 in. steps: `at` is the first load's place (ft) of the run printed (the one that
+   * governs); M, V and each reaction and check at their worst, with the first load's place there
+   */
+  moving?: {
+    spacing: number;
+    at: number;
+    runs: number;
+    M: { value: number; at: number; combo: string };
+    V: { value: number; at: number; combo: string };
+    R: Array<{ name: string; value: number; at: number; combo: string }>;
+    checks: Array<{ name: string; ratio: number; at: number }>;
+  };
 }
 
 export function materialCallout(m: WoodMaterial): string {
@@ -183,6 +196,91 @@ export const DEFAULT_PLY_CONNECTION: PlyConnectionInput = {
 };
 
 export function designBeam(ctx: DesignContext, input: BeamInput): BeamResult {
+  const rep = input.extra.filter((e) => e.kind === "repeated");
+  if (!rep.length) return designBeamAt(ctx, input);
+  const sp = rep[0].spacing ?? 0;
+  if (!(sp > 0) || rep.some((e) => e.spacing !== sp))
+    throw new Error("Repeated point loads: give one spacing for all of them (one layout of trusses)");
+  const total = memberLength({
+    spans: input.spans,
+    leftCantilever: input.leftCantilever,
+    rightCantilever: input.rightCantilever,
+  });
+  const rest = input.extra.filter((e) => e.kind !== "repeated");
+  // every repeated load slides together, the first one from x1 to x1 + spacing in 1 in. steps
+  const runs = Array.from({ length: Math.round(sp) }, (_, i) => {
+    const a = i / 12;
+    const extra: ExtraLoad[] = [...rest];
+    for (const e of rep)
+      for (let x = (e.x1 ?? 0) + a; x <= (e.x2 ?? total) + 1e-9; x += sp / 12)
+        extra.push({ kind: "point", type: e.type, label: e.label, P: e.P, x: Math.round(x * 1e6) / 1e6 });
+    return { a: (rep[0].x1 ?? 0) + a, r: designBeamAt(ctx, { ...input, extra }) };
+  });
+  const top = <T>(f: (r: BeamResult) => T | undefined, v: (t: T) => number) => {
+    let best: { a: number; t: T } | undefined;
+    for (const { a, r } of runs) {
+      const t = f(r);
+      if (t !== undefined && (!best || v(t) > v(best.t))) best = { a, t };
+    }
+    return best!;
+  };
+  const base = top(
+    (r) => r,
+    (r) => r.governing.ratio,
+  );
+  const M = top(
+    (r) => r.design.combos.reduce((x, c) => (Math.max(c.Mpos, -c.Mneg) > Math.max(x.Mpos, -x.Mneg) ? c : x)),
+    (c) => Math.max(c.Mpos, -c.Mneg),
+  );
+  const V = top(
+    (r) => r.design.combos.reduce((x, c) => (c.V > x.V ? c : x)),
+    (c) => c.V,
+  );
+  // each check and each reaction at its worst place: the load path gets the largest reaction of each support
+  const checks = base.t.checks.map((c) => {
+    const w = top(
+      (r) => r.checks.find((k) => k.name === c.name),
+      (k) => k.ratio,
+    );
+    return { check: w.t, at: w.a };
+  });
+  const reactions = base.t.reactions.map((_, i) => {
+    const dn = top(
+      (r) => r.reactions[i],
+      (x) => x.maxDown,
+    );
+    const up = top(
+      (r) => r.reactions[i],
+      (x) => -x.minNet,
+    );
+    return { ...dn.t, minNet: up.t.minNet, minNetCombo: up.t.minNetCombo, at: dn.a };
+  });
+  const all = checks.map((c) => c.check);
+  const pass = all.every((c) => c.pass);
+  return {
+    ...base.t,
+    pass,
+    governing: governingCheck(all),
+    checks: all,
+    reactions: reactions.map(({ at: _, ...q }) => q),
+    flags: [
+      ...base.t.flags,
+      `Repeated point loads at ${fmt(sp, 0)} in. o.c., slid along the beam in 1 in. steps (${runs.length} places); the sheet shows the governing place, the table the worst of each`,
+    ],
+    // shortcut: the lighter size suggested is sized at the governing place of this size only
+    moving: {
+      spacing: sp,
+      at: base.a,
+      runs: runs.length,
+      M: { value: Math.max(M.t.Mpos, -M.t.Mneg), at: M.a, combo: M.t.combo.label },
+      V: { value: V.t.V, at: V.a, combo: V.t.combo.label },
+      R: reactions.map((q) => ({ name: q.name, value: q.maxDown, at: q.at, combo: q.maxDownCombo })),
+      checks: checks.map((c) => ({ name: c.check.name, ratio: c.check.ratio, at: c.at })),
+    },
+  };
+}
+
+function designBeamAt(ctx: DesignContext, input: BeamInput): BeamResult {
   const b =
     !input.plyConnection && input.material.kind === "sawn" && input.material.plies > 1
       ? { ...input, plyConnection: DEFAULT_PLY_CONNECTION }

@@ -440,11 +440,14 @@ function ExtraLoadsEditor({
   extra,
   onChange,
   drift,
+  repeated,
 }: {
   extra: Extra[];
   onChange: (e: Extra[]) => void;
   /** offer the snow drift load (members designed with the beam solver) */
   drift?: boolean;
+  /** offer the repeated point load slid along the member (beams and headers) */
+  repeated?: boolean;
 }) {
   const set = (i: number, patch: Partial<Extra>) => onChange(extra.map((e, k) => (k === i ? { ...e, ...patch } : e)));
   return (
@@ -468,11 +471,18 @@ function ExtraLoadsEditor({
                 ...(drift || e.kind === "drift"
                   ? [{ value: "drift" as const, label: "Snow drift (ASCE 7 §7.7 / 7.8)" }]
                   : []),
+                ...(repeated || e.kind === "repeated"
+                  ? [{ value: "repeated" as const, label: "Repeated point load (trusses), slid to its worst place" }]
+                  : []),
               ]}
               onChange={(v) =>
                 set(
                   i,
-                  v === "drift" ? { kind: v, type: "S", drift: e.drift ?? DRIFT_DEFAULT, x: e.x ?? 0 } : { kind: v },
+                  v === "drift"
+                    ? { kind: v, type: "S", drift: e.drift ?? DRIFT_DEFAULT, x: e.x ?? 0 }
+                    : v === "repeated"
+                      ? { kind: v, P: e.P ?? 0, spacing: e.spacing ?? 24 }
+                      : { kind: v },
                 )
               }
             />
@@ -484,6 +494,21 @@ function ExtraLoadsEditor({
           </Grid>
           {e.kind === "drift" ? (
             <DriftFields e={e} set={(patch) => set(i, patch)} />
+          ) : e.kind === "repeated" ? (
+            <Grid cols={2}>
+              <Field label="P each (lb)">
+                <NumberInput value={e.P ?? 0} onChange={(v) => set(i, { P: v ?? 0 })} />
+              </Field>
+              <Field label="Spacing (in.)" hint="The same for every repeated load of the member">
+                <NumberInput value={e.spacing ?? 24} min={1} onChange={(v) => set(i, { spacing: v ?? 24 })} />
+              </Field>
+              <Field label="from x (ft)">
+                <NumberInput value={e.x1} allowEmpty min={0} onChange={(v) => set(i, { x1: v })} />
+              </Field>
+              <Field label="to x (ft)">
+                <NumberInput value={e.x2} allowEmpty min={0} onChange={(v) => set(i, { x2: v })} />
+              </Field>
+            </Grid>
           ) : e.kind === "line" ? (
             <Grid cols={2}>
               <Field label="w (plf)">
@@ -1476,7 +1501,7 @@ function BeamEditor({ p, m, upd }: { p: Project; m: BeamSpec; upd: Upd<BeamSpec>
       <AreaWallsEditor p={p} area={m.area} walls={m.walls} onChange={(x) => upd(x)} />
       <Section title="Other loads and criteria">
         <Collapsible title={`Line / point loads (${m.extra.length})`} open={m.extra.length > 0}>
-          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift />
+          <ExtraLoadsEditor extra={m.extra} onChange={(e) => upd({ extra: e })} drift repeated />
         </Collapsible>
         <DeflField value={m.deflection} onChange={(v) => upd({ deflection: v as BeamSpec["deflection"] })} />
         <KcrField value={m.Kcr} onChange={(v) => upd({ Kcr: v })} />

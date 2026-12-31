@@ -252,7 +252,8 @@ export function trussWind(
 
 /** A user-entered load on a member (line or point), by load type. */
 export interface ExtraLoad {
-  kind: "line" | "point" | "drift";
+  /** repeated: P at every `spacing` in. from x1 to x2, slid along a beam to its worst place (beams only) */
+  kind: "line" | "point" | "drift" | "repeated";
   type: LoadType;
   label: string;
   /** line: plf over x1..x2 (ft), from w to w2 when it varies; point: lb at x (ft) */
@@ -288,6 +289,7 @@ export function extraToBeamLoads(
   const loads: BeamLoad[] = [];
   const lines: LoadLine[] = [];
   for (const e of extra) {
+    if (e.kind === "repeated") throw new Error(`${e.label}: a repeated point load is for beams and headers only`);
     if (e.kind === "drift") {
       if (!ctx || !e.drift) throw new Error(`Snow drift load "${e.label}" is not supported on this member`);
       const d = e.drift;

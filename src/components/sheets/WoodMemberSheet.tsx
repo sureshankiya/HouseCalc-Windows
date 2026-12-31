@@ -41,6 +41,37 @@ import {
   govDeflection,
 } from "./blocks";
 
+/** repeated point loads slid along the beam: the worst of each, with the place of the first load */
+function MovingLoad({ mv }: { mv: NonNullable<BeamResult["moving"]> }) {
+  const at = (x: number) => fmtFtIn(x);
+  return (
+    <>
+      <SectionHead title={`Repeated point loads at ${f0(mv.spacing)} in. o.c. — worst place`} />
+      <TR
+        desc="Moving load"
+        expr={
+          <>
+            first load moved from its start over one spacing in 1 in. steps ({mv.runs} places); the diagrams and checks
+            below are at the governing place, first load at {at(mv.at)}
+          </>
+        }
+      />
+      <DataTable
+        caption="Worst case of each, over every place"
+        head={["Item", "Worst", "Combination", "First load at"]}
+        align={["left", "right", "left", "right"]}
+        small
+        rows={[
+          ["Moment M", `${f0(mv.M.value)} lb-ft`, mv.M.combo, at(mv.M.at)],
+          ["Shear V (largest, before V at d from the support)", `${f0(mv.V.value)} lb`, mv.V.combo, at(mv.V.at)],
+          ...mv.R.map((q) => [`Reaction ${q.name}`, `${f0(q.value)} lb`, q.combo, at(q.at)]),
+          ...mv.checks.map((c) => [c.name, f3(c.ratio), "—", at(c.at)]),
+        ]}
+      />
+    </>
+  );
+}
+
 export type WoodMemberResult = JoistResult | RafterResult | CeilingJoistResult | BeamResult | StairResult;
 
 const psi = (v: number, d = 1) => `${fmt(v, d)} lb/in²`;
@@ -1479,6 +1510,7 @@ export function WoodMemberSheet({
         }
       />
       <ResultDiagrams g={geomD} d={d.diagrams} />
+      {r.kind === "beam" && r.moving ? <MovingLoad mv={r.moving} /> : null}
       <SectionHead title="Strength in bending — NDS 3.3" />
       <BendingRows d={d} />
       {d.bendingNeg ? <BendingRows d={d} neg /> : null}
