@@ -466,6 +466,42 @@ export function exampleProject(): Project {
       extra: [],
       stories: 1,
     },
+    {
+      kind: "footing",
+      id: "m-f4",
+      mark: "F-4",
+      description: "Perimeter footing and stem wall, left gable end (Line A)",
+      ...base,
+      links: [L("k64", "m-sw4", 0, "Gable shear wall", 4, 20)],
+      type: "strip",
+      B: 1.25,
+      h: 12,
+      depth: 18,
+      soilOver: 6,
+      c1: 6,
+      stem: { width: 6, height: 18 },
+      longitudinal: { size: "#4", top: 1, bottom: 1 },
+      extra: [],
+      stories: 1,
+    },
+    {
+      kind: "footing",
+      id: "m-f5",
+      mark: "F-5",
+      description: "Perimeter footing and stem wall, right gable end (Line B)",
+      ...base,
+      links: [L("k65", "m-sw5", 0, "Gable shear wall", 4, 20)],
+      type: "strip",
+      B: 1.25,
+      h: 12,
+      depth: 18,
+      soilOver: 6,
+      c1: 6,
+      stem: { width: 6, height: 18 },
+      longitudinal: { size: "#4", top: 1, bottom: 1 },
+      extra: [],
+      stories: 1,
+    },
     sw(
       "m-sw1",
       "1SW-1",
@@ -730,10 +766,6 @@ export function exampleProject(): Project {
   }
   const xs: Record<string, number> = { "m-sw2": 26, "m-sw3": 8, "m-sw4": 4, "m-sw5": 4 };
   for (const m of p.members) if (m.kind === "shearWall" && xs[m.id] !== undefined) m.x = xs[m.id];
-  // shortcut: no footing is modelled under the gable-end walls; their own weight is printed as carried outside the model
-  for (const m of p.members)
-    if (m.id === "m-sw4" || m.id === "m-sw5")
-      m.carry = [{ support: 0, to: "the gable-end footing (not in this model)" }];
   if (sw1?.kind === "shearWall")
     sw1.holdownAnchor = {
       d: 0.625,

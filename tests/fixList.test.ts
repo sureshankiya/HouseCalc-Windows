@@ -362,10 +362,17 @@ describe("fix list 10: open load path items print in the final issue", () => {
         .filter((c) => !c.ok)
         .map((c) => c.text);
     expect(open(p).join()).not.toMatch(/not yet carried/);
-    const q = { ...p, members: p.members.map((m) => (m.id === "m-sw4" ? { ...m, carry: undefined } : m)) };
+    // F-4 under the gable wall taken away: the shear wall's gravity is open
+    const q = { ...p, members: p.members.filter((m) => m.id !== "m-f4") };
     expect(open(q).join()).toMatch(/not yet carried.*1SW-4 Base/);
-    expect(packageChecks(p, designProject(p)).find((c) => /outside the model/.test(c.text))!.text).toMatch(
-      /1SW-4 Base \(line, gravity\) to the gable-end footing/,
+    // typed where it goes: printed, not open
+    const t = {
+      ...q,
+      members: q.members.map((m) => (m.id === "m-sw4" ? { ...m, carry: [{ support: 0, to: "existing footing" }] } : m)),
+    };
+    expect(open(t).join()).not.toMatch(/not yet carried/);
+    expect(packageChecks(t, designProject(t)).find((c) => /outside the model/.test(c.text))!.text).toMatch(
+      /1SW-4 Base \(line, gravity\) to existing footing/,
     );
   });
   it("Link headers to jambs and footing: H-1 to the W1 jambs, the jamb packs to F-1", () => {
