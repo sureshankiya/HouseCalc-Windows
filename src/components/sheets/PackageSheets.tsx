@@ -39,7 +39,7 @@ import { connectionSchedule, typicalJoints } from "@/lib/connections";
 import { headerStuds, WALL_HEAD, wallRow, wallsByLevel } from "@/lib/framingSchedules";
 import { buildModel3D } from "@/lib/model3d";
 import { Figure, PhysicalFigure, RatioLegend } from "./FrameFigures";
-import { issuedAssumptions, issuedSource } from "./blocks";
+import { issuedAssumptions, issuedSource, sharedAssumptions } from "./blocks";
 import type { PackageCheck, SheetEntry } from "../report/package";
 import {
   DESIGN_AID,
@@ -584,7 +584,39 @@ export function CriteriaSheet({ m, design }: { m: SheetMeta; design: ProjectDesi
       <TextRow italic>
         {wood ? `${CD_TABLE_NOTE}. ` : ""}Each member lists only the combinations relevant to the loads it carries.
       </TextRow>
+      {compact ? <CommonAssumptions design={design} /> : null}
     </Sheet>
+  );
+}
+
+/** compact: the assumptions several members share, once (each member sheet lists only its own) */
+function CommonAssumptions({ design }: { design: ProjectDesign }) {
+  const final = useFinal();
+  const rows = sharedAssumptions([...design.outcomes.values()].flatMap((o) => (o.result ? [o.result] : [])))
+    .filter((g) => issuedAssumptions([g.a], final).length)
+    .sort((a, b) => b.marks.length - a.marks.length);
+  if (!rows.length) return null;
+  return (
+    <>
+      <SectionHead
+        title={final ? "Design inputs common to several members" : "Assumptions common to several members"}
+      />
+      <DataTable
+        head={["Item", "Value", "Members"]}
+        small
+        rows={rows.map((g) => [
+          g.a.item,
+          final ? (
+            scrubText(g.a.value)
+          ) : g.a.verify || g.a.provenance.kind === "override" ? (
+            <Flag key="v">{g.a.value} — VERIFY</Flag>
+          ) : (
+            g.a.value
+          ),
+          markRanges(g.marks).join(", "),
+        ])}
+      />
+    </>
   );
 }
 

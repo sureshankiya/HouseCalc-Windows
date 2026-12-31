@@ -22,6 +22,7 @@ import {
   TextRow,
   TR,
   eq,
+  IssueContext,
   useCompact,
 } from "../report/primitives";
 import { LOAD_NAME } from "../report/diagramColors";
@@ -345,10 +346,27 @@ export function issuedSource(p: AssumptionEntry["provenance"]): string {
 export const issuedAssumptions = (items: AssumptionEntry[], final: boolean) =>
   final ? items.filter((a) => a.item !== "Inputs not yet entered") : items;
 
+export const assumptionKey = (a: AssumptionEntry) => `${a.item}|${a.value}`;
+
+/** assumptions that two or more members share, with the members' marks: printed once in a compact report */
+export function sharedAssumptions(results: Array<{ mark: string; assumptions: AssumptionEntry[] }>) {
+  const by = new Map<string, { a: AssumptionEntry; marks: string[] }>();
+  for (const r of results)
+    for (const a of r.assumptions) {
+      const k = assumptionKey(a);
+      const g = by.get(k) ?? { a, marks: [] };
+      if (!g.marks.includes(r.mark)) g.marks.push(r.mark);
+      by.set(k, g);
+    }
+  return [...by.values()].filter((g) => g.marks.length > 1);
+}
+
 export function AssumptionRows({ items }: { items: AssumptionEntry[] }) {
   const compact = useCompact();
   const final = useFinal();
-  if (compact) return null;
+  const { shared } = useContext(IssueContext);
+  // compact: only this member's own; the shared ones are in the design criteria
+  if (compact) items = items.filter((a) => !shared?.has(assumptionKey(a)));
   items = issuedAssumptions(items, final);
   if (!items.length) return null;
   return (

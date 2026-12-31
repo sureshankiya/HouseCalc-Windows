@@ -29,7 +29,12 @@ export function Status({ pass, children }: { pass: boolean; children?: React.Rea
  * calculations: no design-aid disclaimer, no VERIFY / review wording, flags in black.
  * "check" is the working copy with every VERIFY item flagged in red.
  */
-export const IssueContext = createContext<{ final: boolean; compact?: boolean }>({ final: false });
+export const IssueContext = createContext<{
+  final: boolean;
+  compact?: boolean;
+  /** compact: assumptions printed once in the design criteria (item | value) */
+  shared?: Set<string>;
+}>({ final: false });
 export const useFinal = () => useContext(IssueContext).final;
 /** a compact final issue: the repeated blocks (design basis, inputs, notes, summary tables) print nothing */
 export const useCompact = () => {

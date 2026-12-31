@@ -264,7 +264,10 @@ function firstLine(el: HTMLElement): number | null {
 }
 
 /** Page bands for one sheet's body: break between rows; keep headings with what follows. */
-function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; repeat?: Band }> } {
+function paginate(
+  sheet: HTMLElement,
+  firstRoom = BODY_H_PX,
+): { head: Band; pages: Array<{ band: Band; repeat?: Band }> } {
   const o = sheet.getBoundingClientRect();
   const table = sheet.querySelector(":scope > table") as HTMLTableElement;
   const thead = table.tHead!.getBoundingClientRect();
@@ -280,7 +283,7 @@ function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; 
   let start = head.y1;
   let repeat: Band | undefined;
   while (end - start > 0.5) {
-    const room = avail - (repeat ? repeat.y1 - repeat.y0 : 0);
+    const room = (pages.length ? avail : avail - (BODY_H_PX - firstRoom)) - (repeat ? repeat.y1 - repeat.y0 : 0);
     if (end - start <= room) {
       pages.push({ band: { y0: start, y1: end }, repeat });
       break;
@@ -325,6 +328,7 @@ function paginate(sheet: HTMLElement): { head: Band; pages: Array<{ band: Band; 
 
 /** pages of a sheet; a short one that spills a few lines over is set with tighter rows where that saves the page */
 function fit(sheet: HTMLElement): ReturnType<typeof paginate> {
+  sheet.classList.remove("tight");
   const pag = paginate(sheet);
   const last = pag.pages[pag.pages.length - 1].band;
   if (pag.pages.length < 2 || pag.pages.length > 6 || last.y1 - last.y0 > BODY_H_PX * 0.2) return pag;
@@ -333,6 +337,47 @@ function fit(sheet: HTMLElement): ReturnType<typeof paginate> {
   if (tight.pages.length < pag.pages.length) return tight;
   sheet.classList.remove("tight");
   return pag;
+}
+
+const used = (g: ReturnType<typeof paginate>) => {
+  const p = g.pages[g.pages.length - 1];
+  return g.head.y1 - g.head.y0 + (p.repeat ? p.repeat.y1 - p.repeat.y0 : 0) + p.band.y1 - p.band.y0;
+};
+/** space between a sheet's end and the next sheet's title block on a shared page, px */
+const SHARE_GAP = 18;
+
+/**
+ * Pages of every sheet. With `share` (compact report), a sheet whose flag is set starts on the lower half of the
+ * page before when at least half of it is free and a quarter page of the sheet comes with its title block.
+ * `at[i]` is the page (from 0) where sheet i starts; `top[i]` is its offset on that page, px.
+ */
+function planPages(sheets: HTMLElement[], share: boolean[]) {
+  const pags: Array<ReturnType<typeof paginate>> = [];
+  const at: number[] = [];
+  const top: number[] = [];
+  let page = 0;
+  let free = 0;
+  sheets.forEach((sheet, i) => {
+    let g = fit(sheet);
+    let start = 0;
+    if (share[i] && i > 0 && free >= BODY_H_PX / 2) {
+      sheet.classList.remove("tight");
+      const room = free - SHARE_GAP;
+      const s2 = paginate(sheet, room);
+      const first = s2.pages[0].band;
+      if (first.y1 - first.y0 >= Math.min(BODY_H_PX / 4, room - (s2.head.y1 - s2.head.y0) - 1)) {
+        g = s2;
+        start = BODY_H_PX - free + SHARE_GAP;
+        page -= 1;
+      }
+    }
+    pags.push(g);
+    at.push(page);
+    top.push(start);
+    page += g.pages.length;
+    free = BODY_H_PX - (g.pages.length > 1 ? used(g) : start + used(g));
+  });
+  return { pags, at, top, total: page };
 }
 
 function innerBreaks(tr: HTMLElement, top: number): number[] {
@@ -362,15 +407,15 @@ export async function reportPdf(
   design: ProjectDesign,
   entries: SheetEntry[],
 ): Promise<{ data: Uint8Array; pages: number }> {
+  const compact = (project.info.report?.format ?? "compact") === "compact";
+  // compact: a member sheet may start on the lower half of the member sheet before
+  const share = entries.map((e, i) => compact && e.kind === "member" && entries[i - 1]?.kind === "member");
   let lay = await layoutPackage(project, design, entries, {});
   // {{page:…}} references: lay out once, take each sheet's first page, lay out again with them
   if (JSON.stringify(project.members).includes("{{page:") && lay.sheets.length === entries.length) {
     const pages: Record<string, number> = {};
-    let n = 1;
-    lay.sheets.forEach((s, i) => {
-      pages[entries[i].key] = n;
-      n += fit(s).pages.length;
-    });
+    const { at } = planPages(lay.sheets, share);
+    lay.sheets.forEach((_, i) => (pages[entries[i].key] = at[i] + 1));
     lay.done();
     lay = await layoutPackage(project, design, entries, pages);
   }
@@ -387,8 +432,8 @@ export async function reportPdf(
     pdf.setSubject(project.info.address || "");
     pdf.setCreator("HouseCalc");
 
-    const pags = lay.sheets.map(fit);
-    const firstPage = pags.map((_, i) => 1 + pags.slice(0, i).reduce((n, g) => n + g.pages.length, 0));
+    const { pags, at, top, total } = planPages(lay.sheets, share);
+    const firstPage = at.map((k) => k + 1);
     for (const el of lay.sheets.flatMap((s) => [...s.querySelectorAll<HTMLElement>("[data-page-of]")]))
       el.textContent = String(firstPage[entries.findIndex((e) => e.key === el.dataset.pageOf)] ?? "");
 
@@ -404,15 +449,14 @@ export async function reportPdf(
         center: sheet.dataset.footerCenter ?? "",
       };
     });
-    const total = plans.reduce((n, p) => n + p.pag.pages.length, 0);
-    let pageNo = 0;
-    for (const plan of plans) {
+    const feet: Array<{ left: string; center: string }> = [];
+    for (const [i, plan] of plans.entries()) {
       const images: PDFImage[] = [];
       for (const svg of plan.imgs) images.push(await pdf.embedPng((await svgToPng(svg)).png));
       for (const [k, pg] of plan.pag.pages.entries()) {
-        pageNo += 1;
-        const page = pdf.addPage([PAGE_W, PAGE_H]);
-        let y = 0;
+        const shared = k === 0 && top[i] > 0;
+        const page = shared ? pdf.getPage(at[i]) : pdf.addPage([PAGE_W, PAGE_H]);
+        let y = shared ? top[i] : 0;
         const place = (band: Band, prims = plan.prims) => {
           drawBand(page, prims, images, fonts, band, y);
           y += band.y1 - band.y0;
@@ -420,9 +464,11 @@ export async function reportPdf(
         place(plan.pag.head, headingOf(plan.sheet, plan.prims, k));
         if (pg.repeat) place(pg.repeat);
         place(pg.band);
-        footer(page, fonts[0], plan.left, plan.center, `Page ${pageNo} of ${total}`);
+        if (!shared) feet[at[i] + k] = { left: plan.left, center: plan.center };
+        else feet[at[i]].left += `; ${entries[i].section.split(" — ")[0]}`;
       }
     }
+    feet.forEach((f, n) => footer(pdf.getPage(n), fonts[0], f.left, f.center, `Page ${n + 1} of ${total}`));
     bookmarks(
       pdf,
       entries.map((e, i) => ({ title: `${e.label}  ${e.section}`, page: firstPage[i] - 1 })),

@@ -20,6 +20,7 @@ import {
   RetainingWallSheet,
 } from "../sheets/Phase5Sheets";
 import { ConnectionSheet } from "../sheets/ConnectionSheets";
+import { assumptionKey, sharedAssumptions } from "../sheets/blocks";
 import { metaFor } from "../sheets/common";
 import { ConcreteColumnSheet, ConcreteFlexuralSheet } from "../sheets/ConcreteSheets";
 import { CalcSheet } from "../sheets/CalcSheet";
@@ -164,6 +165,11 @@ function SheetBody({
       value={{
         final: project.info.issue !== "check",
         compact: (project.info.report?.format ?? "compact") === "compact",
+        shared: new Set(
+          sharedAssumptions([...design.outcomes.values()].flatMap((o) => (o.result ? [o.result] : []))).map((g) =>
+            assumptionKey(g.a),
+          ),
+        ),
       }}
     >
       <NotesContext.Provider

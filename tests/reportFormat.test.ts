@@ -8,6 +8,7 @@ import { ReportPackage, SheetView } from "@/components/report/ReportPackage";
 import { designProject } from "@/engine/project/design";
 import { applyMarkdown, exampleProject, projectSchema, projectToMarkdown } from "@/engine/project";
 import { reportFileName } from "@/lib/exportLayout";
+import { fmt } from "@/engine/core/fmt";
 
 const html = (s: string) => renderToStaticMarkup(createElement(Expr, null, s));
 const text = (s: string) => s.replace(/<[^>]+>/g, "");
@@ -142,6 +143,47 @@ describe("report formats", () => {
         kind === "footing" ? 3 : 4,
       );
     }
+  });
+  it("compact: shared assumptions print once in the criteria, member sheets keep only their own", () => {
+    const q = projectSchema.parse({ ...p, info: { ...p.info, issue: "final", report: { format: "compact" } } });
+    const entries = buildPackage(q, design, "compact");
+    const page = (e: (typeof entries)[number]) =>
+      text(renderToStaticMarkup(createElement(SheetView, { project: q, design, entries, entry: e })));
+    const crit = page(entries.find((e) => e.kind === "criteria")!);
+    expect(crit).toContain("Design inputs common to several members");
+    expect(crit).toContain("Dry service, CM = 1.00");
+    const r1 = entries.find((e) => e.memberId && design.outcomes.get(e.memberId)!.spec.mark === "R-1")!;
+    const own = page(r1);
+    expect(own).not.toContain("Dry service, CM = 1.00");
+    // R-1's own assumption still prints on its sheet
+    expect(own).toContain("Analyzed along the slope");
+  });
+  it("compact: supports alike in bearing print once, for the larger reaction", () => {
+    // B-1 with a point load near support A: unequal reactions on equal bearings
+    const b1 = p.members.find((m) => m.mark === "B-1")!;
+    const q = projectSchema.parse({
+      ...p,
+      info: { ...p.info, issue: "final", report: { format: "compact" } },
+      members: p.members.map((m) =>
+        m === b1 ? { ...m, extra: [{ kind: "point", type: "D", P: 2000, x: 1, label: "Post above" }] } : m,
+      ),
+    });
+    const d = designProject(q);
+    const bearing = (proj: typeof q, fmt: "compact" | "full") => {
+      const entries = buildPackage(proj, d, fmt);
+      const e = entries.find((x) => x.memberId === b1.id)!;
+      const t = text(renderToStaticMarkup(createElement(SheetView, { project: proj, design: d, entries, entry: e })));
+      return t.match(/Supports? [A-Z][^—]*— R = [\d,]+ lb/g) ?? [];
+    };
+    const r = d.outcomes.get(b1.id)!.result!.reactions;
+    expect(Math.abs(r[0].maxDown - r[1].maxDown)).toBeGreaterThan(500);
+    expect(
+      bearing(projectSchema.parse({ ...q, info: { ...q.info, report: { format: "full" } } }), "full"),
+    ).toHaveLength(2);
+    const c = bearing(q, "compact");
+    expect(c).toHaveLength(1);
+    expect(c[0]).toContain("Supports A and B (A governs)");
+    expect(c[0]).toContain(`R = ${fmt(Math.max(r[0].maxDown, r[1].maxDown), 0)} lb`);
   });
   it("steel beam diagrams match the check values", () => {
     const r = [...design.outcomes.values()].map((o) => o.result).find((x) => x?.kind === "steelBeam");

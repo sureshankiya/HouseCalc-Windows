@@ -854,18 +854,22 @@ function ShearRows({ d }: { d: WoodBeamResult }) {
 const like = (b: WoodBeamResult["bearing"][number]) => [f0(b.R), b.lb, b.Cb, b.combo, f3(b.ratio)].join("|");
 
 function BearingRows({ d, names }: { d: WoodBeamResult; names: string[] }) {
+  // supports alike in reaction and bearing print once; compact: alike in bearing, worked for the larger reaction
+  const compact = useCompact();
+  const key = compact ? (b: WoodBeamResult["bearing"][number]) => `${b.lb}|${f3(b.Cb)}` : like;
   return (
     <>
       <SectionHead title="Bearing perpendicular to grain — NDS 3.10.2" />
-      {/* supports alike in reaction and bearing print once */}
-      {[...new Set(d.bearing.map(like))].map((k) => {
-        const same = d.bearing.filter((b) => like(b) === k);
+      {[...new Set(d.bearing.map(key))].map((k) => {
+        const same = d.bearing.filter((b) => key(b) === k);
+        const top = same.reduce((a, b) => (b.ratio > a.ratio ? b : a));
         const list = same.map((b) => names[b.support]);
+        const uneven = same.some((b) => like(b) !== like(top));
         return (
           <BearingOne
             key={k}
-            b={same[0]}
-            name={`${list.length > 1 ? "Supports" : "Support"} ${list.join(" and ")}`}
+            b={top}
+            name={`${list.length > 1 ? "Supports" : "Support"} ${list.join(" and ")}${uneven ? ` (${names[top.support]} governs)` : ""}`}
             d={d}
           />
         );
